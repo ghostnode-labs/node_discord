@@ -77,6 +77,9 @@ COMMANDS.push(...M.COMMANDS); Object.assign(F.H, M.H); for (const n of M.EPH) F.
 // Extras: Info, Erinnerungen, Vorschläge, Starboard, Temp-Sprachkanäle, Spaß
 const X = require('./extras').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, botId: () => BOT_ID });
 COMMANDS.push(...X.COMMANDS); Object.assign(F.H, X.H); for (const n of X.EPH) F.EPH.add(n);
+// Server-Verwaltung im Dashboard (Nachrichten, Mitglieder, Rollen, Kanäle, Events, geplante Nachrichten) + Webseiten-Schnittstelle (Kalender)
+const SITE = require('./siteapi').createSiteApi({ base: CFG.nexus, secret: env('BOT_SSO_SECRET'), log: (...a) => log(...a) });
+const S = require('./server').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, site: SITE });
 const getJson = async (url, ms = 8000) => { const r = await fetch(url, { signal: AbortSignal.timeout(ms), headers: { 'User-Agent': 'ghostnode-bot' } }); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); };
 /** Versionsnummer aus dem Tag – ab VRC Nexus „10“ als Datum angezeigt (intern 2026.1127.1 → v2026.11.27.1) */
 const tagVer = t => {
@@ -282,6 +285,7 @@ async function start() {
     setInterval(() => F.tick().catch(e => log('Zeitsteuerung:', e.message)), 30000);
     setInterval(() => X.tick().catch(e => log('Erinnerungen:', e.message)), 20000);
     setInterval(() => C.tick().catch(e => log('Club-Abgleich:', e.message)), 60000);
+    setInterval(() => S.tick().catch(e => log('Geplante Nachrichten:', e.message)), 30000);
     // Plesk/Passenger beendet Apps ohne Besuch nach einigen Minuten – sich selbst über die öffentliche Adresse wach halten
     const selfUrl = env('KEEPALIVE_URL', env('DASHBOARD_URL') ? env('DASHBOARD_URL').replace(/\/+$/, '') + '/health?keepalive=1' : '');
     if (selfUrl && (process.env.IN_PASSENGER === '1' || typeof PhusionPassenger !== 'undefined') && env('KEEPALIVE', '1') !== '0') {
@@ -291,7 +295,7 @@ async function start() {
     // Web-Dashboard + /health (Plesk/Passenger erwartet ohnehin einen HTTP-Dienst – dort immer lauschen)
     const port = CFG.port || (process.env.IN_PASSENGER === '1' || typeof PhusionPassenger !== 'undefined' ? 3000 : 0);
     if (port) {
-        const dash = require('./dashboard').createDashboard({ CFG, rest, store, log, botGuilds, music: M, extras: X });
+        const dash = require('./dashboard').createDashboard({ CFG, rest, store, log, botGuilds, music: M, extras: X, server: S });
         http.createServer((q, s) => { if (q.url === '/health' || q.url.startsWith('/health?')) { s.writeHead(200, { 'Content-Type': 'application/json' }); return s.end(JSON.stringify({ ok: gw.ready, service: 'ghostnode-discord-bot', version: require('./package.json').version, uptime_s: Math.round((Date.now() - gw.started) / 1000), connected_s: gw.ready ? Math.round((Date.now() - gw.readyAt) / 1000) : 0, reconnects: gw.closes, last_close: gw.lastClose, privileged_intents: !!(INTENTS & I.CONTENT), music: M.health(), servers: botGuilds().length })); }
             dash.handle(q, s).catch(e => { log('Dashboard:', e.message); try { s.writeHead(500); s.end(); } catch (x) { /* schon gesendet */ } }); }).listen(...listenArgs(port), () => log('Web-Dashboard und /health auf Port', port));
     }
@@ -301,7 +305,7 @@ async function start() {
 }
 
 if (process.env.BOT_NO_AUTOSTART !== '1') start();
-module.exports = { CFG, COMMANDS, HANDLERS, F, C, M, X, store, botGuilds, Gateway, onInteraction, checkRelease, registerCommands, firstHeartRate, start };
+module.exports = { CFG, COMMANDS, HANDLERS, F, C, M, X, S, store, botGuilds, Gateway, onInteraction, checkRelease, registerCommands, firstHeartRate, start };
 
 /** HOST (optional): z. B. 127.0.0.1 hinter einem Reverse-Proxy (ghostnode-root.sh); ohne HOST wie bisher auf allen Adressen (Plesk/Passenger) */
 function listenArgs(port) { return process.env.HOST ? [port, process.env.HOST] : [port]; }
