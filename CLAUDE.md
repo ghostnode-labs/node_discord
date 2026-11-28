@@ -22,7 +22,9 @@
 - `clubs.js` – Nexus clubs: posts public club events, reminders and cancellations.
 - `music.js` – music via Lavalink (optional yt-dlp).
 - `server.js` – server management (merged from the website's former Discord-Zentrale, 2.7.0): messages/embed builder/personas, scheduled messages (sent by the bot every 30 s), members, channels & roles, invites, threads, webhooks, events ↔ website calendar, emojis/stickers, bans/audit log, Discord AutoMod. Every action checks the logged-in user's own Discord permissions (channel overwrites, role order).
-- `siteapi.js` – signed calls to the website `botapi.php` (key derived from the SSO secret, timestamp + nonce); the website checks its own permissions.
+- `siteapi.js` – signed calls to the website `botapi.php` (key derived from the SSO secret, timestamp + nonce); the website checks its own permissions. Since 2.8 also the other direction: `createSiteListener` for `POST /siteapi` (website → bot, key `siteapi-v1`).
+- `website.js` – functions of the website's former own bot (2.8, one bot): `/countdown`, `/termine`, `/online`, `/wo`, `/rechne`, `/wetter`, `/waehrung`, `/bild`, 🔞 image command, own slash commands per server, role-button panels (merged with `/rollenmenue`), auto-posts (RSS + image sources via the website), the website's default channel, the website → bot API handlers and the idempotent one-time import of the website bot's settings.
+- `adult.js` – the 🔞 area and the ONE gate for everything 18+ in the bot (website panic switch, per-server switch off by default, age-restricted channel, Verified 18+ via the website, red light/safeword pause). Details only in `CHANGELOG-NSFW.md`; the README writes "🔞 ***". Configuring needs the ticket right `nsfw18` plus a live check with the website; switching off/purging only needs *Manage Server*.
 - `dashboard.js` + `dashboard.html` – web dashboard (Discord login) to configure everything per server, 4-column grid.
 - `store.js` – per-server JSON data in `data/<server-id>/`; `ghostnode-bot.service` / `pterodactyl/` – deployment; `test/` – mocked tests.
 

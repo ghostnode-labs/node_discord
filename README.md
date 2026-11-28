@@ -2,16 +2,19 @@
 
 Community bot for the GhostNode Discord (Node.js ≥ 22, **no npm packages**) with a **web dashboard**. Talks to the Discord gateway and REST API itself; data is stored per server in `data/<server-id>.json`.
 
-Files: `bot.js` (gateway, REST, VRC Nexus commands), `features.js` (community features), `server.js` (server management in the dashboard), `siteapi.js` (signed calls to the website), `music.js` (music via Lavalink), `extras.js` (info, reminders, suggestions, starboard, temp voice, fun), `clubs.js` (VRC Nexus club sync), `store.js` (storage), `dashboard.js` + `dashboard.html` (web dashboard), `test/` (`npm test`, no dependencies).
+Files: `bot.js` (gateway, REST, VRC Nexus commands), `features.js` (community features), `server.js` (server management in the dashboard), `siteapi.js` (signed calls to and from the website), `website.js` (functions of the former website bot), `adult.js` (🔞 ***), `music.js` (music via Lavalink), `extras.js` (info, reminders, suggestions, starboard, temp voice, fun), `clubs.js` (VRC Nexus club sync), `store.js` (storage), `dashboard.js` + `dashboard.html` (web dashboard), `test/` (`npm test`, no dependencies).
 
 | Area | Commands / behaviour |
 |---|---|
 | 📈 Levels | XP per message (cooldown 60 s), level-up message, role rewards per level · `/rang`, `/rangliste` |
-| 👋 Welcome | welcome/goodbye message with `{user} {name} {server} {count}`, auto-roles for new members |
+| 👋 Welcome | welcome/goodbye message with `{user} {name} {server} {count}` (optionally as an embed with avatar and colour), auto-roles for new members |
 | 🛡 Moderation | `/warn`, `/verwarnungen`, `/timeout`, `/kick`, `/ban`, `/unban`, `/loeschen` – everything logged to a mod-log channel, DM to the member |
 | 🤖 AutoMod | banned words (whole words), Discord invites, links, spam, caps · delete + optional timeout + mod log · exempt roles |
-| 🎭 Self roles | `/rollenmenue` – buttons to add/remove up to 5 roles |
-| 📊 Polls | `/umfrage` – buttons with live bars, votes can be changed |
+| 🎭 Self roles | role buttons from the dashboard (up to 25 per message; modes: several roles, only one of a group, add only) or quickly with `/rollenmenue` (up to 5 roles) |
+| 📊 Polls | `/umfrage` – buttons with live bars, votes can be changed; with `stunden`/`mehrfach` or more than 5 answers as a native Discord poll (up to 10 answers) |
+| 🌐 Website commands | `/countdown`, `/termine` (website calendar), `/online`, `/wo` (shared VRChat friends of VRC Nexus), `/rechne`, `/wetter` (Open-Meteo), `/waehrung` (ECB rates), `/bild` (safe images with tag suggestions, "one more" button) · own slash commands per server (text or embed, `{user} {name} {text} {channel} {date} {time} {server} {random:A|B}`) · switch single commands off · try commands in the dashboard |
+| 📡 Auto-posts | new RSS/Atom entries or an image from the website's image sources every 30 min – 7 days, pause/run now/edit in the dashboard |
+| 🔞 *** | 🔞 *** |
 | 🎁 Giveaways | `/giveaway` – join button, winners drawn automatically |
 | 💬 Custom commands | `/befehl hinzufuegen/entfernen/liste` → `!name` in chat |
 | 🎂 Birthdays | `/geburtstag 24.12` – greeting once a day from 9:00 |
@@ -23,9 +26,9 @@ Files: `bot.js` (gateway, REST, VRC Nexus commands), `features.js` (community fe
 | 💡 Suggestions | `/vorschlag` – 👍/👎 voting (changeable), team accepts/rejects, optional suggestion channel |
 | ⭐ Starboard | messages with N× ⭐ (configurable emoji/threshold) are reposted to a hall-of-fame channel, count kept up to date |
 | 🔊 Temp voice | joining the "➕ create" voice channel creates an own voice channel (name `{name}`, optional user limit, owner may manage it); deleted when empty, orphans cleaned after restart |
-| ⏰ Reminders | `/erinnerung neu in:2h text:…`, `/erinnerung liste` (delete buttons) – delivered in the channel, DM as fallback |
+| ⏰ Reminders | `/erinnerung neu in:2h text:…` (also `18:30`, `morgen 9:00`, `24.12. 18:00`), `/erinnerung liste` (delete buttons) – delivered in the channel, DM as fallback |
 | ℹ Info | `/info server`, `/info nutzer`, `/avatar` |
-| 🎲 Fun | `/wuerfel`, `/muenze`, `/8ball`, `/auswahl`, `/zufall`, `/hilfe` |
+| 🎲 Fun | `/wuerfel` (several dice with `anzahl`), `/muenze`, `/8ball`, `/auswahl`, `/zufall`, `/hilfe` |
 
 Everything can be configured in the **web dashboard** or in Discord with `/einstellungen …` (needs *Manage Server*); moderation commands are only shown to members with the matching Discord permission and are checked again by the bot.
 
@@ -142,6 +145,16 @@ The image is Node.js 22, and no npm packages are installed. The console shows `W
   - *your Discord account is not a member* → check which Discord account is linked on the GhostNode website (Mein Bereich),
   - *no "Manage Server" right* → you need "Manage Server", "Administrator" or be the owner.
   After inviting the bot or changing roles, click **⟳ Server neu prüfen** – no new sign-in needed.
+
+### New in 2.8.0
+- **One bot for everything:** the website's own "website bot" (HTTP interactions endpoint `discord.php?interactions`, own token) is merged into this bot. Its slash commands and buttons now run over the gateway; nothing was dropped:
+  - new: `/countdown`, `/termine`, `/online`, `/wo`, `/rechne`, `/wetter`, `/waehrung`, `/bild` (tag suggestions, "one more" button) and own slash commands per server,
+  - merged into existing commands: `/würfel` → `/wuerfel` (+ `anzahl`), `/münze` → `/muenze`, `/wähle` → `/auswahl`, `/zufallszahl` → `/zufall`, `/server` → `/info server`, `/info` → `/info nutzer`, `/umfrage` (+ native Discord poll with `stunden`, `mehrfach`, up to 10 answers), `/erinnerung` (+ clock/date input), `/8ball`, `/avatar`, `/hilfe`,
+  - role-button panels and `/rollenmenue` are one feature (dashboard: **Roles & Tickets**), welcome/goodbye/auto-role are one feature (+ embed option),
+  - auto-posts (RSS and image sources) and the website's default channel ("share to Discord" from VRC Nexus, gallery) live in the bot.
+- **Website → bot API** (`POST /siteapi`): signed with a key derived from `BOT_SSO_SECRET` (`siteapi-v1`), timestamp + nonce; the website uses it for sharing, the Discord widget and the one-time takeover of the website bot's settings (idempotent; the website keeps a backup copy).
+- 🔞 *** (details only in `CHANGELOG-NSFW.md`).
+- Dashboard: new tabs **Website commands** and **Auto-posts**, role-button editor, welcome embed; audited in default and Warm theme at 1440 and 420 px.
 
 ### New in 2.7.0
 - **One place for Discord:** the website's Discord-Zentrale is merged into this dashboard – messages with embed builder and polls, scheduled messages, members & moderation, channels, invites, threads, webhooks, roles, server events with the GhostNode calendar, emojis & stickers, bans, audit log and Discord's native AutoMod rules, all in the dashboard design (4-column grid, default and Warm theme).

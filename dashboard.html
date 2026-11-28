@@ -202,14 +202,17 @@ async function openGuild(id, t) {
 /* Reiter in Gruppen: Server (Verwaltung über den Bot), Schutz, Community (Funktionen des Bots) */
 const NAV = [['Server', [['overview', '📊 Übersicht'], ['msgs', '💬 Nachrichten'], ['sched', '⏰ Geplant'], ['members', '👥 Mitglieder'], ['chans', '🗂 Kanäle & Rollen'], ['sevents', '📅 Events & Kalender'], ['emojis', '😀 Emojis']]],
     ['Schutz', [['mod', '🛡 Moderation'], ['automod', '🤖 AutoMod']]],
-    ['Community', [['welcome', '👋 Willkommen'], ['levels', '📈 Levels'], ['leader', '🏆 Rangliste'], ['roles', '🎭 Rollen & Tickets'], ['cmds', '⌨ Befehle'], ['events', '🎁 Giveaways & Umfragen'], ['extras', '✨ Extras'], ['music', '🎵 Musik'], ['misc', '🎂 Sonstiges']]]];
-const TABS = NAV.flatMap(g => g[1]);
+    ['Community', [['welcome', '👋 Willkommen'], ['levels', '📈 Levels'], ['leader', '🏆 Rangliste'], ['roles', '🎭 Rollen & Tickets'], ['cmds', '⌨ Befehle'], ['wbot', '🌐 Website-Befehle'], ['autoposts', '📡 Auto-Posts'], ['events', '🎁 Giveaways & Umfragen'], ['extras', '✨ Extras'], ['music', '🎵 Musik'], ['misc', '🎂 Sonstiges']]]];
+/* 2.8: Reiter „🔞 18+“ nur für Webseiten-Konten mit Verified 18+ und NSFW-Recht (Ticket-Recht nsfw18; der Bot prüft jede Änderung zusätzlich live) */
+const n18 = () => !!(me && me.site && (me.site.perms || []).includes('nsfw18'));
+const navList = () => n18() ? NAV.concat([['18+', [['adult', '🔞 18+']]]]) : NAV;
+const TABS = { some: f => navList().flatMap(g => g[1]).some(f) };
 function render() {
     if (!TABS.some(t => t[0] === tab)) tab = 'overview';
     location.hash = gid + '/' + tab; dirty = {};
     const g = me.guilds.find(x => x.id === gid);
     app.innerHTML = '<div class="row" style="margin-bottom:14px;flex-wrap:nowrap"><button class="btn sm" data-back style="flex:none">← Server</button><div class="gicon" style="width:36px;height:36px;flex:none">' + icon(g) + '</div><h2 style="margin:0;flex:1">' + esc(G.name || g.name) + '</h2></div>'
-        + '<div class="layout"><nav class="side" aria-label="Bereiche">' + NAV.map(([h, l]) => '<span class="navh" aria-hidden="true">' + h + '</span>' + l.map(([k, t]) => '<button data-tab="' + k + '"' + (k === tab ? ' class="on" aria-current="page"' : '') + '>' + t + '</button>').join('')).join('') + '</nav><div id="pane">' + pane() + '</div></div>';
+        + '<div class="layout"><nav class="side" aria-label="Bereiche">' + navList().map(([h, l]) => '<span class="navh" aria-hidden="true">' + h + '</span>' + l.map(([k, t]) => '<button data-tab="' + k + '"' + (k === tab ? ' class="on" aria-current="page"' : '') + '>' + t + '</button>').join('')).join('') + '</nav><div id="pane">' + pane() + '</div></div>';
     if (SV[tab]) SV[tab]();
 }
 function pane() {
@@ -226,6 +229,7 @@ function pane() {
             + '<div class="card"><h2>Top 5</h2>' + lb(G.leaderboard.slice(0, 5)) + '</div>';
         case 'welcome': return '<div class="card"><h2>👋 Willkommen & Abschied</h2><p class="muted">Platzhalter: {user} (Erwähnung), {name}, {server}, {count}</p>'
             + '<h3>Begrüßung</h3><label class="f"><span>Kanal</span>' + chSel('welcome_channel', c.welcome_channel) + '</label><label class="f"><span>Text</span><textarea data-k="welcome_text" maxlength="1000">' + esc(c.welcome_text) + '</textarea></label>'
+            + sw('welcome_embed', c.welcome_embed, 'als Infobox mit Profilbild') + '<label class="f" style="max-width:160px"><span>Farbe der Infobox</span><input type="color" data-k="welcome_color" value="' + esc(c.welcome_color || '#38d5e6') + '"></label>'
             + '<button class="btn sm" data-test="welcome">🧪 Test senden</button>'
             + '<h3>Abschied</h3><label class="f"><span>Kanal</span>' + chSel('goodbye_channel', c.goodbye_channel) + '</label><label class="f"><span>Text</span><textarea data-k="goodbye_text" maxlength="1000">' + esc(c.goodbye_text) + '</textarea></label>'
             + '<h3>Autorollen für neue Mitglieder</h3>' + roleChips('autoroles', c.autoroles) + '<p class="hint">Die Rolle des Bots muss über diesen Rollen stehen.</p></div>' + saveBtn;
@@ -238,7 +242,8 @@ function pane() {
         case 'mod': return '<div class="card"><h2>🛡 Moderation</h2><label class="f"><span>Mod-Log-Kanal (Verwarnungen, Kicks, Banns, AutoMod)</span>' + chSel('modlog_channel', c.modlog_channel) + '</label>'
             + '<label class="f"><span>Log-Kanal (Beitritte, gelöschte/bearbeitete Nachrichten)</span>' + chSel('log_channel', c.log_channel) + '</label>' + saveBtn
             + '<h3>Verwarnungen</h3>' + (G.warns.length ? '<table><tr><th>Mitglied</th><th>Anzahl</th><th>Zuletzt</th><th></th></tr>' + G.warns.map(w => '<tr><td>' + esc(w.id) + '</td><td>' + w.count + '</td><td>' + esc(new Date(w.last.at).toLocaleDateString('de-DE')) + ' – ' + esc(w.last.reason) + '</td><td><button class="btn sm" data-clearwarn="' + w.id + '">löschen</button></td></tr>').join('') + '</table>' : '<p class="muted">Keine Verwarnungen.</p>')
-            + '<p class="hint">Verwarnen in Discord mit /warn. Timeout, Kick und Bann gehen in Discord (/timeout, /kick, /ban) oder im Reiter <b>Mitglieder</b>.</p></div>' + modExtra();
+            + '<p class="hint">Verwarnen in Discord mit /warn. Timeout, Kick und Bann gehen in Discord (/timeout, /kick, /ban) oder im Reiter <b>Mitglieder</b>.</p></div>' + modExtra()
+            + (G.adult_on ? card('🛑 Not-Aus 18+', '<p class="muted">18+-Funktionen sind auf diesem Server an. Jede Person mit „Server verwalten“ kann sie hier sofort abschalten: 18+-Rollen des Bots werden entfernt, 18+-Auto-Posts pausiert.</p><button class="btn red" data-adpanic>🛑 Alles 18+ aus</button> <button class="btn sm" data-adpurge>🧹 18+-Beiträge des Bots löschen</button>', 'sz-s') : '');
         case 'automod': return '<div class="card"><h2>🤖 AutoMod</h2>' + sw('am_invites', a.invites, 'Discord-Einladungen löschen') + sw('am_links', a.links, 'Alle Links löschen') + sw('am_spam', a.spam, 'Spam bremsen (6 Nachrichten in 5 s)') + sw('am_caps', a.caps, 'Nur-Großbuchstaben löschen')
             + '<label class="f"><span>Verbotene Wörter (ganze Wörter, mit Komma getrennt)</span><textarea data-k="am_words">' + esc(a.words.join(', ')) + '</textarea></label>'
             + '<label class="f"><span>Timeout bei Verstoß (Minuten, 0 = nur löschen)</span><input type="number" data-k="am_timeout" min="0" max="1440" value="' + a.timeout_min + '"></label>'
@@ -363,7 +368,7 @@ function svOverview() {
     const sp = me.site && me.site.perms || [];
     return '<div class="card sz-xl" id="svInfo"><h2>Server</h2>' + loadingP + '</div>'
         + (me.site ? '<div class="card sz-s"><h2>Webseite</h2><p class="muted">Kalender, Countdowns und der Website-Bot bleiben auf der GhostNode-Webseite.</p><p><a class="btn sm" href="' + esc(me.site.url) + '/calendar.php" target="_blank" rel="noopener">📅 Kalender ↗</a></p>'
-            + (sp.includes('discord.manage') ? '<p><a class="btn sm" href="' + esc(me.site.url) + '/discord.php?view=website" target="_blank" rel="noopener">🤖 Website-Bot ↗</a></p><p class="hint">Slash-Befehle, Rollen-Knöpfe und Auto-Posts des Website-Bots (Interactions-Endpunkt).</p>' : '') + '</div>' : '');
+            + '<p class="hint">Der frühere Website-Bot ist in diesen Bot umgezogen: Befehle unter „🌐 Website-Befehle“, Rollen-Knöpfe unter „🎭 Rollen &amp; Tickets“, Auto-Posts unter „📡 Auto-Posts“.</p></div>' : '');
 }
 function msgsPane() {
     return '<div class="card" id="svComposer"><h2>✍ Nachricht verfassen</h2>' + loadingP + '</div>'
@@ -569,6 +574,137 @@ const amExtra = () => card('🛡 Discord-AutoMod-Regeln', '<p class="muted">Rege
         + '<div data-amf="5" hidden><label class="f"><span>Maximal erlaubte Erwähnungen pro Nachricht</span><input type="number" id="amMl" min="1" max="50" value="5"></label></div>'
         + '<label class="f"><span>Hinweis an die Person</span><input type="text" id="amMsg" maxlength="150" placeholder="Diese Nachricht wurde blockiert."></label><div class="row"><label class="f"><span>Meldung in Kanal</span><select id="amAlert"><option value="">— keine —</option></select></label><label class="f"><span>Timeout</span><select id="amTo"><option value="0">kein Timeout</option><option value="1">1 Minute</option><option value="10">10 Minuten</option><option value="60">1 Stunde</option><option value="1440">1 Tag</option></select></label></div><div class="ctl"><button class="btn" data-amcreate>＋ Regel erstellen</button></div>');
 
+/* ---------- 2.8 ein Bot: Website-Befehle, Rollen-Knöpfe, Auto-Posts, 🔞 18+ (früher Website-Bot der Webseite) ---------- */
+const roleOpts = (v, none) => (none !== undefined ? '<option value="">' + esc(none) + '</option>' : '') + (SC.roles || []).filter(r => !r.everyone && !r.managed).map(r => '<option value="' + r.id + '"' + (r.id === v ? ' selected' : '') + '>@ ' + esc(r.name) + '</option>').join('');
+const RATING_L = { safe: 'nur jugendfrei', nsfw: '🔞 NSFW (fragwürdig + explizit)', questionable: '🔞 fragwürdig', explicit: '🔞 explizit', all: '🔞 alles' };
+const WB = { r: null, ap: null, pn: null, ad: null };
+const ticketCard = () => { const c = G.cfg; return '<div class="card"><h2>🎫 Tickets</h2><label class="f"><span>Ticket-Kanal (Threads entstehen dort)</span>' + chSel('ticket_channel', c.ticket_channel) + '</label><h3>Team-Rollen (sehen und schließen Tickets)</h3>' + roleChips('ticket_roles', c.ticket_roles)
+    + '<p class="hint">Den Knopf „Ticket öffnen“ setzt du mit <b>/ticket-panel</b> in den gewünschten Kanal.</p>' + saveBtn + '</div>'; };
+Object.assign(PANES, {
+    wbot: () => card('🌐 Standard-Kanal der Webseite', '<div id="wbSite">' + loadingP + '</div>') + card('🧪 Ausprobieren', '<div id="wbTest">' + loadingP + '</div>')
+        + card('⚡ Befehle (früher Website-Bot)', '<div id="wbCmds">' + loadingP + '</div>') + card('✨ Eigener Slash-Befehl', '<div id="wbForm">' + loadingP + '</div>')
+        + card('📋 Eigene Slash-Befehle', '<div id="wbCustom">' + loadingP + '</div>', 'sz-xl') + card('📜 Letzte Benutzungen', '<div id="wbLog">' + loadingP + '</div>', 'sz-xl'),
+    roles: () => card('🎭 Rollen-Knöpfe', '<div id="pnList">' + loadingP + '</div>') + card('＋ Rollen-Knöpfe', '<div id="pnForm">' + loadingP + '</div>') + ticketCard(),
+    autoposts: () => card('📡 Auto-Posts', '<div id="apList">' + loadingP + '</div>', 'sz-xl') + card('＋ Auto-Post', '<div id="apForm">' + loadingP + '</div>')
+        + card('ℹ So funktioniert es', '<p class="muted">Der Bot postet regelmäßig neue Einträge eines RSS-/Atom-Feeds oder ein Bild aus den Bilder-Quellen der Webseite (dort gelten Filter und Sperrliste). Frühestens alle 30 Minuten.</p><p class="hint">Pausieren und Löschen geht immer. 🔞-Quellen sind nur mit 18+-Recht sichtbar und laufen nur in altersbeschränkten Kanälen, wenn 18+ auf dem Server an ist.</p>'),
+    adult: () => card('🔞 18+ auf diesem Server', '<div id="adCfg">' + loadingP + '</div>') + card('🚦 Stand', '<div id="adStat">' + loadingP + '</div>', 'sz-s')
+        + card('🛑 Not-Aus', '<p class="muted">Schaltet 18+ hier sofort ab, entfernt die 18+-Rollen des Bots und pausiert 18+-Auto-Posts.</p><button class="btn red" data-adpanic>🛑 Alles 18+ aus</button><p style="margin-top:10px"><button class="btn sm" data-adpurge>🧹 18+-Beiträge des Bots löschen</button></p>', 'sz-s')
+        + card('📣 18+-Ankündigung mit Zusagen', '<div id="adEv">' + loadingP + '</div>') + card('📋 Protokoll (wer hat was geändert)', '<div id="adAudit">' + loadingP + '</div>', 'sz-xl'),
+});
+const nsfwCh = c => [0, 5].includes(c.type) && c.nsfw;
+const testable = r => ['rechne', 'waehrung', 'wetter', 'countdown', 'termine'].concat(r.custom.filter(c => !c.nsfw).map(c => c.name));
+Object.assign(SV, {
+    wbot() {
+        Promise.all([loadCh(), sapi('wsite')]).then(([, r]) => {
+            WB.r = r;
+            fill('#wbSite', '<p class="muted">Hierhin postet die GhostNode-Webseite „In Discord teilen“ (VRC Nexus: Instanzen, Gruppen) und die Galerie.</p><label class="f"><span>Kanal</span><select id="wbCh">' + chOptions(writable, r.site_channel, '— keiner —') + '</select></label>'
+                + '<label class="sw"><input type="checkbox" id="wbDef"' + (r.site_default ? ' checked' : '') + '> Diesen Server für die Webseite verwenden</label><button class="btn gold" data-wbsite>💾 Speichern</button>'
+                + (r.imported ? '<p class="hint">Einstellungen des früheren Website-Bots übernommen am ' + esc(dtl(r.imported.at)) + '.</p>' : ''));
+            fill('#wbCmds', '<div class="tw"><table><tr><th>Befehl</th><th>Benutzt</th><th></th></tr>' + r.builtins.map(c => '<tr><td><b>/' + esc(c.name) + '</b><div class="hint">' + esc(c.desc) + '</div></td><td>' + c.uses + '</td><td><button class="btn sm' + (c.on ? ' on' : '') + '" data-wbtog="' + esc(c.name) + '" data-on="' + (c.on ? '0' : '1') + '" aria-pressed="' + c.on + '">' + (c.on ? 'an' : 'aus') + '</button></td></tr>').join('') + '</table></div>'
+                + '<div class="row"><label class="f"><span>Standard-Quelle für /bild</span><select id="wbSfw">' + r.sources_sfw.map(([v, l]) => '<option value="' + v + '"' + (v === r.sfw_default ? ' selected' : '') + '>' + esc(l) + '</option>').join('') + '</select></label>'
+                + (r.n18 ? '<label class="f"><span>🔞 Standard-Quelle</span><select id="wbNsfw">' + r.sources_nsfw.map(([v, l]) => '<option value="' + v + '"' + (v === r.nsfw_default ? ' selected' : '') + '>' + esc(l) + '</option>').join('') + '</select></label>' : '') + '</div>'
+                + '<button class="btn sm gold" data-wbsrc>💾 Quellen speichern</button><p class="hint">Ausgeschaltete Befehle antworten „ausgeschaltet“. Weitere: /wuerfel, /muenze, /auswahl, /8ball, /umfrage, /erinnerung, /info, /avatar, /zufall.</p>');
+            wbForm();
+            fill('#wbCustom', r.custom.length ? '<div class="tw"><table><tr><th>Befehl</th><th>Antwort</th><th>Benutzt</th><th></th></tr>' + r.custom.map(c => '<tr><td><b>/' + esc(c.name) + '</b>' + (c.nsfw ? ' <span class="pill bad">🔞</span>' : '') + (c.ephemeral ? ' <span class="pill">nur für dich</span>' : '') + '<div class="hint">' + esc(c.desc) + '</div></td><td>' + esc(String(c.response).slice(0, 160)) + '</td><td>' + (c.uses || 0) + '</td><td style="white-space:nowrap"><button class="btn sm" data-wbedit="' + esc(c.name) + '" aria-label="/' + esc(c.name) + ' bearbeiten">✎ Bearbeiten</button> <button class="btn sm red" data-wbdel="' + esc(c.name) + '" aria-label="/' + esc(c.name) + ' löschen">🗑 Löschen</button></td></tr>').join('') + '</table></div>' : '<p class="muted">Noch keine eigenen Slash-Befehle. Rechts anlegen – sie erscheinen sofort auf diesem Server.</p>');
+            fill('#wbTest', '<div class="row"><label class="f"><span>Befehl</span><select id="wbTName">' + testable(r).map(n => '<option>' + esc(n) + '</option>').join('') + '</select></label><label class="f"><span>Optionen</span><input type="text" id="wbTOpt" placeholder="z. B. ausdruck=2^10 oder ort=Hamburg"></label></div><button class="btn sm gold" data-wbtest>Testen</button><div class="prev" id="wbTOut" style="margin-top:10px"><span class="muted">Ohne Nachricht in Discord, ohne Seiteneffekte.</span></div>');
+            fill('#wbLog', r.log.length ? '<div class="tw"><table><tr><th>Wann</th><th>Wer</th><th>Was</th><th>Hinweis</th></tr>' + r.log.map(l => '<tr><td>' + esc(dtl(l.at)) + '</td><td>' + esc(l.user) + '</td><td>' + (l.ok ? '✅ ' : '⚠ ') + esc(l.what) + '</td><td class="muted">' + esc(l.note) + '</td></tr>').join('') + '</table></div>' : '<p class="muted">Noch nichts benutzt.</p>');
+        }).catch(e => fill('#wbCmds', errHtml(e)));
+    },
+    roles() {
+        Promise.all([loadCh(), loadRoles(), sapi('panels')]).then(([, , r]) => { WB.pn = r.panels; pnList(); pnForm(); }).catch(e => fill('#pnList', errHtml(e)));
+    },
+    autoposts() { Promise.all([loadCh(), sapi('autoposts')]).then(([, r]) => { WB.ap = r; apList(); apForm(); }).catch(e => fill('#apList', errHtml(e))); },
+    adult() {
+        Promise.all([loadCh(), loadRoles(), sapi('adult_get')]).then(([, , r]) => {
+            WB.ad = r;
+            if (!r.allowed) { ['#adCfg', '#adStat', '#adEv', '#adAudit'].forEach(x => fill(x, '<p class="muted">🔞 Nur für Konten mit Verified 18+ und dem NSFW-Recht der GhostNode-Webseite. Die Webseite hat das gerade nicht bestätigt.</p>')); return; }
+            const c = r.cfg;
+            fill('#adCfg', (r.site ? '' : '<p class="pill bad">⚠ ' + esc(r.site_why || 'Webseite: 18+ aus') + '</p>')
+                + '<label class="sw"><input type="checkbox" id="adOn"' + (c.on ? ' checked' : '') + '> 18+-Funktionen auf diesem Server an</label>'
+                + '<div class="row"><label class="f"><span>18+-Rolle (nur über /verifizieren mit Verified 18+)</span><select id="adRole">' + roleOpts(c.role, '— keine —') + '</select></label><label class="f"><span>Ampel-Tafel (altersbeschränkter Kanal)</span><select id="adBoard">' + chOptions(nsfwCh, c.board, '— keine —') + '</select></label></div>'
+                + '<div class="row"><label class="f"><span>Team-Kanal für Safewords (privat!)</span><select id="adMod">' + chOptions(writable, c.modch, '— keiner —') + '</select></label><label class="f"><span>Betreuungs-Rolle (wird beim Safeword gerufen)</span><select id="adCare">' + roleOpts(c.care_role, '— keine —') + '</select></label></div>'
+                + '<label class="f" style="max-width:260px"><span>Pause nach Safeword (Minuten)</span><input type="number" id="adSafe" min="5" max="1440" value="' + esc(c.safe_min) + '"></label>'
+                + '<h3>Ping-Rollen zum Selbst-Abonnieren (/18plus-ping)</h3><div class="chips" id="adPings">' + (SC.roles || []).filter(x => !x.everyone && !x.managed).map(x => '<span role="button" tabindex="0" class="chip' + (c.pings.includes(x.id) ? ' on' : '') + '" aria-pressed="' + c.pings.includes(x.id) + '" data-id="' + x.id + '">' + esc(x.name) + '</span>').join('') + '</div>'
+                + '<p class="hint">Gilt für alles 18+ im Bot: nur in altersbeschränkten Kanälen, nur für Mitglieder mit Verified 18+, Ampel rot und Safeword pausieren. Der Not-Aus der Webseite stoppt alles.</p><button class="btn gold" data-adsave>💾 Speichern</button>');
+            fill('#adStat', '<div class="kpis">' + [[r.granted, '18+-Rollen'], [r.lights, 'Ampeln'], [r.cards, 'Grenzen-Karten'], [r.posts, '18+-Beiträge']].map(([n, l]) => '<div class="stat"><b>' + esc(n) + '</b><span>' + l + '</span></div>').join('') + '</div>'
+                + '<p class="hint">Webseite: ' + (r.site ? '<span class="pill on">18+ erlaubt</span>' : '<span class="pill bad">Not-Aus</span>') + '</p>');
+            fill('#adEv', '<label class="f"><span>Kanal (altersbeschränkt, für @everyone unsichtbar)</span><select id="adEvCh">' + chOptions(nsfwCh, '', '— wählen —') + '</select></label><label class="f"><span>Titel</span><input type="text" id="adEvT" maxlength="200"></label>'
+                + '<div class="row"><label class="f"><span>Beginn</span><input type="datetime-local" id="adEvS"></label><label class="f"><span>Ort</span><input type="text" id="adEvP" maxlength="100"></label></div><label class="f"><span>Beschreibung</span><textarea id="adEvD" maxlength="1500" rows="3"></textarea></label><button class="btn gold" data-adev>📣 Ankündigen</button>'
+                + (r.events.length ? '<h3>Laufend</h3><table>' + r.events.map(e => '<tr><td>' + esc(e.title) + '</td><td>' + esc(dtl(e.start)) + '</td><td>✅ ' + e.yes + '</td></tr>').join('') + '</table>' : ''));
+            fill('#adAudit', r.audit.length ? '<div class="tw"><table><tr><th>Wann</th><th>Wer</th><th>Was</th></tr>' + r.audit.map(a => '<tr><td>' + esc(dtl(a.at)) + '</td><td>' + esc(a.by) + '</td><td>' + esc(a.what) + '</td></tr>').join('') + '</table></div>' : '<p class="muted">Noch keine Einträge.</p>');
+        }).catch(e => fill('#adCfg', errHtml(e)));
+    },
+});
+function wbForm(c) {
+    c = c || {}; const r = WB.r;
+    fill('#wbForm', '<input type="hidden" id="wbOld" value="' + esc(c.name || '') + '"><div class="row"><label class="f"><span>Name (ohne /)</span><input type="text" id="wbN" maxlength="32" value="' + esc(c.name || '') + '" placeholder="regeln"></label><label class="f"><span>Beschreibung</span><input type="text" id="wbD" maxlength="100" value="' + esc(c.desc || '') + '"></label></div>'
+        + '<label class="f"><span>Antwort – {user} {name} {text} {channel} {date} {time} {server} {random:A|B}</span><textarea id="wbR" maxlength="2000" rows="3">' + esc(c.response || '') + '</textarea></label>'
+        + '<label class="sw"><input type="checkbox" id="wbE"' + (c.embed ? ' checked' : '') + '> als Infobox</label><div class="row"><label class="f"><span>Titel der Infobox</span><input type="text" id="wbT" maxlength="256" value="' + esc(c.title || '') + '"></label><label class="f" style="flex:0 1 110px"><span>Farbe</span><input type="color" id="wbC" value="' + esc(hex6(c.color)) + '"></label></div>'
+        + '<label class="f"><span>Bild (https://…)</span><input type="text" id="wbI" value="' + esc(c.image || '') + '"></label><label class="sw"><input type="checkbox" id="wbP"' + (c.ephemeral ? ' checked' : '') + '> Antwort nur für die Person sichtbar</label>'
+        + (r && r.n18 ? '<label class="sw"><input type="checkbox" id="wbX"' + (c.nsfw ? ' checked' : '') + '> 🔞 nur in altersbeschränkten Kanälen (18+-Tor)</label>' : '')
+        + '<div class="ctl"><button class="btn gold" data-wbcsave>💾 Speichern &amp; registrieren</button>' + (c.name ? '<button class="btn sm" data-wbreset>Abbrechen</button>' : '') + '</div>');
+}
+const hex6 = n => '#' + (Number(n) || 0x5865f2).toString(16).padStart(6, '0');
+function pnRow(b) { b = b || {}; return '<div class="frow" data-pnrow><select aria-label="Rolle">' + roleOpts(b.role || '') + '</select><input type="text" aria-label="Beschriftung" maxlength="80" placeholder="Beschriftung" value="' + esc(b.label || '') + '"><input type="text" aria-label="Emoji" maxlength="64" placeholder="Emoji" value="' + esc(b.emoji || '') + '" style="max-width:90px"><button class="btn sm red" data-pnrowdel aria-label="Knopf entfernen">✕</button></div>'; }
+function pnList() {
+    const l = WB.pn || [];
+    fill('#pnList', l.length ? '<div class="list">' + l.map(p => '<div class="item"><div class="grow"><div class="t">' + esc(p.title) + '</div><div class="hint">' + esc(chLabel(p.channel)) + ' · ' + esc({ toggle: 'mehrere', unique: 'nur eine', add: 'nur hinzufügen' }[p.mode] || p.mode) + ' · ' + p.buttons.length + ' Knöpfe</div>'
+        + (!p.message ? '<span class="pill bad">noch nicht gepostet – „Bearbeiten“ und speichern postet neu</span>' : '') + '<div class="acts"><button class="btn sm" data-pnedit="' + esc(p.id) + '">✎ Bearbeiten</button><button class="btn sm red" data-pndel="' + esc(p.id) + '">🗑 Entfernen</button></div></div></div>').join('') + '</div>'
+        : '<p class="muted">Noch keine Rollen-Knöpfe. Auch in Discord mit <b>/rollenmenue</b> (bis zu 5 Rollen).</p>');
+}
+function pnForm(p) {
+    p = p || { mode: 'toggle', buttons: [{}] };
+    fill('#pnForm', '<input type="hidden" id="pnId" value="' + esc(p.id || '') + '"><label class="f"><span>Kanal</span><select id="pnCh">' + chOptions(writable, p.channel || '', '— wählen —') + '</select></label>'
+        + '<div class="row"><label class="f" style="flex:3 1 200px"><span>Überschrift</span><input type="text" id="pnT" maxlength="256" value="' + esc(p.title || '') + '" placeholder="🐾 Wähle deine Rollen"></label><label class="f" style="flex:0 1 110px"><span>Farbe</span><input type="color" id="pnC" value="' + esc(hex6(p.color)) + '"></label></div>'
+        + '<label class="f"><span>Text</span><textarea id="pnD" maxlength="2000" rows="2">' + esc(p.desc || '') + '</textarea></label>'
+        + '<label class="f"><span>Verhalten</span><select id="pnM">' + [['toggle', 'Mehrere Rollen – erneuter Klick nimmt sie weg'], ['unique', 'Nur eine Rolle aus dieser Gruppe'], ['add', 'Nur hinzufügen (z. B. „Regeln akzeptiert“)']].map(([v, l]) => '<option value="' + v + '"' + (v === p.mode ? ' selected' : '') + '>' + l + '</option>').join('') + '</select></label>'
+        + '<h3>Knöpfe</h3><div id="pnRows">' + p.buttons.map(pnRow).join('') + '</div><button class="btn sm" data-pnadd>＋ Knopf</button>'
+        + '<div class="ctl"><button class="btn gold" data-pnsave>📨 Posten / aktualisieren</button>' + (p.id ? '<button class="btn sm" data-pnreset>Abbrechen</button>' : '') + '</div><p class="hint">Du kannst nur Rollen unterhalb deiner höchsten Rolle vergeben; die Bot-Rolle muss darüber stehen.</p>');
+}
+function apList() {
+    const r = WB.ap;
+    fill('#apList', (r.items.length ? '<div class="tw"><table><tr><th>Name</th><th>Kanal</th><th>Alle</th><th>Zuletzt</th><th>Status</th><th></th></tr>' + r.items.map(a => '<tr><td><b>' + esc(a.name) + '</b><div class="hint">' + (a.kind === 'rss' ? '📡 RSS' : '🖼 ' + esc(a.provider) + ' · ' + esc(RATING_L[a.rating] || a.rating)) + ' · ' + (a.count || 0) + ' Beiträge</div></td><td>' + esc(chLabel(a.channel)) + '</td><td>' + esc(a.interval) + ' min</td><td>' + esc(a.last_post ? dtl(a.last_post) : '–') + '</td><td>'
+        + (a.paused ? '<span class="pill bad">pausiert</span>' : '<span class="pill on">aktiv</span>') + (a.last_error ? '<div class="hint">⚠ ' + esc(a.last_error) + '</div>' : '') + '</td><td style="white-space:nowrap"><button class="btn sm" data-apdo="toggle" data-id="' + esc(a.id) + '">' + (a.paused ? '▶ Fortsetzen' : '⏸ Pausieren') + '</button> <button class="btn sm" data-apdo="now" data-id="' + esc(a.id) + '">Jetzt</button> <button class="btn sm" data-apedit="' + esc(a.id) + '">✎ Bearbeiten</button> <button class="btn sm red" data-apdo="delete" data-id="' + esc(a.id) + '">🗑 Löschen</button></td></tr>').join('') + '</table></div>' : '<p class="muted">Noch keine Auto-Posts.</p>')
+        + (r.hidden ? '<p class="hint">' + r.hidden + ' weitere Auto-Posts sind nur mit 18+-Recht sichtbar.</p>' : ''));
+}
+function apForm(a) {
+    a = a || { kind: 'images', interval: 240, rating: 'safe', provider: 'e926' }; const r = WB.ap;
+    fill('#apForm', '<input type="hidden" id="apId" value="' + esc(a.id || '') + '"><div class="row"><label class="f"><span>Art</span><select id="apK"><option value="images"' + (a.kind !== 'rss' ? ' selected' : '') + '>🖼 Bilder-Quelle</option><option value="rss"' + (a.kind === 'rss' ? ' selected' : '') + '>📡 RSS-/Atom-Feed</option></select></label><label class="f"><span>Name</span><input type="text" id="apN" maxlength="80" value="' + esc(a.name || '') + '"></label></div>'
+        + '<div class="row"><label class="f"><span>Kanal</span><select id="apCh">' + chOptions(writable, a.channel || '', '— wählen —') + '</select></label><label class="f"><span>Alle … Minuten (30–10080)</span><input type="number" id="apI" min="30" max="10080" value="' + esc(a.interval) + '"></label></div>'
+        + '<div id="apRss"' + (a.kind === 'rss' ? '' : ' hidden') + '><label class="f"><span>Feed-Adresse</span><input type="text" id="apU" value="' + esc(a.url || '') + '" placeholder="https://…/feed.xml"></label></div>'
+        + '<div id="apImg"' + (a.kind === 'rss' ? ' hidden' : '') + '><div class="row"><label class="f"><span>Quelle</span><select id="apP">' + r.sources.map(([v, l]) => '<option value="' + v + '"' + (v === a.provider ? ' selected' : '') + '>' + esc(l) + '</option>').join('') + '</select></label><label class="f"><span>Inhalt</span><select id="apR">' + r.ratings.map(v => '<option value="' + v + '"' + (v === a.rating ? ' selected' : '') + '>' + esc(RATING_L[v]) + '</option>').join('') + '</select></label></div>'
+        + '<label class="f"><span>Tags / Kategorie</span><input type="text" id="apQ" maxlength="200" value="' + esc(a.q || '') + '"></label><label class="f"><span>Notiz unter dem Bild</span><input type="text" id="apNo" maxlength="300" value="' + esc(a.note || '') + '"></label></div>'
+        + '<label class="sw"><input type="checkbox" id="apNow"> ersten Beitrag sofort senden</label><div class="ctl"><button class="btn gold" data-apsave>💾 Speichern</button>' + (a.id ? '<button class="btn sm" data-apreset>Abbrechen</button>' : '') + '</div>');
+}
+const parseOpts = t => Object.fromEntries(String(t || '').trim().split(/\s+(?=\w+=)/).filter(Boolean).map(x => { const i = x.indexOf('='); return i > 0 ? [x.slice(0, i), x.slice(i + 1)] : null; }).filter(Boolean));
+const respHtml = d => { if (!d) return ''; let h = d.content ? '<div class="msgtext">' + esc(d.content) + '</div>' : ''; for (const e of d.embeds || []) h += '<div class="emb">' + (e.title ? '<b>' + esc(e.title) + '</b>' : '') + (e.description ? '<div class="msgtext">' + esc(e.description) + '</div>' : '') + (e.fields || []).map(f => '<div><b>' + esc(f.name) + '</b><div class="msgtext">' + esc(f.value) + '</div></div>').join('') + '</div>'; return h || '<span class="muted">(leer)</span>'; };
+document.addEventListener('change', e => { if (e.target.id === 'apK') { const r = e.target.value === 'rss'; $('#apRss').hidden = !r; $('#apImg').hidden = r; } });
+document.addEventListener('click', e => {
+    const t = e.target, q = s2 => t.closest(s2);
+    if (q('[data-wbsite]')) return act('wsite_cfg', { site_channel: val('#wbCh'), site_default: chk('#wbDef') }).catch(() => {});
+    if (q('[data-wbtog]')) { const b = q('[data-wbtog]'); return act('wsite_cfg', { toggle: b.dataset.wbtog, on: b.dataset.on === '1' }, () => SV.wbot()).catch(() => {}); }
+    if (q('[data-wbsrc]')) { const b2 = { sfw_default: val('#wbSfw') }; if ($('#wbNsfw')) b2.nsfw_default = val('#wbNsfw'); return act('wsite_cfg', b2).catch(() => {}); }
+    if (q('[data-wbcsave]')) return act('wcmd_save', { old: val('#wbOld'), name: val('#wbN'), desc: val('#wbD'), response: val('#wbR'), embed: chk('#wbE'), title: val('#wbT'), color: val('#wbC'), image: val('#wbI'), ephemeral: chk('#wbP'), nsfw: chk('#wbX') }, () => SV.wbot()).catch(() => {});
+    if (q('[data-wbedit]')) { const c = WB.r.custom.find(x => x.name === q('[data-wbedit]').dataset.wbedit); wbForm(c); const f = $('#wbN'); if (f) f.focus(); return; }
+    if (q('[data-wbreset]')) return wbForm();
+    if (q('[data-wbdel]')) { const n = q('[data-wbdel]').dataset.wbdel; if (!confirm('/' + n + ' löschen?')) return; return act('wcmd_delete', { name: n }, () => SV.wbot()).catch(() => {}); }
+    if (q('[data-wbtest]')) return sapi('wcmd_test', { name: val('#wbTName'), options: parseOpts(val('#wbTOpt')) }).then(r => fill('#wbTOut', respHtml(r.response))).catch(er => fill('#wbTOut', errHtml(er)));
+    if (q('[data-pnadd]')) { if (document.querySelectorAll('[data-pnrow]').length >= 25) return toast('Höchstens 25 Knöpfe', true); return $('#pnRows').insertAdjacentHTML('beforeend', pnRow()); }
+    if (q('[data-pnrowdel]')) return q('[data-pnrow]').remove();
+    if (q('[data-pnedit]')) { pnForm(WB.pn.find(p => p.id === q('[data-pnedit]').dataset.pnedit)); const f = $('#pnT'); if (f) f.focus(); return; }
+    if (q('[data-pnreset]')) return pnForm();
+    if (q('[data-pnsave]')) return act('panel_save', { id: val('#pnId'), channel: val('#pnCh'), title: val('#pnT'), color: val('#pnC'), desc: val('#pnD'), mode: val('#pnM'),
+        buttons: [...document.querySelectorAll('[data-pnrow]')].map(r => { const i = r.querySelectorAll('input'); return { role: r.querySelector('select').value, label: i[0].value, emoji: i[1].value }; }) }, () => SV.roles()).catch(() => {});
+    if (q('[data-pndel]')) { const id = q('[data-pndel]').dataset.pndel; if (!confirm('Rollen-Knöpfe entfernen? (Die Nachricht in Discord wird mit gelöscht.)')) return; return act('panel_delete', { id, message: true }, () => SV.roles()).catch(() => {}); }
+    if (q('[data-apsave]')) return act('autopost_save', { id: val('#apId'), kind: val('#apK'), name: val('#apN'), channel: val('#apCh'), interval: Number(val('#apI')), url: val('#apU'), provider: val('#apP'), rating: val('#apR'), q: val('#apQ'), note: val('#apNo'), now: chk('#apNow') }, () => SV.autoposts()).catch(() => {});
+    if (q('[data-apedit]')) return apForm(WB.ap.items.find(a => a.id === q('[data-apedit]').dataset.apedit));
+    if (q('[data-apreset]')) return apForm();
+    if (q('[data-apdo]')) { const b = q('[data-apdo]'); if (b.dataset.apdo === 'delete' && !confirm('Auto-Post löschen?')) return; return act('autopost_do', { id: b.dataset.id, op: b.dataset.apdo }, () => SV.autoposts()).catch(() => {}); }
+    if (q('[data-adsave]')) return act('adult_save', { on: chk('#adOn'), role: val('#adRole'), board: val('#adBoard'), modch: val('#adMod'), care_role: val('#adCare'), safe_min: Number(val('#adSafe')), pings: [...document.querySelectorAll('#adPings .chip.on')].map(c => c.dataset.id) }, () => SV.adult()).catch(() => {});
+    if (q('[data-adev]')) return act('adult_event', { channel: val('#adEvCh'), title: val('#adEvT'), start: new Date(val('#adEvS')).getTime() || 0, place: val('#adEvP'), desc: val('#adEvD') }, () => SV.adult()).catch(() => {});
+    if (q('[data-adpanic]')) { if (!confirm('Alles 18+ auf diesem Server sofort ausschalten?')) return; return act('adult_panic', {}, () => { G.adult_on = false; if (SV[tab]) render(); }).catch(() => {}); }
+    if (q('[data-adpurge]')) { if (!confirm('Alle 18+-Beiträge des Bots auf diesem Server löschen?')) return; return act('adult_purge', {}).catch(() => {}); }
+});
 /* ---- Klicks der Server-Verwaltung ---- */
 document.addEventListener('click', e => {
     const t = e.target, q = s2 => t.closest(s2), mid = () => q('[data-mid]').dataset.mid, ch = () => val('#cChan');

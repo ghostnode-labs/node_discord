@@ -1,0 +1,27 @@
+# GhostNode Discord bot – 18+ changelog
+
+This file holds the details of the 18+ area. The public README only says "🔞 ***".
+The bot never generates sexual content itself. Images only come from the image sources the website already offered (the website keeps its filters, forced blacklist and API keys). Minors are never involved: every member without website "Verified 18+" is excluded everywhere.
+
+### New in 2.8.0
+
+**One gate for everything 18+** (`adult.js`, used by every 18+ feature, including the former website bot's image command and auto-posts):
+1. **Website panic switch** – the bot asks `botapi.php` (`nsfw_state`, cached 2 min). If the website says off, cannot be reached or the connection is not set up, 18+ counts as **off**. The website also pushes the switch to the bot at once (`/siteapi` → `nsfw_off`): all 18+ roles granted by the bot are removed and all 18+ auto-posts are paused.
+2. **Per-server switch** – off by default. The dashboard button **"🛑 Alles 18+ aus"** (Moderation and 18+ tab) can be used by anyone with *Manage Server*, removes the bot-granted 18+ roles and pauses 18+ auto-posts.
+3. **Age-restricted channel** – only channels Discord marks `nsfw = true` (threads inherit from the parent). `/nsfw`, `/ampel` and `/18plus-ping` are also registered with Discord's `nsfw` flag.
+4. **Member** – the linked GhostNode account must be Verified 18+ with the Nexus NSFW switch on (`verify18`, cached 10 min). Never a self-claim. A red light or a safeword pauses all bot 18+ features for that member.
+
+**Who may configure:** only people whose website account is Verified 18+ **and** has the website NSFW permission (`nsfw.browse`). The website puts the right `nsfw18` into the signed SSO ticket; every 18+ change in the dashboard additionally asks the website live (`nsfw_check`, cached 1 min). Without it the 18+ tab, 18+ auto-posts, 18+ custom commands and 18+ sources are hidden and the server rejects the calls. Switching off, pausing, deleting and purging never need the 18+ right.
+
+**Features**
+- **18+ role via verification:** `/verifizieren` checks the member's website verification and grants the configured 18+ role. Re-checked every 30 min; revoked/expired verification removes the role (and the 18+ ping roles). Panic removes all bot-granted roles. Use the role as the gate for 18+ channels.
+- **Consent light:** `/ampel grün|gelb|rot|aus` with a pinned live board in an age-restricted channel. Red is always possible and pauses every bot 18+ feature for that member and removes their 18+ ping roles; only the member can lift it.
+- **Safeword:** `/safeword [hinweis]` works in every channel (also when 18+ is off): ephemeral confirmation, quiet notice to the configured team channel (optionally calling a care role), pause of all 18+ features for that member (5–1440 min, default 60). The optional note only goes to the team channel, never public.
+- **Limits card:** `/grenzen setzen|anzeigen|loeschen` – a short limits/likes card stored in the bot data; only the member can write or delete their own card. Viewing needs Verified 18+; public only in age-restricted channels (`oeffentlich`), otherwise ephemeral. Cards of paused members are not shown. *Skipped:* import from the Nexus 18+ profile – the website has no opt-in API for it yet.
+- **Opt-in pings:** `/18plus-ping rolle:…` toggles one of the configured ping roles (only verified members, only in age-restricted channels).
+- **Announcements with RSVP:** dashboard → 18+ → announcement in an age-restricted channel that `@everyone` cannot see (checked), mentions the 18+ role, buttons ✅/🤔/❌ only for verified, non-paused members.
+- **Image command and "one more" button** (from the former website bot): `/nsfw [tags] [quelle] [inhalt]` with tag suggestions – now behind the full gate (before: anyone in an age-restricted channel). Sources: e621, Rule34, Gelbooru, Danbooru, Yande.re, Konachan, waifu.im, waifu.pics; default source per server (18+ right needed).
+- **18+ auto-posts:** image sources with rating NSFW/questionable/explicit/all only into age-restricted channels, only while the gate is open; if the channel loses the flag or 18+ is switched off the post pauses itself. Imported website auto-posts with 18+ content always arrive **paused**.
+- **18+ custom slash commands** (flag "nur in altersbeschränkten Kanälen") – registered with Discord's `nsfw` flag, gated, editable only with the 18+ right.
+- **Website gallery → Discord:** posting an 18+ image from `nsfw.php` goes through the bot and the same gate (age-restricted channel of the website's server, 18+ on).
+- **Mod tools:** audit log of all 18+ changes (who/what, last 200), purge of all 18+ posts of the bot, emergency off.
