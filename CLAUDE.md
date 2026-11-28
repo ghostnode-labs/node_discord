@@ -21,6 +21,8 @@
 - `extras.js` – info commands, reminders, suggestions, starboard, temp voice channels, fun.
 - `clubs.js` – Nexus clubs: posts public club events, reminders and cancellations.
 - `music.js` – music via Lavalink (optional yt-dlp).
+- `server.js` – server management (merged from the website's former Discord-Zentrale, 2.7.0): messages/embed builder/personas, scheduled messages (sent by the bot every 30 s), members, channels & roles, invites, threads, webhooks, events ↔ website calendar, emojis/stickers, bans/audit log, Discord AutoMod. Every action checks the logged-in user's own Discord permissions (channel overwrites, role order).
+- `siteapi.js` – signed calls to the website `botapi.php` (key derived from the SSO secret, timestamp + nonce); the website checks its own permissions.
 - `dashboard.js` + `dashboard.html` – web dashboard (Discord login) to configure everything per server, 4-column grid.
 - `store.js` – per-server JSON data in `data/<server-id>/`; `ghostnode-bot.service` / `pterodactyl/` – deployment; `test/` – mocked tests.
 
