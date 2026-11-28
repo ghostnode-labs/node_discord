@@ -29,6 +29,7 @@ main{margin:0;padding:24px 20px 70px}
 nav.side{display:flex;flex-direction:column;gap:3px;position:sticky;top:72px;align-self:start;background:var(--panel);border:1px solid var(--line);padding:8px;clip-path:var(--cut-md)}
 nav.side button{text-align:left;padding:9px 12px;background:none;border:none;border-left:2px solid transparent;cursor:pointer;color:var(--muted);letter-spacing:.5px;transition:all .15s}
 nav.side button.on,nav.side button:hover{color:var(--cyan);border-left-color:var(--cyan);background:rgba(var(--acc-rgb),.07)}
+nav.side{max-height:calc(100vh - 90px);overflow:auto}.navh{display:block;padding:10px 12px 2px;font-size:.75rem;letter-spacing:1.5px;text-transform:uppercase;color:var(--gold);font-weight:700}.navh:first-child{padding-top:4px}
 .card{background:var(--panel);border:1px solid var(--line);padding:20px;margin-bottom:16px;clip-path:var(--cut-md)}
 .card h2{font-family:var(--font-head);margin:0 0 14px;font-size:.85rem;letter-spacing:2px;text-transform:uppercase;color:var(--cyan);font-weight:700;padding-bottom:8px;border-bottom:1px solid var(--line)}.card h2::before{content:"// ";opacity:.6}
 .card h3{font-family:var(--font-head);margin:18px 0 6px;font-size:.78rem;letter-spacing:1.5px;text-transform:uppercase;color:var(--gold)}.muted{color:var(--muted);font-size:.88rem}
@@ -46,7 +47,10 @@ textarea{min-height:80px;resize:vertical}
 table{width:100%;border-collapse:collapse;font-size:.9rem}td,th{padding:8px;border-bottom:1px solid rgba(var(--acc-rgb),.12);text-align:left}th{color:var(--muted);font-weight:600;font-size:.75rem;text-transform:uppercase;letter-spacing:1px}tr:hover td{background:rgba(var(--acc-rgb),.03)}
 .save{position:sticky;bottom:12px;display:flex;justify-content:flex-end;margin-top:10px}
 /* Reiter-Inhalt: Karten nebeneinander, sobald Platz ist (Mauerwerk per Skript unten); Speichern-Leiste u. a. über die volle Breite */
-#pane{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(560px,100%),1fr));column-gap:16px;align-content:start;min-width:0}#pane>:not(.card){grid-column:1/-1}
+/* 4-Spalten-Raster (Mauerwerk): Karten S = 1, M = 2 (Standard), L = 3, XL = 4 Spalten; schmal 2, Handy 1 Spalte */
+#pane{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));column-gap:16px;align-content:start;min-width:0}#pane>*{grid-column:span 2}#pane>.sz-s{grid-column:span 1}#pane>.sz-l{grid-column:span 3}#pane>.sz-xl,#pane>:not(.card){grid-column:1/-1}
+@media(max-width:1180px){#pane{grid-template-columns:repeat(2,minmax(0,1fr))}#pane>.sz-l{grid-column:1/-1}}
+@media(max-width:700px){#pane{grid-template-columns:minmax(0,1fr)}#pane>*,#pane>.sz-s,#pane>.sz-l{grid-column:1/-1}}
 .nxm-on{grid-auto-rows:4px!important;row-gap:0!important;align-items:start!important}.nxm-on>*{align-self:start!important}.nxm-on.nxm-dense{grid-auto-flow:row dense!important}
 .toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);padding:11px 18px;background:var(--panel2);border:1px solid var(--cyan);z-index:9;clip-path:var(--cut-sm);box-shadow:0 0 18px var(--glow)}
 .toast.bad{border-color:var(--red)}.hint{font-size:.8rem;color:var(--muted)}
@@ -84,6 +88,28 @@ input:not([type=checkbox]):not([type=radio]):not([type=range]),select,textarea{f
 @media(prefers-reduced-transparency:reduce){header{backdrop-filter:none;background:var(--bg)}}
 @media(prefers-contrast:more){:root{--line:rgba(var(--acc-rgb),.85);--muted:#c3cdda;--field:var(--acc)}.card,.stat,nav.side,.gcard,.chip{border-color:var(--acc)}a{text-decoration:underline}}
 @media(forced-colors:active){.btn,.card,.stat,nav.side,.gcard,.chip,.toast,input,select,textarea{border:1px solid CanvasText;clip-path:none;box-shadow:none}.btn:hover,.btn.on,.chip.on{outline:2px solid Highlight}.prog i{background:Highlight}.eq i,.dot{background:CanvasText;forced-color-adjust:none}:focus-visible{outline-color:Highlight}}
+
+/* ---------- Server-Verwaltung (2.7): Nachrichten, Mitglieder, Kanäle, Rollen, Events ---------- */
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px}.kpis .stat b{font-size:1.4rem}
+.list{display:flex;flex-direction:column;gap:8px}.item{display:flex;gap:10px;align-items:flex-start;padding:10px;background:var(--panel2);border:1px solid var(--line);clip-path:var(--cut-sm);min-width:0}
+.item>.grow{flex:1;min-width:0}.item .t{font-weight:700;overflow-wrap:anywhere}.item .acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.item .acts .btn{padding:4px 10px}
+.av{width:32px;height:32px;border-radius:50%;flex:none;background:var(--panel);display:grid;place-items:center;font-size:.85rem;color:var(--muted);overflow:hidden}.av img{width:100%;height:100%}
+.msgtext{white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0}.emb{border-left:3px solid var(--cyan);padding:4px 10px;margin:6px 0;background:rgba(var(--bg-rgb),.5)}
+.pill{display:inline-flex;align-items:center;white-space:nowrap;padding:1px 8px;margin:2px 4px 2px 0;font-size:.75rem;border:1px solid var(--line);color:var(--muted)}.pill.on{color:var(--green);border-color:rgba(var(--green-rgb),.5)}.pill.bad{color:var(--red);border-color:rgba(var(--red-rgb),.5)}
+.prev{background:rgba(var(--bg-rgb),.9);border:1px solid var(--line);padding:12px;min-height:80px}.counter{text-align:right;font-size:.75rem;color:var(--muted)}
+.frow{display:grid;grid-template-columns:1fr 2fr auto auto;gap:6px;align-items:center;margin:6px 0}.frow>*{min-width:0}
+.dlg{border-color:var(--gold)!important;box-shadow:0 0 0 1px var(--gold)}.dlg h2{color:var(--gold)}.dlghead{display:flex;align-items:center;gap:10px}.dlghead h2{flex:1}
+.emojis{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px}.emoji{display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px;background:var(--panel2);border:1px solid var(--line);text-align:center;min-width:0}.emoji img{width:40px;height:40px;object-fit:contain}.emoji code{overflow-wrap:anywhere}
+.tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}.tools>input[type=search]{flex:1 1 200px;width:auto}.tools>select{flex:0 1 200px;width:auto}
+.cat{margin:12px 0 4px;font-size:.75rem;letter-spacing:1.5px;text-transform:uppercase;color:var(--gold);font-weight:700}
+input[type=file]{width:100%;max-width:100%;min-height:var(--hit);padding:6px;border:1px dashed var(--field)}
+input[type=color]{width:100%;min-height:var(--hit);padding:2px;background:rgba(var(--bg-rgb),.95);border:1px solid var(--field)}
+input[type=datetime-local]{width:100%;min-height:var(--hit);padding:9px 12px;background:rgba(var(--bg-rgb),.95);border:1px solid var(--field)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}.swatch{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:6px;vertical-align:-1px;box-shadow:0 0 0 1px var(--line)}
+html[data-theme=warm] .emb{background:#faf9f5}html[data-theme=warm] .item,html[data-theme=warm] .emoji{background:#faf9f5}html[data-theme=warm] .dlg{box-shadow:0 0 0 1px var(--gold)}
+html[data-theme=warm] input[type=datetime-local],html[data-theme=warm] input[type=color]{background:#faf9f5}
+@media(max-width:700px){.mtable th:nth-child(1),.mtable td:nth-child(1),.mtable th:nth-child(4),.mtable td:nth-child(4){display:none}.mtable td{padding:8px 4px}.mtable .pill{white-space:normal}.mtable td:last-child .btn{padding:5px 8px;letter-spacing:.5px}}
+@media(max-width:820px){.navh{display:none}nav.side{max-height:none}.frow{grid-template-columns:1fr 1fr}.frow>:nth-child(n+3){grid-column:auto}}
 /* ---------- Theme „Warm“ (optional; Standard bleibt das dunkle GhostNode-Design) ---------- */
 html[data-theme=warm]{--bg:#faf9f5;--bg-rgb:250,249,245;--panel:#e8e6dc;--panel2:#faf9f5;--line:#b0aea5;--field:#85837a;--text:#141413;--muted:#5a5953;
 --cyan:#9a4426;--gold:#285a88;--red:#b3261e;--green:#486528;--purple:#4b6a2c;--acc:#d97757;--acc-rgb:217,119,87;--gold-rgb:106,155,204;--red-rgb:179,38,30;--green-rgb:120,140,93;--glow:transparent;
@@ -173,19 +199,26 @@ async function openGuild(id, t) {
     try { G = await api('/guild/' + id); } catch (e) { toast(e.message, true); return pick(); }
     render(); musicPoll();
 }
-const TABS = [['overview', '📊 Übersicht'], ['music', '🎵 Musik'], ['extras', '✨ Extras'], ['welcome', '👋 Willkommen'], ['levels', '📈 Levels'], ['leader', '🏆 Rangliste'], ['mod', '🛡 Moderation'], ['automod', '🤖 AutoMod'], ['roles', '🎭 Rollen & Tickets'], ['cmds', '💬 Befehle'], ['events', '🎁 Giveaways & Umfragen'], ['misc', '🎂 Sonstiges']];
+/* Reiter in Gruppen: Server (Verwaltung über den Bot), Schutz, Community (Funktionen des Bots) */
+const NAV = [['Server', [['overview', '📊 Übersicht'], ['msgs', '💬 Nachrichten'], ['sched', '⏰ Geplant'], ['members', '👥 Mitglieder'], ['chans', '🗂 Kanäle & Rollen'], ['sevents', '📅 Events & Kalender'], ['emojis', '😀 Emojis']]],
+    ['Schutz', [['mod', '🛡 Moderation'], ['automod', '🤖 AutoMod']]],
+    ['Community', [['welcome', '👋 Willkommen'], ['levels', '📈 Levels'], ['leader', '🏆 Rangliste'], ['roles', '🎭 Rollen & Tickets'], ['cmds', '⌨ Befehle'], ['events', '🎁 Giveaways & Umfragen'], ['extras', '✨ Extras'], ['music', '🎵 Musik'], ['misc', '🎂 Sonstiges']]]];
+const TABS = NAV.flatMap(g => g[1]);
 function render() {
+    if (!TABS.some(t => t[0] === tab)) tab = 'overview';
     location.hash = gid + '/' + tab; dirty = {};
     const g = me.guilds.find(x => x.id === gid);
     app.innerHTML = '<div class="row" style="margin-bottom:14px;flex-wrap:nowrap"><button class="btn sm" data-back style="flex:none">← Server</button><div class="gicon" style="width:36px;height:36px;flex:none">' + icon(g) + '</div><h2 style="margin:0;flex:1">' + esc(G.name || g.name) + '</h2></div>'
-        + '<div class="layout"><nav class="side">' + TABS.map(([k, l]) => '<button data-tab="' + k + '"' + (k === tab ? ' class="on"' : '') + '>' + l + '</button>').join('') + '</nav><div id="pane">' + pane() + '</div></div>';
+        + '<div class="layout"><nav class="side" aria-label="Bereiche">' + NAV.map(([h, l]) => '<span class="navh" aria-hidden="true">' + h + '</span>' + l.map(([k, t]) => '<button data-tab="' + k + '"' + (k === tab ? ' class="on" aria-current="page"' : '') + '>' + t + '</button>').join('')).join('') + '</nav><div id="pane">' + pane() + '</div></div>';
+    if (SV[tab]) SV[tab]();
 }
 function pane() {
     const c = G.cfg, a = c.automod, s = G.stats;
+    if (PANES[tab]) return PANES[tab]();
     switch (tab) {
         case 'music': return musicPane();
         case 'extras': return extrasPane();
-        case 'overview': return '<div class="card"><h2>Übersicht</h2><div class="stats">'
+        case 'overview': return svOverview() + '<div class="card"><h2>Bot-Statistik</h2><div class="stats">'
             + [[G.members, 'Mitglieder'], [s.ranked, 'Mitglieder mit XP'], [s.messages, 'gezählte Nachrichten'], [s.warns, 'Verwarnungen'], [s.cmds, 'eigene Befehle'], [s.open_tickets, 'offene Tickets'], [s.birthdays, 'Geburtstage']].map(([n, l]) => '<div class="stat"><b>' + esc(n) + '</b><span>' + l + '</span></div>').join('') + '</div></div>'
             + '<div class="card"><h2>Aktiv</h2><table>' + [['👋 Begrüßung', c.welcome_channel], ['📈 Levels', c.levels ? (c.level_channel || 'gleicher Kanal') : ''], ['🛡 Mod-Log', c.modlog_channel], ['📜 Logs', c.log_channel], ['🎂 Geburtstage', c.birthday_channel], ['🎫 Tickets', c.ticket_channel]]
                 .map(([l, v]) => '<tr><td>' + l + '</td><td>' + (v ? '✅ ' + esc(chName(v)) : '<span class="muted">aus</span>') + '</td></tr>').join('')
@@ -205,11 +238,11 @@ function pane() {
         case 'mod': return '<div class="card"><h2>🛡 Moderation</h2><label class="f"><span>Mod-Log-Kanal (Verwarnungen, Kicks, Banns, AutoMod)</span>' + chSel('modlog_channel', c.modlog_channel) + '</label>'
             + '<label class="f"><span>Log-Kanal (Beitritte, gelöschte/bearbeitete Nachrichten)</span>' + chSel('log_channel', c.log_channel) + '</label>' + saveBtn
             + '<h3>Verwarnungen</h3>' + (G.warns.length ? '<table><tr><th>Mitglied</th><th>Anzahl</th><th>Zuletzt</th><th></th></tr>' + G.warns.map(w => '<tr><td>' + esc(w.id) + '</td><td>' + w.count + '</td><td>' + esc(new Date(w.last.at).toLocaleDateString('de-DE')) + ' – ' + esc(w.last.reason) + '</td><td><button class="btn sm" data-clearwarn="' + w.id + '">löschen</button></td></tr>').join('') + '</table>' : '<p class="muted">Keine Verwarnungen.</p>')
-            + '<p class="hint">Verwarnen, Timeout, Kick und Bann gehen in Discord mit /warn, /timeout, /kick, /ban.</p></div>';
+            + '<p class="hint">Verwarnen in Discord mit /warn. Timeout, Kick und Bann gehen in Discord (/timeout, /kick, /ban) oder im Reiter <b>Mitglieder</b>.</p></div>' + modExtra();
         case 'automod': return '<div class="card"><h2>🤖 AutoMod</h2>' + sw('am_invites', a.invites, 'Discord-Einladungen löschen') + sw('am_links', a.links, 'Alle Links löschen') + sw('am_spam', a.spam, 'Spam bremsen (6 Nachrichten in 5 s)') + sw('am_caps', a.caps, 'Nur-Großbuchstaben löschen')
             + '<label class="f"><span>Verbotene Wörter (ganze Wörter, mit Komma getrennt)</span><textarea data-k="am_words">' + esc(a.words.join(', ')) + '</textarea></label>'
             + '<label class="f"><span>Timeout bei Verstoß (Minuten, 0 = nur löschen)</span><input type="number" data-k="am_timeout" min="0" max="1440" value="' + a.timeout_min + '"></label>'
-            + '<h3>Ausgenommene Rollen</h3>' + roleChips('am_exempt', a.exempt_roles) + '</div>' + saveBtn;
+            + '<h3>Ausgenommene Rollen</h3>' + roleChips('am_exempt', a.exempt_roles) + '</div>' + saveBtn + amExtra();
         case 'roles': return '<div class="card"><h2>🎭 Rollen-Knöpfe</h2><p class="muted">Rollenmenüs erstellst du in Discord mit <b>/rollenmenue</b> (bis zu 5 Rollen pro Menü).</p></div>'
             + '<div class="card"><h2>🎫 Tickets</h2><label class="f"><span>Ticket-Kanal (Threads entstehen dort)</span>' + chSel('ticket_channel', c.ticket_channel) + '</label><h3>Team-Rollen (sehen und schließen Tickets)</h3>' + roleChips('ticket_roles', c.ticket_roles)
             + '<p class="hint">Den Knopf „Ticket öffnen“ setzt du mit <b>/ticket-panel</b> in den gewünschten Kanal.</p></div>' + saveBtn;
@@ -292,6 +325,341 @@ function extrasPane() {
 const chName = id => '#' + ((G.channels.find(c => c.id === id) || { name: 'unbekannt' }).name);
 const rwRow = (lv, r) => '<tr data-rw><td style="width:120px"><input type="number" min="1" max="500" value="' + esc(lv) + '" data-rwl></td><td><select data-rwr>' + G.roles.map(x => '<option value="' + x.id + '"' + (x.id === r ? ' selected' : '') + '>' + esc(x.name) + '</option>').join('') + '</select></td><td style="width:60px"><button class="btn sm red" data-delrw>🗑</button></td></tr>';
 const lb = (rows, ctl) => rows.length ? '<table><tr><th>#</th><th>Mitglied</th><th>Level</th><th>XP</th><th>Nachrichten</th>' + (ctl ? '<th></th>' : '') + '</tr>' + rows.map(r => '<tr><td>' + r.rank + '</td><td>' + esc(r.id) + '</td><td>' + r.level + '</td><td>' + r.xp + '</td><td>' + r.msgs + '</td>' + (ctl ? '<td><button class="btn sm" data-xpuser="' + r.id + '">zurücksetzen</button></td>' : '') + '</tr>').join('') + '</table>' : '<p class="muted">Noch keine XP gesammelt.</p>';
+
+/* ---------- 2.7 Server-Verwaltung: Nachrichten, Geplant, Mitglieder, Kanäle & Rollen, Events & Kalender, Emojis (früher Discord-Zentrale der Webseite) ---------- */
+const sapi = (act, data) => api('/guild/' + gid + '/s/' + act, data || {});
+const SC = { g: '', ch: null, roles: null, msgs: [], members: [], mAfter: '', mq: '', cd: [], persona: null };
+const dtl = ms => ms ? new Date(ms).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' }) : '–';
+const avHtml = (url, name) => '<span class="av" aria-hidden="true">' + (url ? '<img src="' + esc(url) + '" alt="">' : esc(String(name || '?').slice(0, 1))) + '</span>';
+const fill = (sel, html) => { const el = $(sel); if (el) el.innerHTML = html; return el; };
+const errHtml = e => '<p class="muted">⚠ ' + esc(e.message) + '</p>';
+const loadingP = '<p class="muted">Lade …</p>';
+const card = (title, body, sz, idA) => '<div class="card' + (sz ? ' ' + sz : '') + '"' + (idA ? ' id="' + idA + '"' : '') + '><h2>' + title + '</h2>' + body + '</div>';
+const lsGet = (k, d) => { try { const v = localStorage.getItem('gn-' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } };
+const lsSet = (k, v) => { try { localStorage.setItem('gn-' + k, JSON.stringify(v)); } catch (e) { /* ohne Speicher */ } };
+function guildReset() { if (SC.g !== gid) Object.assign(SC, { g: gid, ch: null, roles: null, msgs: [], members: [], mAfter: '', mq: '' }); }
+function loadCh(fresh) { guildReset(); if (SC.ch && !fresh) return Promise.resolve(SC.ch); return sapi('channels', { fresh: !!fresh }).then(r => (SC.ch = r.channels)); }
+function loadRoles(fresh) { guildReset(); if (SC.roles && !fresh) return Promise.resolve(SC.roles); return sapi('roles').then(r => (SC.roles = r.roles)); }
+/** Kanal-Auswahl gruppiert nach Kategorie; filter(c) entscheidet, welche Kanäle wählbar sind */
+function chOptions(filter, v, none) {
+    const l = SC.ch || [], cats = l.filter(c => c.type === 4), ok = l.filter(filter), opt = c => '<option value="' + c.id + '"' + (c.id === v ? ' selected' : '') + '>' + esc(c.icon + ' ' + c.name) + '</option>';
+    return (none !== undefined ? '<option value="">' + esc(none) + '</option>' : '') + ok.filter(c => !c.parent || !cats.some(k => k.id === c.parent)).map(opt).join('')
+        + cats.map(k => { const kids = ok.filter(c => c.parent === k.id); return kids.length ? '<optgroup label="' + esc(k.name) + '">' + kids.map(opt).join('') + '</optgroup>' : ''; }).join('');
+}
+const writable = c => [0, 5].includes(c.type) && c.send;
+const chLabel = idv => { const c = (SC.ch || []).find(x => x.id === idv); return c ? c.icon + ' ' + c.name : '#' + idv; };
+/** Dialog als Karte oben im Inhalt – bleibt zwischen den Seitenleisten, die Navigation bleibt sichtbar */
+function dlg(title, html) {
+    const old = $('#dlg'); if (old) old.remove();
+    $('#pane').insertAdjacentHTML('afterbegin', '<div class="card sz-xl dlg" id="dlg" role="dialog" aria-modal="false" aria-labelledby="dlgT"><div class="dlghead"><h2 id="dlgT">' + title + '</h2><button class="btn sm" data-dlgx aria-label="Dialog schließen">✕ Schließen</button></div>' + html + '</div>');
+    const d = $('#dlg'); d.scrollIntoView({ block: 'nearest' }); const f = d.querySelector('input,select,textarea,button:not([data-dlgx])'); if (f) f.focus();
+    return d;
+}
+const dlgClose = () => { const d = $('#dlg'); if (d) d.remove(); };
+const act = (a, data, okFn) => sapi(a, data).then(r => { if (r.msg) toast('✅ ' + r.msg); if (okFn) okFn(r); return r; }).catch(e => { toast('⚠ ' + e.message, true); throw e; });
+
+/* ---- Pane-Gerüste (Inhalte lädt SV[tab]) ---- */
+function svOverview() {
+    const sp = me.site && me.site.perms || [];
+    return '<div class="card sz-xl" id="svInfo"><h2>Server</h2>' + loadingP + '</div>'
+        + (me.site ? '<div class="card sz-s"><h2>Webseite</h2><p class="muted">Kalender, Countdowns und der Website-Bot bleiben auf der GhostNode-Webseite.</p><p><a class="btn sm" href="' + esc(me.site.url) + '/calendar.php" target="_blank" rel="noopener">📅 Kalender ↗</a></p>'
+            + (sp.includes('discord.manage') ? '<p><a class="btn sm" href="' + esc(me.site.url) + '/discord.php?view=website" target="_blank" rel="noopener">🤖 Website-Bot ↗</a></p><p class="hint">Slash-Befehle, Rollen-Knöpfe und Auto-Posts des Website-Bots (Interactions-Endpunkt).</p>' : '') + '</div>' : '');
+}
+function msgsPane() {
+    return '<div class="card" id="svComposer"><h2>✍ Nachricht verfassen</h2>' + loadingP + '</div>'
+        + '<div class="card" id="svMsgsC"><h2>📜 Letzte Nachrichten</h2><div class="tools"><button class="btn sm" data-mreload>⟳ Neu laden</button><button class="btn sm" data-thnew>🧵 Neuer Thread</button><button class="btn sm red" data-purge>🧹 Aufräumen</button></div><div id="svMsgs">' + loadingP + '</div></div>'
+        + '<div class="card"><h2>👁 Vorschau</h2><div class="prev" id="svPrev"><span class="muted">Noch leer.</span></div></div>';
+}
+function composerHtml() {
+    const tpl = lsGet('tpl-' + gid, {}), per = lsGet('persona', []);
+    return '<label class="f"><span>Kanal</span><select id="cChan">' + chOptions(writable, lsGet('ch-' + gid, ''), '— Kanal wählen —') + '</select></label>'
+        + '<label class="f"><span>Text (Discord-Markdown: **fett**, *kursiv*, ||Spoiler||, `Code`)</span><textarea id="cText" maxlength="2000" rows="4"></textarea></label><div class="counter" aria-live="polite"><span id="cCount">0</span> / 2000</div>'
+        + '<label class="sw"><input type="checkbox" id="cEmb"> 🧱 Embed (Infobox) hinzufügen</label><div id="cEmbF" hidden>'
+        + '<div class="row"><label class="f" style="flex:3 1 200px"><span>Titel</span><input type="text" id="eTitle" maxlength="256"></label><label class="f" style="flex:0 1 110px"><span>Farbe</span><input type="color" id="eColor" value="#38d5e6"></label></div>'
+        + '<label class="f"><span>Link des Titels (https://…)</span><input type="text" id="eUrl" maxlength="2000"></label><label class="f"><span>Beschreibung</span><textarea id="eDesc" maxlength="4096" rows="3"></textarea></label>'
+        + '<div class="row"><label class="f"><span>Bild (groß, https://…)</span><input type="text" id="eImg"></label><label class="f"><span>Vorschaubild (klein)</span><input type="text" id="eThumb"></label></div>'
+        + '<div class="row"><label class="f"><span>Autor-Zeile</span><input type="text" id="eAuthor" maxlength="256"></label><label class="f"><span>Fußzeile</span><input type="text" id="eFooter" maxlength="2048"></label></div>'
+        + '<label class="sw"><input type="checkbox" id="eTime"> Zeitstempel anzeigen</label><h3>Felder</h3><div id="eFields"></div><button class="btn sm" data-addfield>＋ Feld</button></div>'
+        + '<label class="sw"><input type="checkbox" id="cPoll"> 📊 Umfrage anhängen</label><div id="cPollF" hidden><label class="f"><span>Frage</span><input type="text" id="pQ" maxlength="300"></label>'
+        + '<h3>Antworten (ein Emoji am Anfang wird zum Antwort-Emoji)</h3><div id="pAns"></div><button class="btn sm" data-addans>＋ Antwort</button>'
+        + '<div class="row"><label class="f"><span>Laufzeit</span><select id="pHours">' + [[1, '1 Stunde'], [4, '4 Stunden'], [8, '8 Stunden'], [24, '1 Tag'], [72, '3 Tage'], [168, '1 Woche'], [336, '2 Wochen']].map(([v, l]) => '<option value="' + v + '"' + (v === 24 ? ' selected' : '') + '>' + l + '</option>').join('') + '</select></label><label class="sw"><input type="checkbox" id="pMulti"> Mehrfachauswahl</label></div></div>'
+        + '<label class="sw"><input type="checkbox" id="cWh"> 🎭 Als Persona senden (eigener Name und Bild über Webhook)</label><div id="cWhF" hidden><div class="row"><label class="f"><span>Anzeigename</span><input type="text" id="whName" maxlength="80"></label><label class="f"><span>Profilbild (https://…)</span><input type="text" id="whAv"></label></div>'
+        + '<div class="row"><select id="whSel" aria-label="Gespeicherte Personas"><option value="">🎭 gespeicherte Personas …</option>' + per.map((x, i) => '<option value="' + i + '">' + esc(x.name) + '</option>').join('') + '</select><button class="btn sm" data-whsave style="flex:0 0 auto">💾 Persona merken</button></div></div>'
+        + '<label class="sw"><input type="checkbox" id="cMent"> @everyone, @here und Rollen-Erwähnungen erlauben</label>'
+        + '<p class="hint" id="cReply" hidden></p>'
+        + '<div id="cSchedF" hidden><div class="row"><label class="f"><span>Senden am</span><input type="datetime-local" id="cAt"></label><label class="f"><span>Wiederholen</span><select id="cRep"><option value="none">einmalig</option><option value="daily">täglich</option><option value="weekly">wöchentlich</option><option value="monthly">monatlich</option></select></label></div></div>'
+        + '<div class="ctl"><button class="btn gold" data-csend>📨 Jetzt senden</button><button class="btn" data-csched aria-pressed="false">⏰ Planen …</button>'
+        + '<select id="cTpl" aria-label="Vorlagen" style="flex:0 1 180px"><option value="">📁 Vorlagen …</option>' + Object.keys(tpl).map(k => '<option>' + esc(k) + '</option>').join('') + '</select><button class="btn sm" data-tplsave aria-label="Als Vorlage speichern">💾 Vorlage</button>'
+        + (me.site ? '<button class="btn sm" data-cd>⏳ Countdown</button>' : '') + '</div>';
+}
+const fieldRow = (n = '', v = '', inl = false) => '<div class="frow" data-frow><input type="text" aria-label="Feldname" placeholder="Name" maxlength="256" value="' + esc(n) + '"><input type="text" aria-label="Feldinhalt" placeholder="Inhalt" maxlength="1024" value="' + esc(v) + '"><label class="sw" style="margin:0"><input type="checkbox"' + (inl ? ' checked' : '') + '> nebeneinander</label><button class="btn sm red" data-delrow aria-label="Feld entfernen">✕</button></div>';
+const ansRow = (v = '') => '<div class="row" data-arow style="margin:6px 0"><input type="text" aria-label="Antwort" maxlength="60" value="' + esc(v) + '" placeholder="z. B. 🍕 Pizza"><button class="btn sm red" data-delrow aria-label="Antwort entfernen" style="flex:0 0 auto">✕</button></div>';
+const val = s2 => { const e = $(s2); return e ? e.value : ''; };
+const chk = s2 => { const e = $(s2); return !!(e && e.checked); };
+function cPayload() {
+    const p = { channel: val('#cChan'), content: val('#cText'), mentions: chk('#cMent') };
+    if (SC.reply) p.reply_to = SC.reply;
+    if (chk('#cEmb')) p.embed = { title: val('#eTitle'), color: val('#eColor'), url: val('#eUrl'), desc: val('#eDesc'), image: val('#eImg'), thumb: val('#eThumb'), author: val('#eAuthor'), footer: val('#eFooter'), time: chk('#eTime'),
+        fields: [...document.querySelectorAll('[data-frow]')].map(r => { const i = r.querySelectorAll('input'); return { name: i[0].value, value: i[1].value, inline: i[2].checked }; }) };
+    if (chk('#cPoll')) p.poll = { q: val('#pQ'), answers: [...document.querySelectorAll('[data-arow] input')].map(i => i.value), hours: Number(val('#pHours')), multi: chk('#pMulti') };
+    if (chk('#cWh')) { p.wh_name = val('#whName'); p.wh_avatar = val('#whAv'); }
+    return p;
+}
+function cPreview() {
+    const p = cPayload(), box = $('#svPrev'); if (!box) return;
+    const cnt = $('#cCount'); if (cnt) cnt.textContent = (p.content || '').length;
+    let h = '';
+    if (p.wh_name) h += '<div class="hint">🎭 als „' + esc(p.wh_name) + '“</div>';
+    if (p.content) h += '<div class="msgtext">' + esc(p.content) + '</div>';
+    const e = p.embed;
+    if (e && (e.title || e.desc || e.fields.some(f => f.name && f.value) || e.image || e.author || e.footer)) h += '<div class="emb" style="border-left-color:' + esc(e.color) + '">' + (e.author ? '<div class="hint">' + esc(e.author) + '</div>' : '') + (e.title ? '<b>' + esc(e.title) + '</b>' : '') + (e.desc ? '<div class="msgtext">' + esc(e.desc) + '</div>' : '')
+        + e.fields.filter(f => f.name && f.value).map(f => '<div><b>' + esc(f.name) + '</b><div class="msgtext">' + esc(f.value) + '</div></div>').join('') + (e.image ? '<div class="hint">🖼 ' + esc(e.image) + '</div>' : '') + (e.footer || e.time ? '<div class="hint">' + esc(e.footer) + (e.time ? ' · jetzt' : '') + '</div>' : '') + '</div>';
+    if (p.poll && p.poll.q) h += '<div class="emb"><b>📊 ' + esc(p.poll.q) + '</b>' + p.poll.answers.filter(Boolean).map(a => '<div>○ ' + esc(a) + '</div>').join('') + '<div class="hint">' + (p.poll.multi ? 'Mehrfachauswahl · ' : '') + p.poll.hours + ' h</div></div>';
+    box.innerHTML = h || '<span class="muted">Noch leer.</span>';
+}
+function msgHtml(m) {
+    return '<div class="item" data-mid="' + m.id + '">' + avHtml(m.avatar, m.author) + '<div class="grow"><div><b>' + esc(m.author) + '</b>' + (m.bot ? ' <span class="pill">BOT</span>' : '') + (m.webhook ? ' <span class="pill">Webhook</span>' : '') + (m.pinned ? ' <span class="pill on">📌 angepinnt</span>' : '') + ' <span class="hint">' + dtl(m.ts) + (m.edited ? ' · bearbeitet' : '') + '</span></div>'
+        + (m.content ? '<div class="msgtext">' + esc(m.content) + '</div>' : '') + m.embeds.map(e => '<div class="emb" style="border-left-color:' + esc(e.color || 'var(--cyan)') + '">' + (e.title ? '<b>' + esc(e.title) + '</b>' : '') + (e.desc ? '<div class="msgtext">' + esc(e.desc) + '</div>' : '') + '</div>').join('')
+        + (m.poll ? '<div class="emb"><b>📊 ' + esc(m.poll.q) + '</b> ' + (m.poll.final ? '<span class="pill">beendet</span>' : '') + '<div class="hint">' + m.poll.answers.map(esc).join(' · ') + '</div></div>' : '')
+        + m.files.map(f => '<div class="hint">📎 ' + (f.url ? '<a href="' + esc(f.url) + '" target="_blank" rel="noopener noreferrer">' + esc(f.name) + '</a>' : esc(f.name)) + '</div>').join('') + (m.reactions.length ? '<div class="hint">' + m.reactions.map(esc).join('  ') + '</div>' : '')
+        + '<div class="acts"><button class="btn sm" data-mreply>↩ Antworten</button><button class="btn sm" data-mreact>😀 Reagieren</button>' + (SC.canManage ? '<button class="btn sm" data-mpin="' + (m.pinned ? 0 : 1) + '">' + (m.pinned ? '📌 Lösen' : '📌 Anpinnen') + '</button>' : '')
+        + (m.mine && !m.poll ? '<button class="btn sm" data-medit>✎ Bearbeiten</button>' : '') + (m.mine && m.poll && !m.poll.final ? '<button class="btn sm" data-mpollend>Umfrage beenden</button>' : '') + '<button class="btn sm" data-mthread>🧵 Thread</button>'
+        + (SC.canManage ? '<button class="btn sm red" data-mdel>🗑 Löschen</button>' : '') + '</div></div></div>';
+}
+function loadMsgs(older) {
+    const ch = val('#cChan'), box = $('#svMsgs'); if (!box) return;
+    if (!ch) { box.innerHTML = '<p class="muted">Kanal oben im Formular wählen.</p>'; return; }
+    if (!older) box.innerHTML = loadingP;
+    const before = older && SC.msgs.length ? SC.msgs[SC.msgs.length - 1].id : '';
+    sapi('messages', { channel: ch, before }).then(r => {
+        SC.canManage = r.canManage; SC.msgs = older ? SC.msgs.concat(r.messages) : r.messages;
+        box.innerHTML = SC.msgs.length ? '<div class="list">' + SC.msgs.map(msgHtml).join('') + '</div>' + (r.messages.length === 50 ? '<p><button class="btn sm" data-mmore>Ältere laden</button></p>' : '') : '<p class="muted">Keine Nachrichten.</p>';
+    }).catch(e => { box.innerHTML = errHtml(e); });
+}
+function cReset() {
+    SC.reply = ''; SC.edit = null;
+    for (const k of ['#cText', '#eTitle', '#eUrl', '#eDesc', '#eImg', '#eThumb', '#eAuthor', '#eFooter', '#pQ']) { const e = $(k); if (e) e.value = ''; }
+    for (const k of ['#cEmb', '#cPoll', '#cMent']) { const e = $(k); if (e) { e.checked = false; e.dispatchEvent(new Event('change', { bubbles: true })); } }
+    fill('#eFields', ''); fill('#pAns', ansRow() + ansRow());
+    const r = $('#cReply'); if (r) r.hidden = true;
+    const b = $('[data-csend]'); if (b) b.textContent = $('#cSchedF') && !$('#cSchedF').hidden ? '⏰ Planen' : '📨 Jetzt senden';
+    cPreview();
+}
+
+/* ---- Lader je Reiter ---- */
+const SV = {
+    overview() {
+        sapi('info').then(r => {
+            const g = r.guild, s = r.stats || {};
+            fill('#svInfo', '<h2>Server</h2>' + (g.description ? '<p class="muted">' + esc(g.description) + '</p>' : '') + '<div class="kpis">'
+                + [[g.members, 'Mitglieder'], [g.online, 'gerade online'], [g.boosts, 'Boosts · Stufe ' + g.tier], [g.channels, 'Kanäle'], [g.roles, 'Rollen'], [g.emojis, 'Emojis']].concat(s.loaded ? [[s.humans + ' / ' + s.bots, 'Menschen / Bots'], [s.boosters, 'Booster'], [s.timeouts, 'im Timeout']] : [])
+                    .map(([n, l]) => '<div class="stat"><b>' + esc(Number.isFinite(n) ? n.toLocaleString('de-DE') : n) + '</b><span>' + esc(l) + '</span></div>').join('') + '</div><p class="hint">Erstellt am ' + esc(new Date(g.created).toLocaleDateString('de-DE')) + (s.error ? ' · ⚠ ' + esc(s.error) : '') + '</p>');
+            if (s.recent && s.recent.length) $('#svInfo').insertAdjacentHTML('afterend', card('Neueste Mitglieder', '<div class="list">' + s.recent.map(m => '<div class="item">' + avHtml(m.avatar, m.name) + '<div class="grow"><b>' + esc(m.name) + '</b><div class="hint">seit ' + esc(new Date(m.joined).toLocaleDateString('de-DE')) + '</div></div></div>').join('') + '</div>', 'sz-s'));
+        }).catch(e => fill('#svInfo', '<h2>Server</h2>' + errHtml(e)));
+    },
+    msgs() {
+        loadCh().then(() => { fill('#svComposer', '<h2>✍ Nachricht verfassen</h2>' + composerHtml()); fill('#pAns', ansRow() + ansRow()); cPreview(); loadMsgs(false); }).catch(e => fill('#svComposer', '<h2>✍ Nachricht verfassen</h2>' + errHtml(e)));
+    },
+    sched() {
+        sapi('scheduled').then(r => {
+            if (r.imported) toast('⏰ ' + r.imported + ' geplante Nachricht(en) von der Webseite übernommen.');
+            fill('#svSched', r.items.length ? '<div class="tw"><table><tr><th>Wann</th><th>Kanal</th><th>Wiederholung</th><th>Inhalt</th><th>Status</th><th></th></tr>' + r.items.map(x => '<tr><td>' + esc(dtl(x.at)) + '</td><td>' + esc(x.channel_name ? '#' + x.channel_name : chLabel(x.channel)) + '</td><td>'
+                + esc({ none: 'einmalig', daily: 'täglich', weekly: 'wöchentlich', monthly: 'monatlich' }[x.repeat] || x.repeat) + '</td><td>' + esc(x.preview) + '<div class="hint">von ' + esc(x.by || '–') + (x.last_sent ? ' · zuletzt ' + esc(dtl(x.last_sent)) : '') + '</div></td><td>'
+                + (x.paused ? '<span class="pill bad">pausiert</span>' : '<span class="pill on">aktiv</span>') + (x.last_error ? '<div class="hint">⚠ ' + esc(x.last_error) + '</div>' : '') + '</td><td style="white-space:nowrap"><button class="btn sm" data-sch="now" data-id="' + esc(x.id) + '">📨 Jetzt</button> <button class="btn sm" data-sch="toggle" data-id="' + esc(x.id) + '">' + (x.paused ? '▶ Fortsetzen' : '⏸ Pausieren') + '</button> <button class="btn sm red" data-sch="delete" data-id="' + esc(x.id) + '">🗑 Löschen</button></td></tr>').join('') + '</table></div>'
+                : '<p class="muted">Keine geplanten Nachrichten.</p>');
+        }).catch(e => fill('#svSched', errHtml(e)));
+    },
+    members() { loadRoles().then(() => { const s2 = $('#mRole'); if (s2) { s2.innerHTML = '<option value="">Alle Rollen</option>' + SC.roles.filter(r => !r.everyone).map(r => '<option value="' + r.id + '">' + esc(r.name) + '</option>').join(''); if (SC.pendingRole) { s2.value = SC.pendingRole; SC.pendingRole = ''; membersRender(); } } }).catch(() => {}); loadMembers(false); },
+    mod() {
+        sapi('bans').then(r => fill('#svBans', r.bans.length ? '<div class="list">' + r.bans.map(b2 => '<div class="item">' + avHtml(b2.avatar, b2.name) + '<div class="grow"><b>' + esc(b2.name) + '</b> <span class="hint">' + esc(b2.id) + '</span>' + (b2.reason ? '<div class="hint">' + esc(b2.reason) + '</div>' : '') + '<div class="acts"><button class="btn sm" data-unban="' + b2.id + '">Bann aufheben</button></div></div></div>').join('') + '</div>' : '<p class="muted">Keine Banns.</p>')).catch(e => fill('#svBans', errHtml(e)));
+        sapi('audit').then(r => fill('#svAudit', r.entries.length ? '<div class="tw"><table><tr><th>Wann</th><th>Wer</th><th>Was</th><th>Ziel</th></tr>' + r.entries.map(x => '<tr><td>' + esc(dtl(x.ts)) + '</td><td>' + esc(x.user) + '</td><td>' + esc(x.action) + (x.reason ? '<div class="hint">' + esc(x.reason) + '</div>' : '') + '</td><td>' + esc(x.target) + '</td></tr>').join('') + '</table></div>' : '<p class="muted">Keine Einträge.</p>')).catch(e => fill('#svAudit', errHtml(e)));
+    },
+    automod() {
+        loadCh().then(() => { const s2 = $('#amAlert'); if (s2) s2.innerHTML = chOptions(c => [0, 5].includes(c.type), '', '— keine —'); }).catch(() => {});
+        sapi('automod_rules').then(r => fill('#svAm', r.rules.length ? '<div class="list">' + r.rules.map(x => '<div class="item"><div class="grow"><b>' + esc(x.name) + '</b> ' + (x.enabled ? '<span class="pill on">aktiv</span>' : '<span class="pill">pausiert</span>')
+            + '<div class="hint">' + esc({ 1: 'Bestimmte Wörter', 3: 'Verdächtiger Spam', 4: 'Vorgefertigte Listen', 5: 'Zu viele Erwähnungen', 6: 'Mitgliederprofil' }[x.trigger] || 'Art ' + x.trigger) + (x.keywords.length ? ': ' + esc(x.keywords.slice(0, 12).join(', ')) : '') + (x.mention_limit ? ': max. ' + x.mention_limit : '') + '</div>'
+            + '<div class="acts"><button class="btn sm" data-amt="' + x.id + '" data-on="' + (x.enabled ? 0 : 1) + '">' + (x.enabled ? '⏸ Pausieren' : '▶ Aktivieren') + '</button><button class="btn sm red" data-amd="' + x.id + '">🗑 Löschen</button></div></div></div>').join('') + '</div>' : '<p class="muted">Keine Discord-Regeln.</p>')).catch(e => fill('#svAm', errHtml(e)));
+    },
+    chans() {
+        loadCh(true).then(() => { chansRender(); const p2 = $('#ncParent'); if (p2) p2.innerHTML = '<option value="">— keine —</option>' + SC.ch.filter(c => c.type === 4).map(c => '<option value="' + c.id + '">' + esc(c.name) + '</option>').join(''); }).catch(e => fill('#svChans', errHtml(e)));
+        loadRoles(true).then(rolesRender).catch(e => fill('#svRoles', errHtml(e)));
+        sapi('invites').then(r => fill('#svInv', r.invites.length ? '<div class="tw"><table><tr><th>Code</th><th>Kanal</th><th>Genutzt</th><th>Läuft ab</th><th></th></tr>' + r.invites.map(i => '<tr><td><code>' + esc(i.code) + '</code><div class="hint">' + esc(i.inviter) + '</div></td><td>#' + esc(i.channel) + '</td><td>' + i.uses + (i.max ? ' / ' + i.max : '') + '</td><td>' + (i.expires ? esc(dtl(Date.parse(i.expires))) : 'nie') + '</td><td><button class="btn sm red" data-invdel="' + esc(i.code) + '" aria-label="Einladung ' + esc(i.code) + ' löschen">🗑</button></td></tr>').join('') + '</table></div>' : '<p class="muted">Keine Einladungen.</p>')).catch(e => fill('#svInv', errHtml(e)));
+        sapi('threads').then(r => fill('#svThr', r.threads.length ? '<div class="list">' + r.threads.map(t => '<div class="item"><div class="grow"><b>🧵 ' + esc(t.name) + '</b><div class="hint">in ' + esc(chLabel(t.parent)) + ' · ' + t.messages + ' Nachrichten · ' + t.members + ' Mitglieder' + (t.locked ? ' · 🔒 gesperrt' : '') + '</div><div class="acts"><button class="btn sm" data-thr="' + t.id + '" data-tk="archived">📦 Archivieren</button><button class="btn sm" data-thr="' + t.id + '" data-tk="locked" data-v="' + (t.locked ? 0 : 1) + '">' + (t.locked ? '🔓 Entsperren' : '🔒 Sperren') + '</button></div></div></div>').join('') + '</div>' : '<p class="muted">Keine aktiven Threads.</p>')).catch(e => fill('#svThr', errHtml(e)));
+        sapi('webhooks').then(r => fill('#svWh', r.webhooks.length ? '<div class="list">' + r.webhooks.map(h => '<div class="item"><div class="grow"><b>🪝 ' + esc(h.name) + '</b><div class="hint">#' + esc(h.channel) + (h.by ? ' · von ' + esc(h.by) : '') + '</div></div><button class="btn sm red" data-whdel="' + h.id + '" aria-label="Webhook ' + esc(h.name) + ' löschen">🗑</button></div>').join('') + '</div>' : '<p class="muted">Keine Webhooks.</p>')).catch(e => fill('#svWh', errHtml(e)));
+    },
+    sevents() {
+        loadCh().catch(() => {});
+        sapi('events').then(r => {
+            SC.ev = r;
+            fill('#svEv', r.events.length ? '<div class="list">' + r.events.map(e => '<div class="item"><div class="grow"><b>📅 ' + esc(e.name) + '</b><div class="hint">' + esc(dtl(e.start)) + (e.end ? ' – ' + esc(dtl(e.end)) : '') + (e.location ? ' · ' + esc(e.location) : '') + ' · ' + e.users + ' interessiert</div>' + (e.desc ? '<div class="msgtext">' + esc(e.desc.slice(0, 300)) + '</div>' : '')
+                + '<div class="acts">' + (r.calendarEdit ? '<button class="btn sm" data-ev2cal="' + e.id + '">🗓 In den Kalender</button>' : '') + (r.canManage ? '<button class="btn sm red" data-evdel="' + e.id + '">🗑 Löschen</button>' : '') + '</div></div></div>').join('') + '</div>' : '<p class="muted">Keine geplanten Events.</p>');
+            const cal = $('#svCal');
+            if (cal) cal.innerHTML = r.calendar ? (r.calendar.length ? '<div class="list">' + r.calendar.map((c, i) => '<div class="item"><div class="grow"><b>' + esc(c.title) + '</b><div class="hint">' + esc(dtl(c.start * 1000)) + (c.location ? ' · ' + esc(c.location) : '') + '</div><div class="acts">' + (r.canCreate ? '<button class="btn sm" data-cal2ev="' + i + '">📅 Als Discord-Event anlegen</button>' : '') + '</div></div></div>').join('') + '</div>' : '<p class="muted">Keine Termine in den nächsten 120 Tagen.</p>')
+                : '<p class="muted">' + esc(r.calendarError || (me.via === 'ghostnode' ? 'Kein Zugriff auf den Kalender (Recht „Kalender bearbeiten“ oder „private Termine“ auf der Webseite nötig).' : 'Der Kalender-Abgleich geht nur mit Anmeldung über die GhostNode-Webseite.')) + '</p>';
+            const f = $('#evForm'); if (f && !r.canCreate) f.innerHTML = '<p class="muted">Dafür fehlt dir in Discord das Recht „Events erstellen“.</p>';
+        }).catch(e => fill('#svEv', errHtml(e)));
+    },
+    emojis() {
+        sapi('emojis').then(r => { SC.emo = r; emojiRender(); fill('#svSt', r.stickers.length ? '<div class="emojis">' + r.stickers.map(x => '<div class="emoji"><img src="' + esc(x.url) + '" alt="" loading="lazy"><code>' + esc(x.name) + '</code>' + (r.canManage ? '<button class="btn sm red" data-stdel="' + x.id + '" aria-label="Sticker ' + esc(x.name) + ' löschen">🗑</button>' : '') + '</div>').join('') + '</div>' : '<p class="muted">Keine Sticker.</p>');
+            const u = $('#emoUp'); if (u && !r.canCreate) u.innerHTML = '<p class="muted">Dafür fehlt dir in Discord das Recht „Emojis erstellen“.</p>'; }).catch(e => fill('#svEmo', errHtml(e)));
+    },
+};
+function emojiRender() {
+    const r = SC.emo; if (!r) return; const q = val('#emoQ').toLowerCase(), l = r.emojis.filter(e => !q || e.name.toLowerCase().includes(q));
+    const c = $('#emoCount'); if (c) c.textContent = r.emojis.length + ' / ' + r.limit;
+    fill('#svEmo', l.length ? '<div class="emojis">' + l.map(e => '<div class="emoji"><img src="' + esc(e.url) + '" alt="" loading="lazy"><code>:' + esc(e.name) + ':</code>' + (r.canManage && !e.managed ? '<div class="row" style="gap:4px;justify-content:center"><button class="btn sm" data-emren="' + e.id + '" data-n="' + esc(e.name) + '" aria-label="Emoji ' + esc(e.name) + ' umbenennen">✎</button><button class="btn sm red" data-emdel="' + e.id + '" aria-label="Emoji ' + esc(e.name) + ' löschen">🗑</button></div>' : '') + '</div>').join('') + '</div>' : '<p class="muted">Keine Emojis.</p>');
+}
+function chansRender() {
+    const l = SC.ch || [], cats = l.filter(c => c.type === 4), row = c => '<div class="item"><div class="grow"><b>' + esc(c.icon + ' ' + c.name) + '</b>' + (c.nsfw ? ' <span class="pill bad">18+</span>' : '') + (c.slowmode ? ' <span class="pill">🐢 ' + c.slowmode + ' s</span>' : '') + (c.topic ? '<div class="hint">' + esc(c.topic.slice(0, 160)) + '</div>' : '')
+        + '<div class="acts">' + (c.manage ? '<button class="btn sm" data-chedit="' + c.id + '">✎ Bearbeiten</button>' : '') + (c.type !== 4 ? '<button class="btn sm" data-chinv="' + c.id + '">🔗 Einladung</button>' : '') + ([0, 5].includes(c.type) ? '<button class="btn sm" data-chwh="' + c.id + '">🪝 Webhook</button>' : '') + (c.manage ? '<button class="btn sm red" data-chdel="' + c.id + '">🗑 Löschen</button>' : '') + '</div></div></div>';
+    fill('#svChans', '<div class="list">' + l.filter(c => c.type !== 4 && (!c.parent || !cats.some(k => k.id === c.parent))).map(row).join('') + '</div>' + cats.map(k => '<div class="cat">📁 ' + esc(k.name) + (k.manage ? ' <button class="btn sm" data-chedit="' + k.id + '" aria-label="Kategorie ' + esc(k.name) + ' bearbeiten">✎</button>' : '') + '</div><div class="list">' + l.filter(c => c.parent === k.id).map(row).join('') + '</div>').join(''));
+}
+function rolesRender() {
+    fill('#svRoles', '<div class="list">' + SC.roles.filter(r => !r.everyone).map(r => '<div class="item"><div class="grow"><b><span class="swatch" style="background:' + esc(r.color || '#8a97aa') + '"></span>' + esc(r.name) + '</b>' + (r.admin ? ' <span class="pill bad">Admin</span>' : r.mod ? ' <span class="pill">Moderation</span>' : '') + (r.managed ? ' <span class="pill">Integration</span>' : '') + (r.hoist ? ' <span class="pill">getrennt angezeigt</span>' : '')
+        + (r.editable ? '<div class="acts"><button class="btn sm" data-roleedit="' + r.id + '">✎ Bearbeiten</button><button class="btn sm" data-rolemem="' + r.id + '">👥 Mitglieder</button><button class="btn sm red" data-roledel="' + r.id + '">🗑 Löschen</button></div>' : '<div class="acts"><button class="btn sm" data-rolemem="' + r.id + '">👥 Mitglieder</button></div>') + '</div></div>').join('') + '</div>');
+}
+function roleDlg(r) {
+    dlg(r ? '✎ Rolle bearbeiten' : '＋ Neue Rolle', '<div class="row"><label class="f" style="flex:3 1 200px"><span>Name</span><input type="text" id="rName" maxlength="100" value="' + esc(r ? r.name : '') + '"></label><label class="f" style="flex:0 1 110px"><span>Farbe</span><input type="color" id="rColor" value="' + esc(r && r.color ? r.color : '#38d5e6') + '"></label></div>'
+        + '<label class="sw"><input type="checkbox" id="rHoist"' + (r && r.hoist ? ' checked' : '') + '> In der Mitgliederliste getrennt anzeigen</label><label class="sw"><input type="checkbox" id="rMent"' + (r && r.mentionable ? ' checked' : '') + '> Alle dürfen die Rolle erwähnen</label>'
+        + (r ? '' : '<p class="hint">Neue Rollen haben keine Rechte – Rechte vergibst du in Discord unter Server-Einstellungen → Rollen.</p>') + '<div class="ctl"><button class="btn gold" data-rolesave="' + (r ? r.id : '') + '">💾 Speichern</button></div>');
+}
+function memberRow(m) {
+    const rn = id2 => (SC.roles || []).find(r => r.id === id2);
+    return '<tr><td>' + avHtml(m.avatar, m.name) + '</td><td><b>' + esc(m.nick || m.name) + '</b><div class="hint">@' + esc(m.username) + (m.bot ? ' · BOT' : '') + (m.booster ? ' · 💎 Booster' : '') + '</div>' + (m.timeout ? '<span class="pill bad">⏳ Timeout bis ' + esc(dtl(Date.parse(m.timeout))) + '</span>' : '') + '</td><td>'
+        + m.roles.map(id2 => { const r = rn(id2); return r ? '<span class="pill"><span class="swatch" style="background:' + esc(r.color || '#8a97aa') + '"></span>' + esc(r.name) + '</span>' : ''; }).join('') + '</td><td>' + esc(m.joined ? new Date(m.joined).toLocaleDateString('de-DE') : '') + '</td><td><button class="btn sm" data-mem="' + m.id + '">Verwalten</button></td></tr>';
+}
+function membersRender() {
+    const role = val('#mRole'), nb = chk('#mNoBots'), to = chk('#mTo');
+    const l = SC.members.filter(m => (!role || m.roles.includes(role)) && (!nb || !m.bot) && (!to || m.timeout));
+    const c = $('#mCount'); if (c) c.textContent = l.length + ' von ' + SC.members.length + ' geladen';
+    fill('#svMem', l.length ? '<div class="tw"><table class="mtable"><tr><th><span class="sr">Bild</span></th><th>Mitglied</th><th>Rollen</th><th>Seit</th><th></th></tr>' + l.map(memberRow).join('') + '</table></div>' + (!SC.mq && SC.members.length && SC.members.length % 200 === 0 ? '<p><button class="btn sm" data-memmore>Weitere laden</button></p>' : '') : '<p class="muted">Niemand gefunden.</p>');
+}
+function loadMembers(more) {
+    if (!more) fill('#svMem', loadingP);
+    sapi('members', { q: SC.mq, after: more && SC.members.length ? SC.members[SC.members.length - 1].id : '' }).then(r => { SC.members = more ? SC.members.concat(r.members) : r.members; membersRender(); }).catch(e => fill('#svMem', errHtml(e)));
+}
+function memberDlg(m) {
+    const roles = (SC.roles || []).filter(r => !r.everyone && !r.managed);
+    dlg('👤 ' + esc(m.nick || m.name), '<p class="hint">@' + esc(m.username) + ' · ID ' + esc(m.id) + '</p><div class="row"><label class="f"><span>Spitzname</span><input type="text" id="mdNick" maxlength="32" value="' + esc(m.nick) + '"></label><button class="btn sm" data-mdnick="' + m.id + '" style="flex:0 0 auto">💾 Spitzname</button></div>'
+        + '<h3>Rollen</h3><div class="chips">' + roles.map(r => '<button type="button" class="chip' + (m.roles.includes(r.id) ? ' on' : '') + '" aria-pressed="' + m.roles.includes(r.id) + '" data-mdrole="' + r.id + '"' + (r.editable ? '' : ' disabled title="Steht über deiner Rolle"') + '><i class="dot" style="background:' + esc(r.color || '#8a97aa') + '"></i>' + esc(r.name) + '</button>').join('') + '</div>'
+        + '<h3>Moderation</h3><label class="f"><span>Grund (für das Audit-Log)</span><input type="text" id="mdReason" maxlength="300"></label>'
+        + '<div class="row"><label class="f"><span>Timeout</span><select id="mdMin">' + [[0, 'aufheben'], [5, '5 Minuten'], [60, '1 Stunde'], [1440, '1 Tag'], [10080, '1 Woche'], [40320, '28 Tage']].map(([v, l]) => '<option value="' + v + '"' + (v === 60 ? ' selected' : '') + '>' + l + '</option>').join('') + '</select></label><button class="btn sm" data-mdto="' + m.id + '" style="flex:0 0 auto">⏳ Timeout setzen</button></div>'
+        + '<div class="row"><label class="f"><span>Nachrichten beim Bann löschen</span><select id="mdDays">' + [[0, 'keine'], [1, 'letzter Tag'], [7, 'letzte 7 Tage']].map(([v, l]) => '<option value="' + v + '">' + l + '</option>').join('') + '</select></label></div>'
+        + '<div class="ctl"><button class="btn sm red" data-mdkick="' + m.id + '">👢 Kicken</button><button class="btn sm red" data-mdban="' + m.id + '">🔨 Bannen</button></div><p class="hint">Es gelten deine Discord-Rechte und die Rollen-Reihenfolge – wie im Discord-Client.</p>');
+}
+const PANES = {
+    msgs: msgsPane,
+    sched: () => card('⏰ Geplante Nachrichten', '<div id="svSched">' + loadingP + '</div>', 'sz-xl') + card('Neu planen', '<p class="muted">Im Reiter <b>Nachrichten</b> verfassen und „⏰ Planen …“ wählen. Der Bot sendet pünktlich (alle 30 s geprüft) – ein Cron-Aufruf ist nicht mehr nötig.</p><p><button class="btn sm" data-tab="msgs">💬 Zu den Nachrichten</button></p>', 'sz-s'),
+    members: () => '<div class="card sz-xl"><h2>👥 Mitglieder</h2><div class="tools"><input type="search" id="mQ" aria-label="Mitglied suchen" placeholder="Name beginnt mit …" maxlength="50"><button class="btn sm gold" data-msearch>Suchen</button><select id="mRole" aria-label="Rolle"><option value="">Alle Rollen</option></select><label class="sw" style="margin:0"><input type="checkbox" id="mNoBots"> Bots ausblenden</label><label class="sw" style="margin:0"><input type="checkbox" id="mTo"> nur Timeouts</label><span class="hint" id="mCount"></span></div><div id="svMem">' + loadingP + '</div></div>',
+    chans: () => card('🗂 Kanäle', '<div id="svChans">' + loadingP + '</div>', '', '')
+        + card('＋ Kanal erstellen', '<div class="row"><label class="f"><span>Name</span><input type="text" id="ncName" maxlength="100"></label><label class="f"><span>Art</span><select id="ncType"><option value="0"># Text</option><option value="2">🔊 Sprache</option><option value="5">📢 Ankündigungen</option><option value="15">💬 Forum</option><option value="4">📁 Kategorie</option></select></label></div><label class="f"><span>In Kategorie</span><select id="ncParent"><option value="">— keine —</option></select></label><label class="f"><span>Thema</span><input type="text" id="ncTopic" maxlength="1024"></label><div class="ctl"><button class="btn gold" data-chcreate>Erstellen</button></div>')
+        + '<div class="card"><h2>🎭 Rollen</h2><div class="tools"><button class="btn sm" data-rolenew>＋ Neue Rolle</button></div><div id="svRoles">' + loadingP + '</div></div>'
+        + card('🔗 Einladungen', '<div id="svInv">' + loadingP + '</div>') + card('🧵 Aktive Threads', '<div id="svThr">' + loadingP + '</div>') + card('🪝 Webhooks', '<div id="svWh">' + loadingP + '</div><p class="hint">Webhooks erlauben anderen Diensten (z. B. GitHub, Twitch), in einen Kanal zu posten. Neu anlegen: 🪝 beim Kanal.</p>'),
+    sevents: () => card('📅 Server-Events', '<div id="svEv">' + loadingP + '</div>')
+        + card('＋ Event erstellen', '<div id="evForm"><label class="f"><span>Name</span><input type="text" id="evName" maxlength="100"></label><div class="row"><label class="f"><span>Beginn</span><input type="datetime-local" id="evStart"></label><label class="f"><span>Ende</span><input type="datetime-local" id="evEnd"></label></div><label class="f"><span>Ort</span><input type="text" id="evLoc" maxlength="100" placeholder="z. B. VRChat – Furry Hideout"></label><label class="f"><span>Beschreibung</span><textarea id="evDesc" maxlength="1000" rows="3"></textarea></label><div class="ctl"><button class="btn gold" data-evcreate>Auf Discord anlegen</button></div></div>')
+        + card('🗓 Aus dem Kalender der Webseite', '<div id="svCal">' + loadingP + '</div>'),
+    emojis: () => '<div class="card sz-l"><h2>😀 Emojis <span class="hint" id="emoCount"></span></h2><div class="tools"><input type="search" id="emoQ" aria-label="Emojis filtern" placeholder="Emojis filtern …"></div><div id="svEmo">' + loadingP + '</div></div>'
+        + card('⬆ Emoji hochladen', '<div id="emoUp"><label class="f"><span>Bild (PNG, JPG, GIF, WebP – max. 256 KB)</span><input type="file" id="emoFile" accept="image/png,image/jpeg,image/gif,image/webp"></label><label class="f"><span>Name</span><input type="text" id="emoName" maxlength="32" placeholder="z. B. fuchs_wink"></label><div class="ctl"><button class="btn gold" data-emoup>Hochladen</button></div></div>', 'sz-s')
+        + card('🏷 Sticker', '<div id="svSt">' + loadingP + '</div>', 'sz-xl'),
+};
+const modExtra = () => card('🔨 Banns', '<div id="svBans">' + loadingP + '</div>') + card('📋 Audit-Log', '<div id="svAudit">' + loadingP + '</div>');
+const amExtra = () => card('🛡 Discord-AutoMod-Regeln', '<p class="muted">Regeln, die Discord selbst durchsetzt (auch wenn der Bot offline ist).</p><div id="svAm">' + loadingP + '</div>')
+    + card('＋ Discord-Regel', '<label class="f"><span>Name</span><input type="text" id="amName" maxlength="100" placeholder="z. B. Schimpfwörter"></label><label class="f"><span>Art</span><select id="amTrig"><option value="1">🔤 Bestimmte Wörter</option><option value="4">📕 Vorgefertigte Listen (Discord)</option><option value="5">📣 Zu viele Erwähnungen</option><option value="3">🗑 Verdächtiger Spam</option></select></label>'
+        + '<div data-amf="1"><label class="f"><span>Wörter (eins pro Zeile oder mit Komma; * als Platzhalter)</span><textarea id="amKw" rows="3"></textarea></label></div><div data-amf="4" hidden>' + [[1, 'Beleidigungen'], [2, 'Sexuelle Inhalte'], [3, 'Hassrede']].map(([v, l]) => '<label class="sw"><input type="checkbox" data-amp="' + v + '" checked> ' + l + '</label>').join('') + '</div>'
+        + '<div data-amf="5" hidden><label class="f"><span>Maximal erlaubte Erwähnungen pro Nachricht</span><input type="number" id="amMl" min="1" max="50" value="5"></label></div>'
+        + '<label class="f"><span>Hinweis an die Person</span><input type="text" id="amMsg" maxlength="150" placeholder="Diese Nachricht wurde blockiert."></label><div class="row"><label class="f"><span>Meldung in Kanal</span><select id="amAlert"><option value="">— keine —</option></select></label><label class="f"><span>Timeout</span><select id="amTo"><option value="0">kein Timeout</option><option value="1">1 Minute</option><option value="10">10 Minuten</option><option value="60">1 Stunde</option><option value="1440">1 Tag</option></select></label></div><div class="ctl"><button class="btn" data-amcreate>＋ Regel erstellen</button></div>');
+
+/* ---- Klicks der Server-Verwaltung ---- */
+document.addEventListener('click', e => {
+    const t = e.target, q = s2 => t.closest(s2), mid = () => q('[data-mid]').dataset.mid, ch = () => val('#cChan');
+    if (q('[data-dlgx]')) return dlgClose();
+    if (q('[data-addfield]')) { $('#eFields').insertAdjacentHTML('beforeend', fieldRow()); return cPreview(); }
+    if (q('[data-addans]')) { if (document.querySelectorAll('[data-arow]').length >= 10) return toast('Höchstens 10 Antworten', true); $('#pAns').insertAdjacentHTML('beforeend', ansRow()); return; }
+    if (q('[data-delrow]')) { q('[data-frow],[data-arow]').remove(); return cPreview(); }
+    if (q('[data-csched]')) { const f = $('#cSchedF'), b = q('[data-csched]'); f.hidden = !f.hidden; b.setAttribute('aria-pressed', String(!f.hidden)); if (!f.hidden && !$('#cAt').value) { const d = new Date(Date.now() + 3600000); d.setMinutes(0, 0, 0); $('#cAt').value = new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); } $('[data-csend]').textContent = SC.edit ? '💾 Änderung speichern' : f.hidden ? '📨 Jetzt senden' : '⏰ Planen'; return; }
+    if (q('[data-csend]')) {
+        const p = cPayload(), b = q('[data-csend]'); if (!p.channel) return toast('Bitte einen Kanal wählen', true);
+        lsSet('ch-' + gid, p.channel); b.disabled = true;
+        let job;
+        if (SC.edit) job = act('msg_edit', Object.assign(p, { channel: SC.edit.channel, message: SC.edit.id }));
+        else if (!$('#cSchedF').hidden) { const at = new Date($('#cAt').value).getTime(); if (!at) { b.disabled = false; return toast('Bitte einen Zeitpunkt wählen', true); } job = act('schedule_save', Object.assign(p, { at, repeat: val('#cRep') })); }
+        else job = act(p.wh_name !== undefined ? 'send_webhook' : 'send', p);
+        return job.then(() => { cReset(); loadMsgs(false); }).catch(() => {}).finally(() => { b.disabled = false; });
+    }
+    if (q('[data-tplsave]')) { const n = prompt('Name der Vorlage:'); if (!n) return; const tp = lsGet('tpl-' + gid, {}); tp[n.slice(0, 40)] = cPayload(); lsSet('tpl-' + gid, tp); const s2 = $('#cTpl'); if (![...s2.options].some(o => o.value === n.slice(0, 40))) s2.insertAdjacentHTML('beforeend', '<option>' + esc(n.slice(0, 40)) + '</option>'); return toast('✅ Vorlage gespeichert (in diesem Browser)'); }
+    if (q('[data-whsave]')) { const n = val('#whName').trim(); if (!n) return toast('Erst einen Anzeigenamen eingeben', true); const l = lsGet('persona', []).filter(x => x.name !== n); l.push({ name: n, avatar: val('#whAv') }); lsSet('persona', l.slice(-20)); return toast('✅ Persona gemerkt'); }
+    if (q('[data-cd]')) return sapi('countdowns').then(r => { if (!r.items.length) return toast('Keine Countdowns gefunden', true); SC.cd = r.items; dlg('⏳ Countdown einfügen', '<div class="list">' + r.items.map((c, i) => '<div class="item"><div class="grow"><b>' + esc((c.icon || '⏳') + ' ' + c.title) + '</b><div class="hint">noch ' + c.days + ' Tage · ' + esc(dtl(c.ts * 1000)) + '</div></div><button class="btn sm" data-cdins="' + i + '">Einfügen</button></div>').join('') + '</div>'); }).catch(er => toast('⚠ ' + er.message, true));
+    if (q('[data-cdins]')) { const c = SC.cd[Number(q('[data-cdins]').dataset.cdins)], ta = $('#cText'); ta.value = (ta.value ? ta.value + '\n' : '') + (c.icon || '⏳') + ' **' + c.title + '** – noch **' + c.days + ' Tage** (<t:' + c.ts + ':R>)'; dlgClose(); return cPreview(); }
+    if (q('[data-mreload]')) return loadMsgs(false);
+    if (q('[data-mmore]')) return loadMsgs(true);
+    if (q('[data-mreply]')) { SC.reply = mid(); const m = SC.msgs.find(x => x.id === SC.reply), r = $('#cReply'); r.hidden = false; r.innerHTML = '↩ Antwort auf ' + esc(m ? m.author : '') + ' <button class="btn sm" data-noreply>✕ Keine Antwort</button>'; return $('#cText').focus(); }
+    if (q('[data-noreply]')) { SC.reply = ''; $('#cReply').hidden = true; return; }
+    if (q('[data-mreact]')) { const em = prompt('Emoji (z. B. 👍 oder <:name:id>):'); if (!em) return; return act('msg_react', { channel: ch(), message: mid(), emoji: em }, () => loadMsgs(false)).catch(() => {}); }
+    if (q('[data-mpin]')) return act('msg_pin', { channel: ch(), message: mid(), on: q('[data-mpin]').dataset.mpin === '1' }, () => loadMsgs(false)).catch(() => {});
+    if (q('[data-mdel]')) { if (!confirm('Nachricht löschen?')) return; return act('msg_delete', { channel: ch(), message: mid() }, () => loadMsgs(false)).catch(() => {}); }
+    if (q('[data-mpollend]')) return act('poll_end', { channel: ch(), message: mid() }, () => loadMsgs(false)).catch(() => {});
+    if (q('[data-medit]')) { const m = SC.msgs.find(x => x.id === mid()); SC.edit = { channel: ch(), id: m.id }; $('#cText').value = m.content; $('[data-csend]').textContent = '💾 Änderung speichern'; const r = $('#cReply'); r.hidden = false; r.innerHTML = '✎ Du bearbeitest eine Nachricht des Bots. <button class="btn sm" data-noedit>✕ Abbrechen</button>'; cPreview(); return $('#cText').focus(); }
+    if (q('[data-noedit]')) return cReset();
+    if (q('[data-mthread]')) { const n = prompt('Name des Threads:'); if (!n) return; return act('thread_create', { channel: ch(), message: mid(), name: n }).catch(() => {}); }
+    if (q('[data-thnew]')) { if (!ch()) return toast('Erst einen Kanal wählen', true); const n = prompt('Name des neuen Threads:'); if (!n) return; return act('thread_create', { channel: ch(), name: n }).catch(() => {}); }
+    if (q('[data-purge]')) { if (!ch()) return toast('Erst einen Kanal wählen', true); return dlg('🧹 Nachrichten aufräumen in ' + esc(chLabel(ch())), '<div class="row"><label class="f"><span>Höchstens</span><input type="number" id="puN" min="1" max="100" value="20"></label><label class="f"><span>Welche</span><select id="puF"><option value="all">alle</option><option value="bots">von Bots</option><option value="mine">vom GhostNode-Bot</option><option value="user">von einer Person (ID)</option><option value="text">mit Text …</option><option value="links">mit Links</option><option value="files">mit Dateien</option></select></label><label class="f"><span>Text oder Nutzer-ID</span><input type="text" id="puT" maxlength="100"></label></div><label class="f"><span>Grund (Audit-Log)</span><input type="text" id="puR" maxlength="300"></label><p class="hint">Discord löscht so nur Nachrichten der letzten 14 Tage; angepinnte bleiben stehen.</p><div class="ctl"><button class="btn red" data-purgego>🧹 Löschen</button></div>'); }
+    if (q('[data-purgego]')) { const f = val('#puF'), tx = val('#puT'); if (!confirm('Wirklich bis zu ' + val('#puN') + ' Nachrichten löschen?')) return; return act('purge', { channel: ch(), count: Number(val('#puN')), filter: f, text: tx, user: tx, reason: val('#puR') }, () => { dlgClose(); loadMsgs(false); }).catch(() => {}); }
+    if (q('[data-sch]')) { const b = q('[data-sch]'); if (b.dataset.sch === 'delete' && !confirm('Geplante Nachricht löschen?')) return; return act('schedule_do', { id: b.dataset.id, op: b.dataset.sch }, () => SV.sched()).catch(() => {}); }
+    if (q('[data-msearch]')) { SC.mq = val('#mQ').trim(); return loadMembers(false); }
+    if (q('[data-memmore]')) return loadMembers(true);
+    if (q('[data-mem]')) { const m = SC.members.find(x => x.id === q('[data-mem]').dataset.mem); return memberDlg(m); }
+    if (q('[data-mdnick]')) return act('member_nick', { user: q('[data-mdnick]').dataset.mdnick, nick: val('#mdNick') }, () => loadMembers(false)).catch(() => {});
+    if (q('[data-mdrole]')) { const b = q('[data-mdrole]'), on = b.classList.contains('on'), u = $('#dlg [data-mdnick]').dataset.mdnick; return act('member_role', { user: u, role: b.dataset.mdrole, on }, () => { const m = SC.members.find(x => x.id === u); if (m) m.roles = on ? m.roles.concat(b.dataset.mdrole) : m.roles.filter(x => x !== b.dataset.mdrole); membersRender(); }).catch(() => { b.classList.toggle('on'); b.setAttribute('aria-pressed', b.classList.contains('on')); }); }
+    if (q('[data-mdto]')) return act('member_timeout', { user: q('[data-mdto]').dataset.mdto, minutes: Number(val('#mdMin')), reason: val('#mdReason') }, () => loadMembers(false)).catch(() => {});
+    if (q('[data-mdkick]')) { if (!confirm('Mitglied kicken?')) return; return act('member_kick', { user: q('[data-mdkick]').dataset.mdkick, reason: val('#mdReason') }, () => { dlgClose(); loadMembers(false); }).catch(() => {}); }
+    if (q('[data-mdban]')) { if (!confirm('Mitglied bannen?')) return; return act('member_ban', { user: q('[data-mdban]').dataset.mdban, reason: val('#mdReason'), days: Number(val('#mdDays')) }, () => { dlgClose(); loadMembers(false); }).catch(() => {}); }
+    if (q('[data-unban]')) { if (!confirm('Bann aufheben?')) return; return act('member_unban', { user: q('[data-unban]').dataset.unban }, () => SV.mod()).catch(() => {}); }
+    if (q('[data-amt]')) { const b = q('[data-amt]'); return act('automod_toggle', { rule: b.dataset.amt, on: b.dataset.on === '1' }, () => SV.automod()).catch(() => {}); }
+    if (q('[data-amd]')) { if (!confirm('Regel löschen?')) return; return act('automod_delete', { rule: q('[data-amd]').dataset.amd }, () => SV.automod()).catch(() => {}); }
+    if (q('[data-amcreate]')) return act('automod_create', { name: val('#amName'), trigger: Number(val('#amTrig')), keywords: val('#amKw'), presets: [...document.querySelectorAll('[data-amp]:checked')].map(x => Number(x.dataset.amp)), mention_limit: Number(val('#amMl')), block_msg: val('#amMsg'), alert: val('#amAlert'), timeout: Number(val('#amTo')) }, () => SV.automod()).catch(() => {});
+    if (q('[data-chcreate]')) return act('channel_create', { name: val('#ncName'), type: Number(val('#ncType')), parent: val('#ncParent'), topic: val('#ncTopic') }, () => { $('#ncName').value = ''; SV.chans(); }).catch(() => {});
+    if (q('[data-chedit]')) { const c = SC.ch.find(x => x.id === q('[data-chedit]').dataset.chedit); return dlg('✎ ' + esc(c.icon + ' ' + c.name), '<label class="f"><span>Name</span><input type="text" id="ceName" maxlength="100" value="' + esc(c.name) + '"></label>' + (c.type === 4 ? '' : '<label class="f"><span>Thema</span><input type="text" id="ceTopic" maxlength="1024" value="' + esc(c.topic) + '"></label><div class="row"><label class="f"><span>Slowmode (Sekunden, 0 = aus)</span><input type="number" id="ceSlow" min="0" max="21600" value="' + c.slowmode + '"></label><label class="sw"><input type="checkbox" id="ceNsfw"' + (c.nsfw ? ' checked' : '') + '> Altersbeschränkt (18+)</label></div>') + '<div class="ctl"><button class="btn gold" data-chsave="' + c.id + '">💾 Speichern</button></div>'); }
+    if (q('[data-chsave]')) { const c = SC.ch.find(x => x.id === q('[data-chsave]').dataset.chsave), b = { channel: c.id, name: val('#ceName') }; if (c.type !== 4) Object.assign(b, { topic: val('#ceTopic'), slowmode: Number(val('#ceSlow')), nsfw: chk('#ceNsfw') }); return act('channel_edit', b, () => { dlgClose(); SV.chans(); }).catch(() => {}); }
+    if (q('[data-chdel]')) { const c = SC.ch.find(x => x.id === q('[data-chdel]').dataset.chdel), n = prompt('Kanal „' + c.name + '“ endgültig löschen? Zum Bestätigen den Namen eintippen:'); if (n !== c.name) return n === null ? undefined : toast('Name stimmt nicht – nichts gelöscht', true); return act('channel_delete', { channel: c.id, confirm: n }, () => SV.chans()).catch(() => {}); }
+    if (q('[data-chinv]')) { const c = q('[data-chinv]').dataset.chinv; return dlg('🔗 Einladung für ' + esc(chLabel(c)), '<div class="row"><label class="f"><span>Gültig</span><select id="ivAge"><option value="1800">30 Minuten</option><option value="3600">1 Stunde</option><option value="86400" selected>1 Tag</option><option value="604800">7 Tage</option><option value="0">unbegrenzt</option></select></label><label class="f"><span>Nutzungen</span><select id="ivUses"><option value="0">unbegrenzt</option><option value="1">1</option><option value="5">5</option><option value="10">10</option><option value="25">25</option><option value="100">100</option></select></label></div><div class="ctl"><button class="btn gold" data-invgo="' + c + '">Erstellen</button></div><p id="ivOut"></p>'); }
+    if (q('[data-invgo]')) return act('invite_create', { channel: q('[data-invgo]').dataset.invgo, max_age: Number(val('#ivAge')), max_uses: Number(val('#ivUses')) }, r => { fill('#ivOut', 'Link: <code>' + esc(r.url) + '</code>'); if (navigator.clipboard) navigator.clipboard.writeText(r.url).then(() => toast('📋 Link kopiert')).catch(() => {}); }).catch(() => {});
+    if (q('[data-invdel]')) { if (!confirm('Einladung löschen?')) return; return act('invite_delete', { code: q('[data-invdel]').dataset.invdel }, () => SV.chans()).catch(() => {}); }
+    if (q('[data-chwh]')) { const n = prompt('Name des Webhooks:', 'Webhook'); if (!n) return; return act('webhook_create', { channel: q('[data-chwh]').dataset.chwh, name: n }, r => dlg('🪝 Webhook erstellt', '<p>Adresse (wird nur jetzt angezeigt – wie ein Passwort behandeln):</p><p><code style="overflow-wrap:anywhere">' + esc(r.url) + '</code></p>')).catch(() => {}); }
+    if (q('[data-whdel]')) { if (!confirm('Webhook löschen? Dienste, die ihn nutzen, können dann nicht mehr posten.')) return; return act('webhook_delete', { webhook: q('[data-whdel]').dataset.whdel }, () => SV.chans()).catch(() => {}); }
+    if (q('[data-thr]')) { const b = q('[data-thr]'), k = b.dataset.tk, body = { thread: b.dataset.thr }; body[k] = k === 'archived' ? true : b.dataset.v === '1'; return act('thread_edit', body, () => SV.chans()).catch(() => {}); }
+    if (q('[data-rolenew]')) return roleDlg(null);
+    if (q('[data-roleedit]')) return roleDlg(SC.roles.find(r => r.id === q('[data-roleedit]').dataset.roleedit));
+    if (q('[data-rolesave]')) return act('role_save', { role: q('[data-rolesave]').dataset.rolesave, name: val('#rName'), color: val('#rColor'), hoist: chk('#rHoist'), mentionable: chk('#rMent') }, () => { dlgClose(); loadRoles(true).then(rolesRender); }).catch(() => {});
+    if (q('[data-roledel]')) { const r = SC.roles.find(x => x.id === q('[data-roledel]').dataset.roledel), n = prompt('Rolle „' + r.name + '“ löschen? Zum Bestätigen den Namen eintippen:'); if (n !== r.name) return n === null ? undefined : toast('Name stimmt nicht – nichts gelöscht', true); return act('role_delete', { role: r.id, confirm: n }, () => loadRoles(true).then(rolesRender)).catch(() => {}); }
+    if (q('[data-rolemem]')) { SC.pendingRole = q('[data-rolemem]').dataset.rolemem; tab = 'members'; return render(); }
+    if (q('[data-evcreate]')) { const st = new Date(val('#evStart')).getTime(), en = new Date(val('#evEnd')).getTime() || 0; return act('event_create', { name: val('#evName'), start: st, end: en, location: val('#evLoc'), description: val('#evDesc') }, () => SV.sevents()).catch(() => {}); }
+    if (q('[data-evdel]')) { if (!confirm('Event auf Discord löschen?')) return; return act('event_delete', { event: q('[data-evdel]').dataset.evdel }, () => SV.sevents()).catch(() => {}); }
+    if (q('[data-ev2cal]')) return act('event_to_calendar', { event: q('[data-ev2cal]').dataset.ev2cal }).catch(() => {});
+    if (q('[data-cal2ev]')) { const c = SC.ev.calendar[Number(q('[data-cal2ev]').dataset.cal2ev)], f = x => new Date(x * 1000 - new Date(x * 1000).getTimezoneOffset() * 60000).toISOString().slice(0, 16); $('#evName').value = c.title.slice(0, 100); $('#evStart').value = f(c.start); $('#evEnd').value = f(c.end); $('#evLoc').value = (c.location || '').slice(0, 100); $('#evDesc').value = (c.desc || '').slice(0, 1000); $('#evName').focus(); return toast('Ins Formular übernommen – prüfen und „Auf Discord anlegen“'); }
+    if (q('[data-emoup]')) { const f = $('#emoFile').files[0]; if (!f) return toast('Bitte ein Bild wählen', true); if (f.size > 256 * 1024) return toast('Höchstens 256 KB', true); const rd = new FileReader(); rd.onload = () => act('emoji_upload', { name: val('#emoName'), image: rd.result }, () => SV.emojis()).catch(() => {}); return rd.readAsDataURL(f); }
+    if (q('[data-emren]')) { const b = q('[data-emren]'), n = prompt('Neuer Name:', b.dataset.n); if (!n) return; return act('emoji_rename', { emoji: b.dataset.emren, name: n }, () => SV.emojis()).catch(() => {}); }
+    if (q('[data-emdel]')) { if (!confirm('Emoji löschen?')) return; return act('emoji_delete', { emoji: q('[data-emdel]').dataset.emdel }, () => SV.emojis()).catch(() => {}); }
+    if (q('[data-stdel]')) { if (!confirm('Sticker löschen?')) return; return act('sticker_delete', { sticker: q('[data-stdel]').dataset.stdel }, () => SV.emojis()).catch(() => {}); }
+});
+document.addEventListener('input', e => { if (e.target.closest && e.target.closest('#svComposer')) cPreview(); if (e.target.id === 'emoQ') emojiRender(); });
+document.addEventListener('change', e => {
+    const t = e.target;
+    if (t.id === 'cEmb') { $('#cEmbF').hidden = !t.checked; cPreview(); }
+    if (t.id === 'cPoll') { $('#cPollF').hidden = !t.checked; cPreview(); }
+    if (t.id === 'cWh') { $('#cWhF').hidden = !t.checked; cPreview(); }
+    if (t.id === 'cChan') { lsSet('ch-' + gid, t.value); SC.reply = ''; SC.edit = null; loadMsgs(false); }
+    if (t.id === 'cTpl' && t.value) { const p = lsGet('tpl-' + gid, {})[t.value]; if (!p) return; $('#cText').value = p.content || ''; const em = $('#cEmb'); em.checked = !!p.embed; $('#cEmbF').hidden = !p.embed;
+        if (p.embed) { for (const [k, sel] of [['title', '#eTitle'], ['color', '#eColor'], ['url', '#eUrl'], ['desc', '#eDesc'], ['image', '#eImg'], ['thumb', '#eThumb'], ['author', '#eAuthor'], ['footer', '#eFooter']]) $(sel).value = p.embed[k] || (k === 'color' ? '#38d5e6' : ''); $('#eTime').checked = !!p.embed.time; $('#eFields').innerHTML = (p.embed.fields || []).map(f => fieldRow(f.name, f.value, f.inline)).join(''); }
+        const po = $('#cPoll'); po.checked = !!p.poll; $('#cPollF').hidden = !p.poll; if (p.poll) { $('#pQ').value = p.poll.q || ''; $('#pAns').innerHTML = (p.poll.answers || []).map(a => ansRow(a)).join(''); }
+        t.value = ''; cPreview(); }
+    if (t.id === 'whSel' && t.value !== '') { const x = lsGet('persona', [])[Number(t.value)]; if (x) { $('#whName').value = x.name; $('#whAv').value = x.avatar || ''; cPreview(); } t.value = ''; }
+    if (['mRole', 'mNoBots', 'mTo'].includes(t.id)) membersRender();
+    if (t.id === 'amTrig') document.querySelectorAll('[data-amf]').forEach(d => { d.hidden = d.dataset.amf !== t.value; });
+});
+document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && $('#dlg')) dlgClose();
+    if (e.key === 'Enter' && e.target.id === 'mQ') { e.preventDefault(); const b = $('[data-msearch]'); if (b) b.click(); }
+});
 
 function collect() {
     const p = {}, pane = $('#pane'), am = {};

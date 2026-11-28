@@ -18,7 +18,7 @@ const MANAGE = 1n << 5n, ADMIN = 1n << 3n;
 const SESSION_MS = 7 * 86400000;
 const TEXT_TYPES = [0, 5, 15];   // Text, Ankündigung, Forum
 
-function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, extras }) {
+function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, extras, server }) {
     const sessions = new Map(), states = new Map(), cache = new Map();
     const secret = String(process.env.DISCORD_CLIENT_SECRET || '').trim();
     const base = String(process.env.DASHBOARD_URL || '').replace(/\/+$/, '');
@@ -39,7 +39,7 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
     };
     const cookies = req => Object.fromEntries(String(req.headers.cookie || '').split(';').map(c => c.trim().split('=')).filter(x => x[0]).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))]));
     const session = req => { const s = sessions.get(cookies(req).gnsid || ''); if (s && s.exp > Date.now()) return s; return null; };
-    const body = req => new Promise((ok, bad) => { let b = ''; req.on('data', c => { b += c; if (b.length > 100000) { bad(new Error('zu groß')); req.destroy(); } }); req.on('end', () => { try { ok(b ? JSON.parse(b) : {}); } catch (e) { bad(new Error('Ungültiges JSON')); } }); });
+    const body = (req, max = 100000) => new Promise((ok, bad) => { let b = ''; req.on('data', c => { b += c; if (b.length > max) { bad(new Error('zu groß')); req.destroy(); } }); req.on('end', () => { try { ok(b ? JSON.parse(b) : {}); } catch (e) { bad(new Error('Ungültiges JSON')); } }); });
     const canManage = g => { try { const p = BigInt(g.permissions || 0); return g.owner || (p & ADMIN) === ADMIN || (p & MANAGE) === MANAGE; } catch (e) { return false; } };
 
     /** Kanäle und Rollen eines Servers (1 min Zwischenspeicher) */
@@ -172,8 +172,10 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
         try { d = ticket(t); } catch (e) { log('Dashboard-SSO:', e.message); return send(res, 400, e.message + '.', 'text/plain; charset=utf-8'); }
         const uid = String(d.d), diag = {}, guilds = await manageable(uid, diag);
         const sid = crypto.randomBytes(32).toString('hex');
+        // 2.7: Rechte auf der Webseite (nur zur Anzeige; die Webseite prüft bei jedem Aufruf selbst)
+        const sitePerms = (Array.isArray(d.p) ? d.p : []).filter(x => ['discord.manage', 'calendar.edit', 'calendar.private'].includes(x));
         sessions.set(sid, { user: { id: uid, name: String(d.n || 'GhostNode').slice(0, 64), avatar: /^(a_)?[0-9a-f]{32}$/.test(String(d.a || '')) ? d.a : null },
-            guilds, diag, via: 'ghostnode', csrf: crypto.randomBytes(16).toString('hex'), exp: Date.now() + SESSION_MS });
+            guilds, diag, via: 'ghostnode', site: sitePerms, csrf: crypto.randomBytes(16).toString('hex'), exp: Date.now() + SESSION_MS });
         log('Dashboard-Anmeldung über GhostNode:', uid, '·', guilds.length, 'Server');
         res.writeHead(302, { Location: '/', 'Set-Cookie': 'gnsid=' + sid + '; Path=/; HttpOnly' + sec(req) + '; SameSite=Lax; Max-Age=' + SESSION_MS / 1000 }); return res.end();
     }
@@ -225,7 +227,17 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
             const nb = new Set(await allBotGuilds(false));
             return send(res, 200, { guilds: s.guilds.map(g => Object.assign({ bot: nb.has(g.id) }, g)), diag: s.diag || null });
         }
-        if (p === '/api/me') return send(res, 200, { user: s.user, csrf: s.csrf, via: s.via || 'discord', diag: s.diag || null, guilds: s.guilds.map(g => Object.assign({ bot: inBot.has(g.id) }, g)), invite: 'https://discord.com/oauth2/authorize?client_id=' + CFG.app + '&scope=bot+applications.commands&permissions=1460577332246' });
+        if (p === '/api/me') return send(res, 200, { user: s.user, csrf: s.csrf, via: s.via || 'discord', diag: s.diag || null, site: s.via === 'ghostnode' ? { url: site, perms: s.site || [] } : null, server: !!server, guilds: s.guilds.map(g => Object.assign({ bot: inBot.has(g.id) }, g)), invite: 'https://discord.com/oauth2/authorize?client_id=' + CFG.app + '&scope=bot+applications.commands&permissions=1460577332246' });
+        // 2.7: Server-Verwaltung (Nachrichten, Mitglieder, Rollen, Kanäle, Events …) – je Aktion mit Discord-Rechte-Prüfung (server.js)
+        const sm = /^\/api\/guild\/(\d{15,22})\/s\/(\w{1,40})$/.exec(p);
+        if (sm) {
+            if (!server) return send(res, 404, { error: 'Nicht verfügbar' });
+            if (!s.guilds.some(g => g.id === sm[1]) || !inBot.has(sm[1])) return send(res, 403, { error: 'Kein Zugriff auf diesen Server.' });
+            if (req.method !== 'POST') return send(res, 405, { error: 'Methode nicht erlaubt' });
+            if (req.headers['x-csrf'] !== s.csrf) return send(res, 403, { error: 'Sitzung abgelaufen – Seite neu laden.' });
+            try { const b = await body(req, sm[2] === 'emoji_upload' ? 400000 : 100000); return send(res, 200, Object.assign({ ok: true }, await server.handle(s, sm[1], sm[2], b))); }
+            catch (e) { return send(res, 400, { error: e.message.replace(/^Discord \S+ \S+: /, '') }); }
+        }
         const m = /^\/api\/guild\/(\d{15,22})(?:\/(\w+))?$/.exec(p);
         if (!m) return send(res, 404, { error: 'Nicht gefunden' });
         const gid = m[1], act = m[2] || '';

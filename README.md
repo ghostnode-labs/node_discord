@@ -2,7 +2,7 @@
 
 Community bot for the GhostNode Discord (Node.js ≥ 22, **no npm packages**) with a **web dashboard**. Talks to the Discord gateway and REST API itself; data is stored per server in `data/<server-id>.json`.
 
-Files: `bot.js` (gateway, REST, VRC Nexus commands), `features.js` (community features), `music.js` (music via Lavalink), `extras.js` (info, reminders, suggestions, starboard, temp voice, fun), `clubs.js` (VRC Nexus club sync), `store.js` (storage), `dashboard.js` + `dashboard.html` (web dashboard), `test/` (`npm test`, no dependencies).
+Files: `bot.js` (gateway, REST, VRC Nexus commands), `features.js` (community features), `server.js` (server management in the dashboard), `siteapi.js` (signed calls to the website), `music.js` (music via Lavalink), `extras.js` (info, reminders, suggestions, starboard, temp voice, fun), `clubs.js` (VRC Nexus club sync), `store.js` (storage), `dashboard.js` + `dashboard.html` (web dashboard), `test/` (`npm test`, no dependencies).
 
 | Area | Commands / behaviour |
 |---|---|
@@ -46,7 +46,12 @@ Discord requires end-to-end encryption (DAVE) in voice channels since March 2026
 ## Web dashboard
 
 `https://<your-bot-domain>/` – log in with Discord; you only see servers where you have *Manage Server* and the bot is present.
-Sections: overview & statistics, welcome/goodbye (with test message), levels (XP, cooldown, ignored channels, role rewards), leaderboard (reset single members or all), moderation (mod log, logs, warnings), AutoMod, roles & tickets, custom commands, giveaways & polls, birthdays.
+Sections, grouped in the sidebar:
+- **Server** – overview (members, online, boosts, newest members), **messages** (embed builder with fields, Discord polls, reply, persona via webhook, templates and personas kept in the browser, website countdowns; read the last messages, edit the bot's own, delete, pin, react, end polls, threads, purge with filters), **scheduled** messages (once, daily, weekly, monthly – sent by the bot itself every 30 s, no cron), **members** (search, role filter, nickname, roles, timeout, kick, ban), **channels & roles** (create/edit/delete channels, invites, active threads, webhooks, create/edit/delete roles), **events & calendar** (Discord scheduled events; copy an event into the GhostNode calendar or create an event from a calendar entry), **emojis & stickers**.
+- **Protection** – moderation (mod log, logs, warnings, bans, audit log), AutoMod (the bot's own rules plus Discord's native AutoMod rules).
+- **Community** – welcome/goodbye (with test message), levels, leaderboard, roles & tickets, custom commands, giveaways & polls, extras, music, birthdays.
+
+Permissions: you see servers where you are owner, administrator or have *Manage Server*. Every server action (`server.js`) additionally checks **your own Discord permission** for it on that server – channel overwrites included for channel actions (send, manage messages, webhooks, invites, threads) and the role hierarchy for members and roles (you can only act on members/roles below your highest role; nobody can act on the owner). So the dashboard never lets anyone do more than the Discord client would.
 
 Security: Discord OAuth2 with `state`, session cookie (`HttpOnly`, `Secure`, `SameSite=Lax`, 7 days), CSRF token on every change, strict Content-Security-Policy, every channel/role ID is checked against the server's real lists.
 
@@ -110,7 +115,9 @@ On the website, open **Bot-Dashboard** (`botdash.php`). An admin sets two things
 - the bot address, e.g. `https://discord.ghostnode-labs.dev`, or for now `http://IP:port`
 - a shared key, which goes into `BOT_SSO_SECRET` on the bot
 
-After that, anyone with a GhostNode account and a linked Discord account can click **Bot-Dashboard öffnen**. The website hands over a signed one-time ticket, valid for 60 s. The bot then checks with its own token which servers the person may manage (owner, administrator or "Manage Server"). No redirect has to be registered in the Discord developer portal.
+After that, anyone with a GhostNode account and a linked Discord account can open **Discord** on the website (`discord.php`, it forwards to `botdash.php`). The website hands over a signed one-time ticket, valid for 60 s. The bot then checks with its own token which servers the person may manage (owner, administrator or "Manage Server"). No redirect has to be registered in the Discord developer portal.
+
+**Website API** (`siteapi.js` → `botapi.php`): calendar, countdowns and the one-time takeover of the old Discord-Zentrale's scheduled messages stay on the website. The bot signs every call with a key derived from `BOT_SSO_SECRET` (HMAC-SHA256 of `botapi-v1`, so a sign-in ticket is never a valid API call), plus timestamp and nonce. The website maps the Discord ID to the linked GhostNode account and checks that account's rights itself (*calendar.edit* / *calendar.private* for the calendar, *discord.manage* for countdowns and the takeover). No new secret is needed.
 
 ## Run in Pterodactyl
 
@@ -135,6 +142,13 @@ The image is Node.js 22, and no npm packages are installed. The console shows `W
   - *your Discord account is not a member* → check which Discord account is linked on the GhostNode website (Mein Bereich),
   - *no "Manage Server" right* → you need "Manage Server", "Administrator" or be the owner.
   After inviting the bot or changing roles, click **⟳ Server neu prüfen** – no new sign-in needed.
+
+### New in 2.7.0
+- **One place for Discord:** the website's Discord-Zentrale is merged into this dashboard – messages with embed builder and polls, scheduled messages, members & moderation, channels, invites, threads, webhooks, roles, server events with the GhostNode calendar, emojis & stickers, bans, audit log and Discord's native AutoMod rules, all in the dashboard design (4-column grid, default and Warm theme).
+- Every new action checks the signed-in person's own Discord permission on that server (channel overwrites, role hierarchy); the base requirement stays *Manage Server*.
+- Scheduled messages are sent by the bot itself (no cron URL); messages planned in the old Discord-Zentrale are taken over automatically the first time someone with *discord.manage* on the website opens **Scheduled** (they are sent only once, by the bot, from then on).
+- New signed website API client (`siteapi.js`) for calendar and countdowns – no new secret, key derived from `BOT_SSO_SECRET`.
+- Sidebar grouped into Server / Protection / Community; dialogs open as a card inside the content area so the sidebar stays visible.
 
 ### New in 2.6.2
 - Dashboard follows Apple HIG principles: text at least 12 px, muted text at least 4.5:1, one system UI font stack plus one mono stack, hit targets of 28 px (44 px on touch), labelled icon-only buttons, keyboard-operable chips and server cards, visible focus ring, underlined links in running text, blur only on the header, and support for reduced motion / reduced transparency / more contrast / forced colors.
