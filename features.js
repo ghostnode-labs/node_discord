@@ -24,7 +24,8 @@ const COMMANDS = [
     { name: 'loeschen', description: 'Letzte Nachrichten im Kanal löschen', default_member_permissions: perm(P.MANAGE_MESSAGES), options: [opt(O.INT, 'anzahl', '2–100', true, { min_value: 2, max_value: 100 }), opt(O.USER, 'nutzer', 'Nur von diesem Mitglied')] },
     { name: 'rollenmenue', description: 'Knöpfe zum Selbst-Vergeben von Rollen', default_member_permissions: perm(P.MANAGE_ROLES), options: [opt(O.STR, 'titel', 'Überschrift', true, { max_length: 100 }),
         ...[1, 2, 3, 4, 5].map(i => opt(O.ROLE, 'rolle' + i, 'Rolle ' + i, i === 1))] },
-    { name: 'umfrage', description: 'Umfrage mit Knöpfen', options: [opt(O.STR, 'frage', 'Die Frage', true, { max_length: 200 }), opt(O.STR, 'optionen', 'Antworten mit ; getrennt (2–5), leer = Ja;Nein', false, { max_length: 300 })] },
+    { name: 'umfrage', description: 'Umfrage mit Knöpfen (oder Discord-Umfrage mit Laufzeit)', options: [opt(O.STR, 'frage', 'Die Frage', true, { max_length: 300 }), opt(O.STR, 'optionen', 'Antworten mit ; getrennt (2–10), leer = Ja;Nein', false, { max_length: 600 }),
+        opt(O.INT, 'stunden', 'Als Discord-Umfrage: Laufzeit in Stunden (1–768)', false, { min_value: 1, max_value: 768 }), opt(O.BOOL, 'mehrfach', 'Als Discord-Umfrage: mehrere Antworten erlauben')] },
     { name: 'giveaway', description: 'Gewinnspiel starten', default_member_permissions: perm(P.MANAGE_GUILD), options: [opt(O.STR, 'preis', 'Was gibt es zu gewinnen?', true, { max_length: 150 }),
         opt(O.INT, 'minuten', 'Laufzeit (1–43200)', true, { min_value: 1, max_value: 43200 }), opt(O.INT, 'gewinner', 'Anzahl Gewinner (1–20)', false, { min_value: 1, max_value: 20 })] },
     { name: 'befehl', description: 'Eigene !Befehle verwalten', default_member_permissions: perm(P.MANAGE_GUILD), options: [
@@ -32,7 +33,7 @@ const COMMANDS = [
         sub('entfernen', 'Befehl löschen', [opt(O.STR, 'name', 'Name', true, { max_length: 30 })]), sub('liste', 'Alle eigenen Befehle')] },
     { name: 'geburtstag', description: 'Deinen Geburtstag eintragen (TT.MM)', options: [opt(O.STR, 'datum', 'z. B. 24.12 – leer zum Entfernen', false, { max_length: 5 })] },
     { name: 'ticket-panel', description: 'Knopf „Ticket öffnen“ in diesen Kanal setzen', default_member_permissions: perm(P.MANAGE_CHANNELS) },
-    { name: 'wuerfel', description: 'Würfeln', options: [opt(O.INT, 'seiten', 'Seiten (2–1000)', false, { min_value: 2, max_value: 1000 })] },
+    { name: 'wuerfel', description: 'Würfeln', options: [opt(O.INT, 'seiten', 'Seiten (2–1000)', false, { min_value: 2, max_value: 1000 }), opt(O.INT, 'anzahl', 'Wie viele Würfel (1–20)', false, { min_value: 1, max_value: 20 })] },
     { name: 'muenze', description: 'Kopf oder Zahl' },
     { name: 'einstellungen', description: 'Bot einrichten', default_member_permissions: perm(P.MANAGE_GUILD), options: [
         sub('anzeigen', 'Aktuelle Einstellungen'),
@@ -63,6 +64,7 @@ const audit = r => (r ? { 'X-Audit-Log-Reason': encodeURIComponent(String(r).sli
 
 function create(core) {
     const { rest, log, store } = core;
+    const hooks = {};   // 2.8: quickPanel (website.js) – von bot.js gesetzt
     const spam = new Map();     // guild:user → Zeitstempel
     const send = (ch, data) => rest('POST', '/channels/' + ch + '/messages', Object.assign({ allowed_mentions: { parse: ['users'] } }, data));
     const modlog = (g, title, fields, color = GOLD) => { const c = store.get(g).cfg.modlog_channel; if (c) send(c, { embeds: [{ title, color, fields, timestamp: new Date().toISOString() }] }).catch(e => log('Modlog:', e.message)); };
@@ -120,7 +122,14 @@ function create(core) {
         const g = mb.guild_id, d = store.get(g), c = d.cfg;
         d.meta.count = (d.meta.count || 0) + 1; store.save(g);
         for (const r of c.autoroles) await rest('PUT', '/guilds/' + g + '/members/' + mb.user.id + '/roles/' + r, undefined, 0, audit('Autorolle')).catch(e => log('Autorolle:', e.message));
-        if (c.welcome_channel) await send(c.welcome_channel, { content: fill(c.welcome_text, { user: mention(mb.user.id), name: mb.user.username, server: d.meta.name || '', count: d.meta.count || '' }) }).catch(e => log('Willkommen:', e.message));
+        if (c.welcome_channel) {
+            const txt = fill(c.welcome_text, { user: mention(mb.user.id), name: mb.user.username, server: d.meta.name || '', count: d.meta.count || '' });
+            // 2.8: wie früher beim Website-Bot wahlweise als Infobox mit Profilbild
+            let av = 'https://cdn.discordapp.com/embed/avatars/0.png';
+            try { av = mb.user.avatar ? 'https://cdn.discordapp.com/avatars/' + mb.user.id + '/' + mb.user.avatar + '.png?size=256' : 'https://cdn.discordapp.com/embed/avatars/' + (Number((BigInt(mb.user.id) >> 22n) % 6n)) + '.png'; } catch (e) { /* keine Schneeflocke */ }
+            const col = /^#([0-9a-f]{6})$/i.exec(c.welcome_color || '');
+            await send(c.welcome_channel, c.welcome_embed ? { content: mention(mb.user.id), embeds: [{ description: txt, color: col ? parseInt(col[1], 16) : COLOR, thumbnail: { url: av } }], allowed_mentions: { users: [mb.user.id] } } : { content: txt }).catch(e => log('Willkommen:', e.message));
+        }
         evlog(g, { embeds: [{ description: '📥 ' + mention(mb.user.id) + ' ist beigetreten', color: COLOR }] });
     }
     async function onMemberRemove(ev) {
@@ -203,13 +212,20 @@ function create(core) {
             if (!has(it, P.MANAGE_ROLES)) return eph('Keine Berechtigung.');
             const roles = [1, 2, 3, 4, 5].map(i => o['rolle' + i]).filter(Boolean);
             const rmap = (res && res.roles) || {};
+            // 2.8: Rollenmenü und Rollen-Knöpfe des früheren Website-Bots sind eine Funktion (Dashboard → Rollen & Tickets)
+            if (hooks.quickPanel) { await hooks.quickPanel(it.guild_id, it.channel_id, o.titel, roles, rmap); return eph('Rollenmenü erstellt – bearbeiten im Dashboard unter „Rollen & Tickets“. Achte darauf, dass die Bot-Rolle über diesen Rollen steht.'); }
             const buttons = roles.map(r => ({ type: 2, style: 2, label: ((rmap[r] && rmap[r].name) || 'Rolle').slice(0, 80), custom_id: 'gn:role:' + r }));
             await send(it.channel_id, { embeds: [{ title: String(o.titel), color: COLOR, description: 'Klick auf einen Knopf, um dir die Rolle zu geben – nochmal klicken nimmt sie wieder weg.' }], components: [{ type: 1, components: buttons }] });
             return eph('Rollenmenü erstellt. Achte darauf, dass die Bot-Rolle über diesen Rollen steht.');
         },
         async umfrage(it, o) {
-            const opts = String(o.optionen || 'Ja;Nein').split(';').map(s => s.trim()).filter(Boolean).slice(0, 5);
-            if (opts.length < 2) return eph('Mindestens zwei Antworten (mit ; getrennt).');
+            const all = String(o.optionen || 'Ja;Nein').split(';').map(s => s.trim()).filter(Boolean).slice(0, 10);
+            if (all.length < 2) return eph('Mindestens zwei Antworten (mit ; getrennt).');
+            if (all.length > 5 || o.stunden || o.mehrfach) {   // 2.8: Discord-Umfrage wie beim früheren Website-Bot
+                await send(it.channel_id, { poll: { question: { text: String(o.frage).slice(0, 300) }, answers: all.map(a => ({ poll_media: { text: a.slice(0, 55) } })), duration: Math.max(1, Math.min(768, o.stunden || 24)), allow_multiselect: !!o.mehrfach, layout_type: 1 }, allowed_mentions: { parse: [] } });
+                return eph('📊 Discord-Umfrage gestartet.');
+            }
+            const opts = all;
             const msg = await send(it.channel_id, { embeds: [pollEmbed(String(o.frage), opts, {}, it.member.user.id)], components: [{ type: 1, components: opts.map((x, i) => ({ type: 2, style: 1, label: x.slice(0, 80), custom_id: 'gn:poll:' + i })) }], allowed_mentions: { parse: [] } });
             const d = store.get(it.guild_id); d.polls[msg.id] = { q: String(o.frage), opts, votes: {}, by: it.member.user.id, at: Date.now() }; store.save(it.guild_id);
             return eph('📊 Umfrage gestartet.');
@@ -244,7 +260,10 @@ function create(core) {
             const d = store.get(it.guild_id); d.cfg.ticket_channel = it.channel_id; store.save(it.guild_id);
             return eph('Ticket-Knopf gesetzt. Team-Rollen: /einstellungen tickets');
         },
-        async wuerfel(it, o) { const s = o.seiten || 6; return { content: '🎲 ' + (1 + Math.floor(Math.random() * s)) + ' (W' + s + ')' }; },
+        async wuerfel(it, o) {
+            const s = o.seiten || 6, n = Math.max(1, Math.min(20, o.anzahl || 1)), r = Array.from({ length: n }, () => 1 + Math.floor(Math.random() * s));
+            return { content: n === 1 ? '🎲 ' + r[0] + ' (W' + s + ')' : '🎲 ' + n + 'W' + s + ': **' + r.join('**, **') + '** → Summe **' + r.reduce((a, b) => a + b, 0) + '**' };
+        },
         async muenze() { return { content: Math.random() < 0.5 ? '🪙 Kopf' : '🪙 Zahl' }; },
         async einstellungen(it, o, res, s) {
             if (!has(it, P.MANAGE_GUILD)) return eph('Keine Berechtigung.');
@@ -357,7 +376,7 @@ function create(core) {
         }
     }
 
-    return { COMMANDS, H, EPH, onMessage, onMemberAdd, onMemberRemove, onGuild, onMessageDelete, onMessageUpdate, onComponent, tick, levelOf, automod };
+    return { COMMANDS, H, EPH, hooks, onMessage, onMemberAdd, onMemberRemove, onGuild, onMessageDelete, onMessageUpdate, onComponent, tick, levelOf, automod };
 }
 
 module.exports = { create, COMMANDS, levelOf, lvlNeed, P };

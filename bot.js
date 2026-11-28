@@ -2,7 +2,8 @@
 /*
  * GhostNode-Discord-Bot für VRC Nexus – ohne Pakete (Node ≥ 22: eingebauter WebSocket-Client und fetch).
  *  - Gateway (WebSocket) mit Heartbeat, Wiederaufnahme (RESUME) und Neuverbindung mit Wartezeit
- *  - Slash-Befehle: /status, /release, /poster, /marktplatz, /puls, /hilfe
+ *  - Slash-Befehle: /status, /release, /poster, /marktplatz, /puls, /hilfe (+ Module: features, extras, clubs, music, website, adult)
+ *  - 2.8: einziger GhostNode-Bot – die Funktionen des früheren Website-Bots laufen hier über das Gateway (website.js)
  *  - Neue VRC-Nexus-Releases automatisch in einen Kanal posten
  * Das Token steht nur in der Umgebungsvariable DISCORD_TOKEN (nie im Repo). Siehe README.md.
  */
@@ -80,6 +81,15 @@ COMMANDS.push(...X.COMMANDS); Object.assign(F.H, X.H); for (const n of X.EPH) F.
 // Server-Verwaltung im Dashboard (Nachrichten, Mitglieder, Rollen, Kanäle, Events, geplante Nachrichten) + Webseiten-Schnittstelle (Kalender)
 const SITE = require('./siteapi').createSiteApi({ base: CFG.nexus, secret: env('BOT_SSO_SECRET'), log: (...a) => log(...a) });
 const S = require('./server').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, site: SITE });
+// 2.8: ein Bot für alles – Funktionen des früheren Website-Bots (website.js) und der 🔞-Bereich (adult.js, ein Tor für alles 18+)
+let W = null;
+const A = require('./adult').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, site: SITE, botId: () => BOT_ID, onPanic: gid => W && W.pauseAdult(gid) });
+W = require('./website').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, site: SITE, adult: A, botId: () => BOT_ID,
+    commandNames: () => COMMANDS.map(c => c.name), registerGuild: gid => registerGuild(gid) });
+COMMANDS.push(...W.COMMANDS, ...A.COMMANDS); Object.assign(F.H, W.H, A.H); for (const n of A.EPH) F.EPH.add(n);
+F.hooks.quickPanel = W.quickPanel;
+S.extend(W.actions(S.helpers)); S.extend(A.actions(S.helpers));
+const SITE_IN = require('./siteapi').createSiteListener({ secret: env('BOT_SSO_SECRET'), handle: (a, b) => W.siteHandle(a, b), log: (...a) => log(...a) });
 const getJson = async (url, ms = 8000) => { const r = await fetch(url, { signal: AbortSignal.timeout(ms), headers: { 'User-Agent': 'ghostnode-bot' } }); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); };
 /** Versionsnummer aus dem Tag – ab VRC Nexus „10“ als Datum angezeigt (intern 2026.1127.1 → v2026.11.27.1) */
 const tagVer = t => {
@@ -132,7 +142,7 @@ const HANDLERS = {
         return hr ? { content: '💓 **' + hr + ' bpm**' } : { content: 'Kein aktueller Puls – läuft die Messung in der HypeRate-App?', flags: 64 };
     },
     async hilfe() {
-        return { embeds: [{ title: '🤖 GhostNode-Bot', color: COLOR, description: COMMANDS.map(c => '`/' + c.name + '` – ' + c.description).join('\n') }], flags: 64 };
+        return { embeds: [{ title: '🤖 GhostNode-Bot', color: COLOR, description: COMMANDS.filter(c => !c.nsfw).map(c => '`/' + c.name + '` – ' + c.description).join('\n').slice(0, 4000) }], flags: 64 };
     },
 };
 /** erster Pulswert aus der HypeRate-Weiterleitung (Server-Sent Events) */
@@ -165,10 +175,15 @@ async function answer(it, name, run, eph) {
 }
 
 async function onInteraction(it) {
+    if (it.type === 4 && it.data) {   // 2.8: Tag-Vorschläge (/bild, /nsfw)
+        const choices = await W.autocomplete(it).catch(() => []);
+        return rest('POST', '/interactions/' + it.id + '/' + it.token + '/callback', { type: 8, data: { choices } });
+    }
     if (it.type === 3 && it.data) {   // Knöpfe
         let res;
         const cid = String(it.data.custom_id || '');
-        try { res = cid.startsWith('mu:') ? await M.onComponent(it) : cid.startsWith('gx:') ? await X.onComponent(it) : await F.onComponent(it); } catch (e) { log('Knopf:', e.message); res = { type: 4, data: { content: '⚠ ' + e.message.replace(/^Discord \S+ \S+: /, ''), flags: 64 } }; }
+        if (cid.startsWith('m|')) return answer(it, 'noch-eins', async () => (await W.onComponent(it)).data, false);   // Bild holen kann dauern → ggf. aufschieben
+        try { res = cid.startsWith('mu:') ? await M.onComponent(it) : cid.startsWith('gx:') ? await X.onComponent(it) : cid.startsWith('rp:') ? await W.onComponent(it) : cid.startsWith('ad:') ? await A.onComponent(it) : await F.onComponent(it); } catch (e) { log('Knopf:', e.message); res = { type: 4, data: { content: '⚠ ' + e.message.replace(/^Discord \S+ \S+: /, ''), flags: 64 } }; }
         return rest('POST', '/interactions/' + it.id + '/' + it.token + '/callback', res);
     }
     if (it.type !== 2 || !it.data) return;   // nur Slash-Befehle
@@ -181,6 +196,7 @@ async function onInteraction(it) {
         return answer(it, name, () => F.H[name](it, opts, it.data.resolved, subName), F.EPH.has(name));
     }
     const h = HANDLERS[name];
+    if (!h && it.guild_id && (store.get(it.guild_id).slash || []).some(c => c.name === name)) return answer(it, name, async () => (await W.custom(it)) || { content: 'Unbekannter Befehl.', flags: 64 }, false);   // eigene Slash-Befehle
     if (!h) return rest('POST', '/interactions/' + it.id + '/' + it.token + '/callback', { type: 4, data: { content: 'Unbekannter Befehl.', flags: 64 } });
     return answer(it, name, () => h(opts), name === 'hilfe');
 }
@@ -261,8 +277,14 @@ class Gateway {
 
 async function registerCommands() {
     const route = CFG.guild ? '/applications/' + CFG.app + '/guilds/' + CFG.guild + '/commands' : '/applications/' + CFG.app + '/commands';
-    await rest('PUT', route, COMMANDS);
+    await rest('PUT', route, CFG.guild ? COMMANDS.concat(W.customDefs(CFG.guild)) : COMMANDS);
     log('Befehle registriert (' + (CFG.guild ? 'Server ' + CFG.guild : 'global') + ')');
+}
+
+/** 2.8: eigene Slash-Befehle eines Servers als Server-Befehle registrieren (bei DISCORD_GUILD_ID samt allen Bot-Befehlen) */
+async function registerGuild(gid) {
+    if (!/^\d{15,22}$/.test(String(gid)) || !CFG.app) return;
+    await rest('PUT', '/applications/' + CFG.app + '/guilds/' + gid + '/commands', (CFG.guild === String(gid) ? COMMANDS : []).concat(W.customDefs(gid)));
 }
 
 async function start() {
@@ -286,6 +308,8 @@ async function start() {
     setInterval(() => X.tick().catch(e => log('Erinnerungen:', e.message)), 20000);
     setInterval(() => C.tick().catch(e => log('Club-Abgleich:', e.message)), 60000);
     setInterval(() => S.tick().catch(e => log('Geplante Nachrichten:', e.message)), 30000);
+    setInterval(() => W.tick().catch(e => log('Auto-Posts:', e.message)), 60000);
+    setInterval(() => A.tick().catch(e => log('18+-Prüfung:', e.message)), 60000);
     // Plesk/Passenger beendet Apps ohne Besuch nach einigen Minuten – sich selbst über die öffentliche Adresse wach halten
     const selfUrl = env('KEEPALIVE_URL', env('DASHBOARD_URL') ? env('DASHBOARD_URL').replace(/\/+$/, '') + '/health?keepalive=1' : '');
     if (selfUrl && (process.env.IN_PASSENGER === '1' || typeof PhusionPassenger !== 'undefined') && env('KEEPALIVE', '1') !== '0') {
@@ -295,7 +319,7 @@ async function start() {
     // Web-Dashboard + /health (Plesk/Passenger erwartet ohnehin einen HTTP-Dienst – dort immer lauschen)
     const port = CFG.port || (process.env.IN_PASSENGER === '1' || typeof PhusionPassenger !== 'undefined' ? 3000 : 0);
     if (port) {
-        const dash = require('./dashboard').createDashboard({ CFG, rest, store, log, botGuilds, music: M, extras: X, server: S });
+        const dash = require('./dashboard').createDashboard({ CFG, rest, store, log, botGuilds, music: M, extras: X, server: S, siteListener: SITE_IN });
         http.createServer((q, s) => { if (q.url === '/health' || q.url.startsWith('/health?')) { s.writeHead(200, { 'Content-Type': 'application/json' }); return s.end(JSON.stringify({ ok: gw.ready, service: 'ghostnode-discord-bot', version: require('./package.json').version, uptime_s: Math.round((Date.now() - gw.started) / 1000), connected_s: gw.ready ? Math.round((Date.now() - gw.readyAt) / 1000) : 0, reconnects: gw.closes, last_close: gw.lastClose, privileged_intents: !!(INTENTS & I.CONTENT), music: M.health(), servers: botGuilds().length })); }
             dash.handle(q, s).catch(e => { log('Dashboard:', e.message); try { s.writeHead(500); s.end(); } catch (x) { /* schon gesendet */ } }); }).listen(...listenArgs(port), () => log('Web-Dashboard und /health auf Port', port));
     }
@@ -305,7 +329,7 @@ async function start() {
 }
 
 if (process.env.BOT_NO_AUTOSTART !== '1') start();
-module.exports = { CFG, COMMANDS, HANDLERS, F, C, M, X, S, store, botGuilds, Gateway, onInteraction, checkRelease, registerCommands, firstHeartRate, start };
+module.exports = { CFG, COMMANDS, HANDLERS, F, C, M, X, S, A, W, SITE_IN, registerGuild, store, botGuilds, Gateway, onInteraction, checkRelease, registerCommands, firstHeartRate, start };
 
 /** HOST (optional): z. B. 127.0.0.1 hinter einem Reverse-Proxy (ghostnode-root.sh); ohne HOST wie bisher auf allen Adressen (Plesk/Passenger) */
 function listenArgs(port) { return process.env.HOST ? [port, process.env.HOST] : [port]; }

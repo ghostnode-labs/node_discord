@@ -4,13 +4,14 @@ const fs = require('fs');
 const path = require('path');
 
 const DEF_CFG = {
-    welcome_channel: '', welcome_text: 'Willkommen {user} auf **{server}**! Du bist Mitglied Nr. {count}. 👋',
+    welcome_channel: '', welcome_text: 'Willkommen {user} auf **{server}**! Du bist Mitglied Nr. {count}. 👋', welcome_embed: false, welcome_color: '#38d5e6',
     goodbye_channel: '', goodbye_text: '**{name}** hat den Server verlassen.',
     autoroles: [],
     levels: true, level_channel: '', level_text: 'GG {user}, du bist jetzt **Level {level}**! 🎉', level_rewards: {}, xp_min: 15, xp_max: 25, xp_cooldown: 60, xp_ignore_channels: [],
     modlog_channel: '', log_channel: '',
     automod: { words: [], invites: false, links: false, spam: false, caps: false, exempt_roles: [], timeout_min: 0 },
     birthday_channel: '', ticket_channel: '', ticket_roles: [],
+    site_channel: '',   // 2.8: Standard-Kanal der Webseite („In Discord teilen“ aus VRC Nexus u. a.)
 };
 
 class Store {

@@ -26,4 +26,34 @@ function createSiteApi({ base, secret, fetchFn, log }) {
     return { call, base };
 }
 
-module.exports = { createSiteApi };
+/**
+ * 2.8: Gegenrichtung Webseite → Bot (POST /siteapi): die Webseite fragt den Bot (Standard-Kanal, Kanäle, Server-Infos,
+ * Nachricht senden, Übernahme der Website-Bot-Einstellungen, 18+-Not-Aus). Eigener abgeleiteter Schlüssel
+ * HMAC-SHA256(BOT_SSO_SECRET, "siteapi-v1") – taugt weder als Anmelde-Ticket noch als botapi-Aufruf. Signatur über den rohen
+ * JSON-Text (X-GN-Sig, base64url), Zeitstempel ±120 s, Einmal-Nummer (10 min gemerkt).
+ */
+function createSiteListener({ secret, handle, log }) {
+    if (String(secret || '').length < 32) return null;
+    const key = crypto.createHmac('sha256', String(secret)).update('siteapi-v1').digest();
+    const seen = new Map();
+    function verify(raw, sig, nowS = Math.floor(Date.now() / 1000)) {
+        if (!raw || raw.length > 200000) throw Object.assign(new Error('Ungültige Anfrage.'), { code: 400 });
+        const want = crypto.createHmac('sha256', key).update(raw).digest(), got = Buffer.from(String(sig || ''), 'base64url');
+        if (!/^[A-Za-z0-9_-]{43}$/.test(String(sig || '')) || got.length !== want.length || !crypto.timingSafeEqual(got, want)) throw Object.assign(new Error('Signatur falsch.'), { code: 403 });
+        let j; try { j = JSON.parse(raw); } catch (e) { throw Object.assign(new Error('Ungültiges JSON.'), { code: 400 }); }
+        if (!j || Math.abs(nowS - Number(j.ts || 0)) > 120) throw Object.assign(new Error('Zeitstempel abgelaufen.'), { code: 403 });
+        for (const [k, t] of seen) if (t < nowS) seen.delete(k);
+        if (!/^[0-9a-f]{32}$/.test(String(j.n || '')) || seen.has(j.n)) throw Object.assign(new Error('Anfrage schon benutzt.'), { code: 403 });
+        seen.set(j.n, nowS + 600);
+        return j;
+    }
+    async function serve(raw, sig) {
+        let j;
+        try { j = verify(raw, sig); } catch (e) { return [e.code || 400, { error: e.message }]; }
+        try { return [200, (await handle(String(j.a || ''), j)) || { ok: true }]; }
+        catch (e) { if (log) log('Webseite → Bot:', j.a, e.message); return [400, { error: String(e.message).replace(/^Discord \S+ \S+: /, '') }]; }
+    }
+    return { verify, serve };
+}
+
+module.exports = { createSiteApi, createSiteListener };

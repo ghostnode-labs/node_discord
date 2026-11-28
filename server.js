@@ -620,7 +620,10 @@ function create({ rest, store, log, site }) {
         need(w, P.GUILD);   // Grundrecht des Dashboards bleibt „Server verwalten“
         return fn({ w, b: b || {}, s, who: s.user.name });
     }
-    return { handle, tick, importSite, A, _who: who };
+    /** 2.8: weitere Dashboard-Aktionen (website.js, adult.js) – gleiche Prüfung (Mitglied + „Server verwalten“) in handle() */
+    const helpers = { need, needCh, below, chPerm, channels, whoami, P, bad, str };
+    const extend = more => { for (const [k, f] of Object.entries(more)) { if (Object.prototype.hasOwnProperty.call(A, k)) throw new Error('Aktion doppelt: ' + k); A[k] = f; } };
+    return { handle, tick, importSite, A, helpers, extend, _who: who };
 }
 
 module.exports = { create, buildPayload, P };

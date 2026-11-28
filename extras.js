@@ -20,7 +20,7 @@ const COMMANDS = [
     ] },
     { name: 'avatar', description: 'Profilbild groß anzeigen', options: [opt(O.USER, 'nutzer', 'Wer? (leer = du)')] },
     { name: 'erinnerung', description: '⏰ Erinnerungen', options: [
-        sub('neu', 'Erinnere mich …', [opt(O.STR, 'in', 'Wann? z. B. 10m, 2h, 1d12h', true, { max_length: 20 }), opt(O.STR, 'text', 'Woran?', true, { max_length: 400 })]),
+        sub('neu', 'Erinnere mich …', [opt(O.STR, 'in', 'Wann? z. B. 10m, 2h, 1d12h, 18:30, 24.12. 18:00', true, { max_length: 30 }), opt(O.STR, 'text', 'Woran?', true, { max_length: 400 })]),
         sub('liste', 'Meine Erinnerungen'),
     ] },
     { name: 'vorschlag', description: '💡 Vorschlag einreichen – alle stimmen ab', options: [opt(O.STR, 'text', 'Dein Vorschlag', true, { max_length: 1000 })] },
@@ -97,8 +97,9 @@ function create(core) {
                 return { embeds: [{ color: GOLD, title: '⏰ Deine Erinnerungen', description: mine.map((r, i) => '`' + (i + 1) + '.` ' + ts(r.at) + ' – ' + cut(r.text, 80)).join('\n') }],
                     components: [{ type: 1, components: mine.slice(0, 5).map((r, i) => ({ type: 2, style: 4, label: 'Nr. ' + (i + 1) + ' löschen', custom_id: 'gx:rm:' + r.id })) }] };
             }
-            const ms = parseIn(o.in);
-            if (ms < 0) throw new Error('Zeit nicht verstanden – z. B. 10m, 2h, 1d12h.');
+            let ms = parseIn(o.in);
+            if (ms < 0) { const at = require('./website').parseWhen(o.in); if (at > 0) ms = at - Date.now(); }   // 2.8: auch 18:30, morgen 9:00, 24.12. 18:00
+            if (ms < 0) throw new Error('Zeit nicht verstanden – z. B. 10m, 2h, 1d12h, 18:30, morgen 9:00 oder 24.12. 18:00.');
             if (ms < 30000 || ms > 366 * 86400000) throw new Error('Zwischen 30 Sekunden und einem Jahr, bitte.');
             if (d.reminders.filter(r => r.uid === uid).length >= MAX_REM) throw new Error('Höchstens ' + MAX_REM + ' offene Erinnerungen.');
             const r = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), uid, ch: it.channel_id, at: Date.now() + ms, text: String(o.text).slice(0, 400), made: Date.now() };

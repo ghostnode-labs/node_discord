@@ -18,7 +18,7 @@ const MANAGE = 1n << 5n, ADMIN = 1n << 3n;
 const SESSION_MS = 7 * 86400000;
 const TEXT_TYPES = [0, 5, 15];   // Text, Ankündigung, Forum
 
-function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, extras, server }) {
+function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, extras, server, siteListener }) {
     const sessions = new Map(), states = new Map(), cache = new Map();
     const secret = String(process.env.DISCORD_CLIENT_SECRET || '').trim();
     const base = String(process.env.DASHBOARD_URL || '').replace(/\/+$/, '');
@@ -63,6 +63,8 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
         const roles = (v, max = 25) => { const l = [...new Set((Array.isArray(v) ? v : []).map(String))]; if (!l.every(roleOk)) throw new Error('Unbekannte Rolle'); return l.slice(0, max); };
         for (const k of ['welcome_channel', 'goodbye_channel', 'level_channel', 'modlog_channel', 'log_channel', 'birthday_channel', 'ticket_channel']) if (p[k] !== undefined) ch(k, p[k]);
         if (p.welcome_text !== undefined) txt('welcome_text', p.welcome_text, 1000);
+        if (p.welcome_embed !== undefined) c.welcome_embed = !!p.welcome_embed;
+        if (p.welcome_color !== undefined) { if (!/^#[0-9a-f]{6}$/i.test(String(p.welcome_color))) throw new Error('Ungültige Farbe'); c.welcome_color = String(p.welcome_color); }
         if (p.goodbye_text !== undefined) txt('goodbye_text', p.goodbye_text, 1000);
         if (p.level_text !== undefined) txt('level_text', p.level_text, 500);
         if (p.levels !== undefined) c.levels = !!p.levels;
@@ -92,7 +94,7 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
         const d = store.get(gid), now = Date.now();
         const xp = Object.entries(d.xp).sort((a, b) => b[1].xp - a[1].xp);
         return {
-            name: d.meta.name || '', members: d.meta.count || 0, cfg: d.cfg, cmds: d.cmds,
+            name: d.meta.name || '', members: d.meta.count || 0, cfg: d.cfg, cmds: d.cmds, adult_on: !!(d.adult && d.adult.on),
             leaderboard: xp.slice(0, 100).map(([id, u], i) => ({ rank: i + 1, id, xp: u.xp, msgs: u.msgs || 0, level: levelOf(u.xp).level })),
             stats: { ranked: xp.length, messages: xp.reduce((a, [, u]) => a + (u.msgs || 0), 0), warns: Object.values(d.warns).reduce((a, l) => a + l.length, 0), cmds: Object.keys(d.cmds).length,
                 birthdays: Object.keys(d.bdays).length, open_tickets: Object.values(d.tickets).filter(t => !t.closed).length },
@@ -173,7 +175,8 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
         const uid = String(d.d), diag = {}, guilds = await manageable(uid, diag);
         const sid = crypto.randomBytes(32).toString('hex');
         // 2.7: Rechte auf der Webseite (nur zur Anzeige; die Webseite prüft bei jedem Aufruf selbst)
-        const sitePerms = (Array.isArray(d.p) ? d.p : []).filter(x => ['discord.manage', 'calendar.edit', 'calendar.private'].includes(x));
+        // 2.8: „nsfw18“ = Webseiten-Konto ist Verified 18+ UND hat das NSFW-Recht (die Webseite setzt es nur dann; 18+-Änderungen fragen zusätzlich live nach)
+        const sitePerms = (Array.isArray(d.p) ? d.p : []).filter(x => ['discord.manage', 'calendar.edit', 'calendar.private', 'nsfw18'].includes(x));
         sessions.set(sid, { user: { id: uid, name: String(d.n || 'GhostNode').slice(0, 64), avatar: /^(a_)?[0-9a-f]{32}$/.test(String(d.a || '')) ? d.a : null },
             guilds, diag, via: 'ghostnode', site: sitePerms, csrf: crypto.randomBytes(16).toString('hex'), exp: Date.now() + SESSION_MS });
         log('Dashboard-Anmeldung über GhostNode:', uid, '·', guilds.length, 'Server');
@@ -212,6 +215,14 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
                 log('Dashboard-Anmeldung:', me.username);
                 res.writeHead(302, { Location: '/', 'Set-Cookie': ['gnsid=' + sid + '; Path=/; HttpOnly' + sec(req) + '; SameSite=Lax; Max-Age=' + SESSION_MS / 1000, 'gnst=; Path=/; Max-Age=0'] }); return res.end();
             } catch (e) { log('Dashboard-Login:', e.message); return send(res, 502, 'Anmeldung bei Discord fehlgeschlagen.', 'text/plain; charset=utf-8'); }
+        }
+        // 2.8: Webseite → Bot (signiert, ohne Sitzung)
+        if (p === '/siteapi') {
+            if (!siteListener) return send(res, 404, { error: 'Nicht eingerichtet (BOT_SSO_SECRET fehlt).' });
+            if (req.method !== 'POST') return send(res, 405, { error: 'Nur POST.' });
+            let raw = ''; try { raw = await new Promise((ok, bad) => { let b = ''; req.on('data', c => { b += c; if (b.length > 200000) { bad(new Error('zu groß')); req.destroy(); } }); req.on('end', () => ok(b)); }); } catch (e) { return send(res, 413, { error: 'Zu groß.' }); }
+            const [code, out] = await siteListener.serve(raw, String(req.headers['x-gn-sig'] || ''));
+            return send(res, code, out);
         }
         if (p === '/logout') { sessions.delete(cookies(req).gnsid || ''); res.writeHead(302, { Location: '/', 'Set-Cookie': 'gnsid=; Path=/; Max-Age=0' }); return res.end(); }
 

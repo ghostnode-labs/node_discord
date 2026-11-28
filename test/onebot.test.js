@@ -1,0 +1,314 @@
+'use strict';
+/* 2.8 „ein Bot“: Funktionen des früheren Website-Bots + 🔞-Tor – nur mit nachgebauter Discord-API und nachgebauter Webseite */
+const { test } = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs'), os = require('os'), path = require('path'), crypto = require('crypto');
+const { Store } = require('../store');
+const server = require('../server');
+const { P } = server;
+const adultMod = require('../adult');
+const website = require('../website');
+const { createSiteListener } = require('../siteapi');
+
+const G = '111111111111111111', OWNER = '700000000000000000', MGR = '700000000000000002', V18 = '700000000000000005', U2 = '700000000000000006';
+const R_MGR = '600000000000000002', R_18 = '600000000000000018', R_PING = '600000000000000019', R_A = '600000000000000021', R_B = '600000000000000022', R_TOP = '600000000000000099';
+const C_SFW = '500000000000000001', C_NSFW = '500000000000000002', C_PRIV = '500000000000000003', C_MOD = '500000000000000004';
+const perm = (...b) => String(b.reduce((a, x) => a | x, 0n));
+
+function world(opts = {}) {
+    const calls = [], posted = [];
+    const site = Object.assign({ on: true, verified: new Set([V18]), n18: true, imgs: 0 }, opts.site || {});
+    const roles = [{ id: G, name: '@everyone', permissions: perm(P.VIEW, P.SEND), position: 0 }, { id: R_A, name: 'A', permissions: '0', position: 1 }, { id: R_B, name: 'B', permissions: '0', position: 2 },
+        { id: R_18, name: '18+', permissions: '0', position: 3 }, { id: R_PING, name: 'Ping', permissions: '0', position: 3 },
+        { id: R_MGR, name: 'Verwalter', permissions: perm(P.GUILD, P.ROLES, P.MESSAGES, P.EVENTS, P.EMBED), position: 5 }, { id: R_TOP, name: 'Chef', permissions: '0', position: 9 }];
+    const members = { [OWNER]: [], [MGR]: [R_MGR], [V18]: [], [U2]: [] };
+    const channels = [{ id: C_SFW, name: 'allgemein', type: 0, position: 1, nsfw: false, permission_overwrites: [] }, { id: C_NSFW, name: 'nsfw', type: 0, position: 2, nsfw: true, permission_overwrites: [] },
+        { id: C_PRIV, name: 'nsfw-privat', type: 0, position: 3, nsfw: true, permission_overwrites: [{ id: G, type: 0, allow: '0', deny: perm(P.VIEW) }, { id: R_MGR, type: 0, allow: perm(P.VIEW), deny: '0' }] },
+        { id: C_MOD, name: 'team', type: 0, position: 4, nsfw: false, permission_overwrites: [] }];
+    let mid = 900000000000000000n;
+    const rest = async (m, route, body) => {
+        calls.push({ m, route, body });
+        const r = route.split('?')[0];
+        if (r === '/guilds/' + G) return { id: G, name: 'Test', owner_id: OWNER, roles };
+        let x = /^\/guilds\/\d+\/members\/(\d+)$/.exec(r);
+        if (x && m === 'GET') return members[x[1]] ? { user: { id: x[1] }, roles: members[x[1]] } : Promise.reject(new Error('Discord GET x: HTTP 404 – Unknown Member'));
+        if (r === '/guilds/' + G + '/channels') return channels;
+        if (r === '/guilds/' + G + '/roles') return roles;
+        x = /^\/channels\/(\d+)$/.exec(r); if (x && m === 'GET') return channels.find(c => c.id === x[1]) || Promise.reject(new Error('404'));
+        if (/^\/channels\/\d+\/messages$/.test(r) && m === 'POST') { const id = String(mid++); posted.push({ channel: r.split('/')[2], body, id }); return { id }; }
+        return {};
+    };
+    const siteApi = { call: async (a, d) => {
+        calls.push({ site: a, d });
+        if (a === 'nsfw_state') return { on: site.on };
+        if (a === 'verify18') return { verified: (d.ids || []).filter(i => site.verified.has(String(i))) };
+        if (a === 'nsfw_check') return { ok: site.n18 };
+        if (a === 'img_random') { site.imgs++; if (d.rating !== 'safe' && !site.on) throw new Error('aus'); return { key: 'k' + site.imgs, payload: { embeds: [{ title: 'Bild ' + d.rating }], components: [{ type: 1, components: [{ type: 2, style: 5, url: 'https://x.example', label: 'Quelle' }, { type: 2, style: 1, custom_id: d.more || 'x', label: 'Noch eins' }, { type: 2, style: 1, custom_id: 'evil', label: 'x' }] }] } }; }
+        if (a === 'img_tags') return { tags: [{ tag: 'fox', count: 3 }] };
+        if (a === 'svc_countdowns') return { items: [{ title: 'Con', icon: '🎪', ts: 2000000000 }] };
+        throw new Error('unbekannt ' + a);
+    } };
+    const store = new Store(fs.mkdtempSync(path.join(os.tmpdir(), 'gn-one-')));
+    store.get(G).meta.name = 'Test';
+    const S = server.create({ rest, store, log: () => {}, site: siteApi });
+    let W = null;
+    const A = adultMod.create({ rest, log: () => {}, store, site: siteApi, botId: () => 'BOT', onPanic: gid => W.pauseAdult(gid) });
+    W = website.create({ rest, log: () => {}, store, site: siteApi, adult: A, botId: () => opts.botId || 'BOT', commandNames: () => ['umfrage', 'wuerfel', 'hilfe', ...website.COMMANDS.map(c => c.name)], registerGuild: async () => {} });
+    S.extend(W.actions(S.helpers)); S.extend(A.actions(S.helpers));
+    const sess = (uid, n18) => ({ user: { id: uid, name: 'Tester' }, via: 'ghostnode', site: n18 ? ['discord.manage', 'nsfw18'] : ['discord.manage'] });
+    const it = (uid, ch, name, options = [], extra = {}) => Object.assign({ id: 'I', token: 'T', type: 2, guild_id: G, channel_id: ch, channel: channels.find(c => c.id === ch), member: { user: { id: uid, username: 'u' + uid.slice(-2) }, roles: members[uid] || [], permissions: '0' }, data: { name, options } }, extra);
+    return { calls, posted, site, store, S, A, W, rest, sess, it, members, channels };
+}
+
+test('Signierte Gegenrichtung Webseite → Bot: Signatur, Zeitstempel, Einmal-Nummer', async () => {
+    const secret = 's'.repeat(48), seen = [];
+    const L = createSiteListener({ secret, handle: async (a, b) => { seen.push(a); return { ok: true, a }; } });
+    const key = crypto.createHmac('sha256', secret).update('siteapi-v1').digest();
+    const mk = (a, extra = {}) => { const raw = JSON.stringify(Object.assign({ a, ts: Math.floor(Date.now() / 1000), n: crypto.randomBytes(16).toString('hex') }, extra)); return [raw, crypto.createHmac('sha256', key).update(raw).digest('base64url')]; };
+    const [raw, sig] = mk('status');
+    assert.deepStrictEqual(await L.serve(raw, sig), [200, { ok: true, a: 'status' }]);
+    assert.strictEqual((await L.serve(raw, sig))[0], 403, 'Wiederholung abgelehnt');
+    const [r2] = mk('status'); assert.strictEqual((await L.serve(r2, crypto.createHmac('sha256', secret).update(r2).digest('base64url')))[0], 403, 'SSO-Schlüssel direkt taugt nicht');
+    const [r3, s3] = mk('status', { ts: 1 }); assert.strictEqual((await L.serve(r3, s3))[0], 403, 'abgelaufen');
+    assert.strictEqual(createSiteListener({ secret: 'kurz', handle: () => {} }), null);
+    assert.deepStrictEqual(seen, ['status']);
+});
+
+test('🔞-Tor: Standard aus, Kanal, Verified 18+, Not-Aus der Webseite, Ampel rot und Safeword', async () => {
+    const w = world();
+    // Standard: auf dem Server aus
+    assert.match(await w.A.check(G, { channel: C_NSFW, user: V18 }), /aus/);
+    w.A.cfg(G).on = true; w.A.cfg(G).role = R_18;
+    assert.strictEqual(await w.A.check(G, { channel: C_NSFW, user: V18 }), '', 'alles erfüllt');
+    assert.match(await w.A.check(G, { channel: C_SFW, user: V18 }), /altersbeschränkten/, 'Kanal ohne nsfw abgelehnt');
+    assert.match(await w.A.check(G, { channel: C_NSFW, user: U2 }), /Verified 18\+/, 'ohne Verified 18+ abgelehnt');
+    // Ampel rot pausiert
+    let r = await w.A.H.ampel(w.it(V18, C_NSFW, 'ampel'), { farbe: 'rot' });
+    assert.match(r.content, /rot/);
+    assert.match(await w.A.check(G, { channel: C_NSFW, user: V18 }), /rot/);
+    r = await w.A.H.ampel(w.it(V18, C_NSFW, 'ampel'), { farbe: 'gruen' });
+    assert.match(r.content, /Grün/); assert.strictEqual(await w.A.check(G, { channel: C_NSFW, user: V18 }), '');
+    // Safeword (auch in normalen Kanälen) pausiert, benachrichtigt still das Team, Grund nie öffentlich
+    w.A.cfg(G).modch = C_MOD;
+    r = await w.A.H.safeword(w.it(V18, C_SFW, 'safeword'), { hinweis: 'geheim' });
+    assert.strictEqual(r.flags, 64);
+    const note = w.posted.find(p => p.channel === C_MOD); assert.ok(note && /Safeword/.test(note.body.content));
+    assert.ok(!w.posted.some(p => p.channel !== C_MOD && /geheim/.test(JSON.stringify(p.body))), 'Hinweis nur im Team-Kanal');
+    assert.match(await w.A.check(G, { channel: C_NSFW, user: V18 }), /Safeword/);
+    w.A.cfg(G).safe = {};
+    // Not-Aus der Webseite
+    w.site.on = false; w.A._test.reset();
+    assert.match(await w.A.check(G, { channel: C_NSFW, user: V18 }), /Webseite/);
+    // Webseite nicht erreichbar → aus (im Zweifel nichts 18+)
+    const off = adultMod.create({ rest: w.rest, log: () => {}, store: w.store, site: { call: async () => { throw new Error('weg'); } } });
+    assert.match(await off.check(G, { channel: C_NSFW, user: V18 }), /nicht erreichbar/);
+    const none = adultMod.create({ rest: w.rest, log: () => {}, store: w.store, site: null });
+    assert.match(await none.check(G, {}), /Keine Verbindung/);
+});
+
+test('18+-Rolle: /verifizieren nur mit Verified 18+, Entzug beim Neu-Prüfen und beim Not-Aus', async () => {
+    const w = world();
+    let r = await w.A.H.verifizieren(w.it(V18, C_SFW, 'verifizieren'));
+    assert.match(r.content, /aus/, 'Standard aus');
+    w.A.cfg(G).on = true; w.A.cfg(G).role = R_18;
+    r = await w.A.H.verifizieren(w.it(U2, C_SFW, 'verifizieren'));
+    assert.match(r.content, /Nicht freigegeben/); assert.ok(!w.calls.some(c => c.m === 'PUT' && c.route.endsWith('/roles/' + R_18)), 'ohne Verifizierung keine Rolle');
+    r = await w.A.H.verifizieren(w.it(V18, C_SFW, 'verifizieren'));
+    assert.match(r.content, /Verifiziert/); assert.ok(w.calls.some(c => c.m === 'PUT' && c.route === '/guilds/' + G + '/members/' + V18 + '/roles/' + R_18));
+    // Verifizierung widerrufen → beim Neu-Prüfen wird die Rolle entfernt
+    w.site.verified.delete(V18); w.A.cfg(G).checked = 0;
+    await w.A.tick();
+    assert.ok(w.calls.some(c => c.m === 'DELETE' && c.route === '/guilds/' + G + '/members/' + V18 + '/roles/' + R_18), 'Rolle entzogen');
+    assert.deepStrictEqual(Object.keys(w.A.cfg(G).granted), []);
+    // Not-Aus der Webseite entfernt alle vergebenen Rollen
+    w.site.verified.add(V18); w.A._test.reset();
+    await w.A.H.verifizieren(w.it(V18, C_SFW, 'verifizieren'));
+    assert.strictEqual(Object.keys(w.A.cfg(G).granted).length, 1);
+    w.calls.length = 0;
+    await w.W.siteHandle('nsfw_off', {});
+    assert.ok(w.calls.some(c => c.m === 'DELETE' && c.route.endsWith('/roles/' + R_18)));
+    assert.match(await w.A.check(G, {}), /Webseite/);
+});
+
+test('Grenzen-Karte: nur die eigene Person ändert/löscht; Ansicht nur verifiziert, öffentlich nur im 18+-Kanal', async () => {
+    const w = world(); w.site.verified.add(U2);
+    w.A.cfg(G).on = true;
+    await w.A.H.grenzen(w.it(V18, C_SFW, 'grenzen'), { text: 'Meine Karte' }, null, 'setzen');
+    await w.A.H.grenzen(w.it(U2, C_SFW, 'grenzen'), { text: 'Fremd' }, null, 'setzen');
+    assert.strictEqual(w.A.cfg(G).cards[V18].text, 'Meine Karte', 'U2 schreibt nur die eigene Karte');
+    await w.A.H.grenzen(w.it(U2, C_SFW, 'grenzen'), {}, null, 'loeschen');
+    assert.ok(w.A.cfg(G).cards[V18], 'fremde Karte bleibt');
+    assert.ok(!w.A.cfg(G).cards[U2]);
+    let r = await w.A.H.grenzen(w.it(U2, C_SFW, 'grenzen'), { nutzer: V18, oeffentlich: true }, null, 'anzeigen');
+    assert.match(r.content, /altersbeschränkten/, 'öffentlich nicht im normalen Kanal');
+    r = await w.A.H.grenzen(w.it(U2, C_SFW, 'grenzen'), { nutzer: V18 }, null, 'anzeigen');
+    assert.strictEqual(r.flags, 64); assert.strictEqual(r.embeds[0].description, 'Meine Karte');
+    w.site.verified.delete(U2); w.A._test.reset();
+    r = await w.A.H.grenzen(w.it(U2, C_NSFW, 'grenzen'), { nutzer: V18 }, null, 'anzeigen');
+    assert.match(r.content, /Verified 18\+/, 'ohne Verifizierung keine Ansicht');
+});
+
+test('Dashboard 18+: ohne Recht verborgen und abgelehnt, Not-Aus für alle Verwalter, Ankündigung nur in 18+-only-Kanal', async () => {
+    const w = world();
+    let r = await w.S.handle(w.sess(MGR, false), G, 'adult_get', {});
+    assert.deepStrictEqual(Object.keys(r).sort(), ['allowed', 'on', 'site']); assert.strictEqual(r.allowed, false);
+    await assert.rejects(w.S.handle(w.sess(MGR, false), G, 'adult_save', { on: true }), /Verified 18\+/);
+    w.site.n18 = false;
+    await assert.rejects(w.S.handle(w.sess(MGR, true), G, 'adult_save', { on: true }), /Verified 18\+/, 'Ticket-Recht allein reicht nicht – Webseite fragt live');
+    w.site.n18 = true;
+    await assert.rejects(w.S.handle(w.sess(MGR, true), G, 'adult_save', { role: R_TOP }), /über oder gleich/, 'Rollen-Hierarchie');
+    await assert.rejects(w.S.handle(w.sess(MGR, true), G, 'adult_save', { board: C_SFW }), /altersbeschränkten/);
+    r = await w.S.handle(w.sess(MGR, true), G, 'adult_save', { on: true, role: R_18, board: C_NSFW, pings: [R_PING] });
+    assert.strictEqual(w.A.cfg(G).on, true);
+    await assert.rejects(w.S.handle(w.sess(MGR, true), G, 'adult_event', { channel: C_NSFW, title: 'Szene' }), /@everyone sichtbar/);
+    r = await w.S.handle(w.sess(MGR, true), G, 'adult_event', { channel: C_PRIV, title: 'Szene', desc: 'x' });
+    const ev = w.posted.find(p => p.channel === C_PRIV); assert.ok(ev && ev.body.components[0].components.length === 3);
+    // Zusage: nur verifiziert, nicht im Safeword
+    const eid = Object.keys(w.A.cfg(G).events)[0];
+    let c = await w.A.onComponent(Object.assign(w.it(U2, C_PRIV, ''), { type: 3, data: { custom_id: 'ad:rsvp:' + eid + ':y' } }));
+    assert.match(c.data.content, /Verified/);
+    c = await w.A.onComponent(Object.assign(w.it(V18, C_PRIV, ''), { type: 3, data: { custom_id: 'ad:rsvp:' + eid + ':y' } }));
+    assert.strictEqual(c.type, 7);
+    // Not-Aus darf auch ohne 18+-Recht
+    r = await w.S.handle(w.sess(MGR, false), G, 'adult_panic', {});
+    assert.match(r.msg, /aus/); assert.strictEqual(w.A.cfg(G).on, false);
+    assert.ok(w.A.cfg(G).audit.some(a => /Alles 18\+ aus/.test(a.what)), 'Protokoll');
+    r = await w.S.handle(w.sess(MGR, false), G, 'adult_purge', {});
+    assert.ok(w.calls.some(x => x.m === 'DELETE' && x.route.includes('/messages/')), 'Aufräumen löscht 18+-Beiträge');
+});
+
+test('18+-Auto-Posts: Standard aus, nur mit Recht, nur in nsfw-Kanälen, Not-Aus pausiert', async () => {
+    const w = world();
+    await assert.rejects(w.S.handle(w.sess(MGR, false), G, 'autopost_save', { kind: 'images', provider: 'e621', rating: 'nsfw', channel: C_NSFW }), /Verified 18\+/);
+    await assert.rejects(w.S.handle(w.sess(MGR, true), G, 'autopost_save', { kind: 'images', provider: 'e621', rating: 'nsfw', channel: C_NSFW }), /auf diesem Server aus/, 'Server-Standard aus');
+    w.A.cfg(G).on = true;
+    await assert.rejects(w.S.handle(w.sess(MGR, true), G, 'autopost_save', { kind: 'images', provider: 'e621', rating: 'nsfw', channel: C_SFW }), /altersbeschränkten/);
+    await w.S.handle(w.sess(MGR, true), G, 'autopost_save', { kind: 'images', provider: 'e621', rating: 'nsfw', channel: C_NSFW, name: 'x' });
+    await w.S.handle(w.sess(MGR, false), G, 'autopost_save', { kind: 'images', provider: 'e926', rating: 'nsfw', channel: C_SFW, name: 'sfw' });
+    const l = w.store.get(G).autoposts;
+    assert.strictEqual(l.find(a => a.name === 'sfw').rating, 'safe', 'e926 immer jugendfrei');
+    let r = await w.S.handle(w.sess(MGR, false), G, 'autoposts', {});
+    assert.strictEqual(r.items.length, 1); assert.strictEqual(r.hidden, 1, '18+-Auto-Posts ohne Recht unsichtbar');
+    for (const a of l) a.next_at = 0;
+    assert.strictEqual(await w.W.runAutoposts(), 2);
+    assert.ok(w.A.cfg(G).posts.length >= 1, '18+-Beitrag gemerkt (Aufräumen)');
+    const sent = w.posted.find(p => /nsfw/.test(JSON.stringify(p.body)));
+    assert.ok(sent && !sent.body.components.some(row => row.components.some(b => b.custom_id)), 'keine fremden Knöpfe in Auto-Posts');
+    // Kanal verliert nsfw → pausiert
+    w.channels[1].nsfw = false; w.A._test.chcache.clear();
+    for (const a of l) a.next_at = 0;
+    await w.W.runAutoposts();
+    assert.strictEqual(l.find(a => a.name === 'x').paused, true);
+    // Not-Aus der Webseite pausiert alle
+    w.channels[1].nsfw = true; l.find(a => a.name === 'x').paused = false;
+    w.site.on = false; w.A._test.reset();
+    await w.W.tick();
+    assert.strictEqual(l.find(a => a.name === 'x').paused, true);
+    assert.strictEqual(l.find(a => a.name === 'sfw').paused, false, 'jugendfreie laufen weiter');
+    // Fortsetzen ohne Recht abgelehnt, Pausieren/Löschen geht immer
+    w.site.on = true; w.A._test.reset();
+    await assert.rejects(w.S.handle(w.sess(MGR, false), G, 'autopost_do', { id: l.find(a => a.name === 'x').id, op: 'toggle' }), /18\+/);
+    await w.S.handle(w.sess(MGR, false), G, 'autopost_do', { id: l.find(a => a.name === 'x').id, op: 'delete' });
+});
+
+test('Befehle des früheren Website-Bots: /nsfw-Tor, /bild, Rechner, eigene Befehle, „Noch eins“, Vorschläge', async () => {
+    const w = world();
+    let r = await w.W.H.nsfw(w.it(V18, C_NSFW, 'nsfw'), {});
+    assert.match(r.content, /aus/, 'Standard aus');
+    w.A.cfg(G).on = true;
+    r = await w.W.H.nsfw(w.it(V18, C_SFW, 'nsfw'), {}); assert.match(r.content, /altersbeschränkten/);
+    r = await w.W.H.nsfw(w.it(U2, C_NSFW, 'nsfw'), {}); assert.match(r.content, /Verified/);
+    r = await w.W.H.nsfw(w.it(V18, C_NSFW, 'nsfw'), { inhalt: 'explicit' }); assert.match(r.embeds[0].title, /explicit/);
+    assert.ok(r.components[0].components.every(b => b.style === 5 || /^m\|/.test(b.custom_id)), 'nur Link- und „Noch eins“-Knöpfe');
+    r = await w.W.H.bild(w.it(U2, C_SFW, 'bild'), {}); assert.match(r.embeds[0].title, /safe/, '/bild ohne Tor, immer jugendfrei');
+    let c = await w.W.onComponent(Object.assign(w.it(U2, C_SFW, ''), { type: 3, data: { custom_id: 'm|e621|e|fox' } }));
+    assert.match(c.data.content, /altersbeschränkten/, '„Noch eins“ 18+ im normalen Kanal abgelehnt');
+    const ac = await w.W.autocomplete(Object.assign(w.it(U2, C_SFW, 'nsfw', [{ name: 'tags', value: 'fo', focused: true }]), { type: 4 }));
+    assert.deepStrictEqual(ac, [], 'keine 18+-Tag-Vorschläge ohne Tor');
+    assert.strictEqual((await w.W.autocomplete(Object.assign(w.it(U2, C_SFW, 'bild', [{ name: 'tags', value: 'fo', focused: true }]), { type: 4 })))[0].value, 'fox');
+    assert.strictEqual(Math.round(website.calc('(12+8)*1,19') * 1e6) / 1e6, 23.8); assert.strictEqual(website.calc('2^10'), 1024);
+    assert.throws(() => website.calc('1/0'), /null/); assert.throws(() => website.calc('process.exit()'), /Erlaubt/);
+    r = await w.W.H.rechne(w.it(U2, C_SFW, 'rechne'), { ausdruck: '2^10' }); assert.match(r.content, /1\.024/);
+    r = await w.W.H.countdown(w.it(U2, C_SFW, 'countdown')); assert.match(r.embeds[0].description, /Con/);
+    // eigene Befehle: Namen dürfen keine Bot-Befehle überschreiben; 18+ nur mit Recht
+    await assert.rejects(w.S.handle(w.sess(MGR, false), G, 'wcmd_save', { name: 'umfrage', response: 'x' }), /schon eingebaut/);
+    await assert.rejects(w.S.handle(w.sess(MGR, false), G, 'wcmd_save', { name: 'geheim', response: 'x', nsfw: true }), /18\+/);
+    await w.S.handle(w.sess(MGR, false), G, 'wcmd_save', { name: 'regeln', response: 'Hallo {user}: {text}', embed: true });
+    r = await w.W.custom(w.it(U2, C_SFW, 'regeln', [{ name: 'text', value: 'lies' }]));
+    assert.strictEqual(r.embeds[0].description, 'Hallo <@' + U2 + '>: lies');
+    // eingebaute ausschalten
+    await w.S.handle(w.sess(MGR, false), G, 'wsite_cfg', { toggle: 'rechne', on: false });
+    r = await w.W.H.rechne(w.it(U2, C_SFW, 'rechne'), { ausdruck: '1+1' }); assert.match(r.content, /ausgeschaltet/);
+    await assert.rejects(w.S.handle(w.sess(MGR, false), G, 'wsite_cfg', { toggle: 'nsfw', on: true }), /18\+/);
+    // Erinnerungszeiten wie beim Website-Bot
+    const base = new Date(2026, 10, 28, 12, 0).getTime();
+    assert.strictEqual(new Date(website.parseWhen('18:30', base)).getHours(), 18);
+    assert.strictEqual(new Date(website.parseWhen('24.12. 18:00', base)).getDate(), 24);
+    assert.strictEqual(website.parseWhen('quatsch', base), -1);
+});
+
+test('Rollen-Knöpfe (zusammengeführt): Rechte + Hierarchie, Modi umschalten/eine/nur hinzufügen', async () => {
+    const w = world();
+    await assert.rejects(w.S.handle(w.sess(MGR, false), G, 'panel_save', { channel: C_SFW, buttons: [{ role: R_TOP }] }), /über oder gleich/);
+    await w.S.handle(w.sess(MGR, false), G, 'panel_save', { channel: C_SFW, title: 'Pronomen', mode: 'unique', buttons: [{ role: R_A, label: 'A' }, { role: R_B, label: 'B' }] });
+    const p = w.store.get(G).panels[0], btn = role => Object.assign(w.it(U2, C_SFW, ''), { type: 3, data: { custom_id: 'rp:' + p.id + ':' + role } });
+    w.members[U2] = [R_A];
+    let r = await w.W.onComponent(btn(R_B));
+    assert.match(r.data.content, /erhalten.*entfernt: A/);
+    assert.ok(w.calls.some(c => c.m === 'DELETE' && c.route.endsWith('/roles/' + R_A)) && w.calls.some(c => c.m === 'PUT' && c.route.endsWith('/roles/' + R_B)));
+    r = await w.W.onComponent(Object.assign(btn(R_TOP))); assert.match(r.data.content, /veraltet/, 'fremde Rolle im Knopf abgelehnt');
+    p.mode = 'add'; w.members[U2] = [R_A];
+    r = await w.W.onComponent(btn(R_A)); assert.match(r.data.content, /schon/);
+});
+
+test('Übernahme der Website-Bot-Einstellungen: idempotent, 18+ pausiert, Namenskonflikte gemeldet; Webseite sendet über den Bot', async () => {
+    const w = world();
+    const data = { guild: G, channel: C_SFW, old_bot: 'ALT', welcome: { on: true, channel: C_SFW, text: 'Hi {user}', embed: true, color: '#112233', autorole: R_A, bye_on: true, bye_channel: C_SFW, bye_text: 'Tschüss' },
+        panels: [{ id: 'p1', channel: C_SFW, title: 'Rollen', mode: 'toggle', message: '8000', buttons: [{ role: R_A, label: 'A' }, { role: '600000000000000777', label: 'weg' }] }],
+        autoposts: [{ id: 'a1', kind: 'images', provider: 'e621', rating: 'explicit', channel: C_NSFW, interval: 60, name: 'n' }, { id: 'a2', kind: 'rss', url: 'https://feed.example/rss', channel: C_SFW, interval: 60, name: 'r' }],
+        cmds: { custom: [{ name: 'hallo', response: 'Hallo!' }, { name: 'umfrage', response: 'Konflikt' }], disabled: ['würfel', 'wetter'], sfw_default: 'danbooru' },
+        scheduled: [{ id: 'x1', channel: C_SFW, payload: { content: 'Plan' }, at: 2000000000, repeat: 'none' }] };
+    const r1 = await w.W.siteHandle('import', { data, by: 'Admin' });
+    assert.deepStrictEqual([r1.panels, r1.autoposts, r1.commands, r1.scheduled, r1.welcome, r1.channel], [1, 2, 1, 1, true, true]);
+    assert.ok(r1.skipped.some(x => /umfrage/.test(x)), 'Namenskonflikt gemeldet');
+    const d = w.store.get(G);
+    assert.strictEqual(d.autoposts.find(a => a.id === 'a1').paused, true, '18+ kommt pausiert an');
+    assert.strictEqual(d.panels[0].message, '', 'andere Bot-Anwendung → neu posten'); assert.strictEqual(d.panels[0].buttons.length, 1, 'unbekannte Rollen weg');
+    assert.ok(d.cfg.welcome_embed && d.cfg.autoroles.includes(R_A) && d.cfg.goodbye_channel === C_SFW);
+    assert.ok(d.wsite.disabled.includes('wetter'), 'Abschaltungen übernommen');
+    const r2 = await w.W.siteHandle('import', { data, by: 'Admin' });
+    assert.deepStrictEqual([r2.panels, r2.autoposts, r2.commands, r2.scheduled], [0, 0, 0, 0], 'zweiter Lauf ohne Doppelte');
+    assert.deepStrictEqual(r2.scheduled_ids, ['x1'], 'Webseite darf trotzdem quittieren');
+    assert.strictEqual(d.panels.length, 1);
+    // Senden über den Standard-Kanal; 18+ nur in nsfw-Kanal und nur wenn das Tor offen ist
+    let s = await w.W.siteHandle('send', { payload: { content: 'Geteilt', components: [{ type: 1, components: [{ type: 2, style: 1, custom_id: 'rp:x:1' }] }] } });
+    assert.strictEqual(s.channel, 'allgemein');
+    assert.ok(!w.posted[w.posted.length - 1].body.components, 'keine Knöpfe von außen');
+    await assert.rejects(w.W.siteHandle('send', { channel: C_NSFW, nsfw: true, payload: { content: 'x' } }), /aus/);
+    w.A.cfg(G).on = true;
+    await assert.rejects(w.W.siteHandle('send', { channel: C_SFW, nsfw: true, payload: { content: 'x' } }), /altersbeschränkten/);
+    await w.W.siteHandle('send', { channel: C_NSFW, nsfw: true, payload: { content: 'x' } });
+    await assert.rejects(w.W.siteHandle('send', { channel: '500000000000000999', payload: { content: 'x' } }), /gehört nicht/);
+    const ch = await w.W.siteHandle('channels', {}); assert.strictEqual(ch.channels.find(c => c.id === C_NSFW).nsfw, true);
+    // gleiche Anwendung → alte Knöpfe laufen weiter
+    const w2 = world({ botId: 'ALT' }); await w2.W.siteHandle('import', { data }); assert.strictEqual(w2.store.get(G).panels[0].message, '8000');
+});
+
+test('RSS-Leser (eigener, ohne Pakete)', () => {
+    const rss = '<rss><channel><item><title>A &amp; B</title><link>https://x.example/1</link><guid>1</guid><description><![CDATA[<p>Hallo <img src="https://img.example/a.png"></p>]]></description><pubDate>Sat, 28 Nov 2026 10:00:00 GMT</pubDate></item></channel></rss>';
+    const r = website.rssParse(rss);
+    assert.deepStrictEqual([r[0].title, r[0].link, r[0].image, r[0].desc], ['A & B', 'https://x.example/1', 'https://img.example/a.png', 'Hallo']);
+    const atom = '<feed><entry><id>e1</id><title>T</title><link rel="alternate" href="https://x.example/e"/><summary>S</summary><updated>2026-11-28T10:00:00Z</updated></entry></feed>';
+    assert.strictEqual(website.rssParse(atom)[0].link, 'https://x.example/e');
+    assert.throws(() => website.rssParse('<html></html>'), /kein RSS/);
+});
+
+test('Ein Bot: keine doppelten Befehlsnamen, 18+-Befehle bei Discord als altersbeschränkt markiert, /hilfe ohne 18+', () => {
+    const out = require('child_process').execFileSync(process.execPath, ['-e', "process.env.BOT_NO_AUTOSTART='1';process.env.BOT_DATA=require('fs').mkdtempSync(require('os').tmpdir()+'/gn-c-');const b=require('./bot.js');b.HANDLERS.hilfe().then(h=>{console.log(JSON.stringify({n:b.COMMANDS.map(c=>c.name),nsfw:b.COMMANDS.filter(c=>c.nsfw).map(c=>c.name),help:h.embeds[0].description}));process.exit(0)})"], { cwd: path.join(__dirname, '..'), env: Object.assign({}, process.env, { DISCORD_TOKEN: '', DISCORD_APP_ID: '' }) }).toString();
+    const j = JSON.parse(out.trim().split('\n').pop());
+    assert.strictEqual(new Set(j.n).size, j.n.length, 'keine Namenskonflikte');
+    assert.ok(j.n.length <= 100, 'Discord-Grenze');
+    assert.deepStrictEqual(j.nsfw.sort(), ['18plus-ping', 'ampel', 'nsfw'].sort());
+    assert.ok(!/\/nsfw/.test(j.help) && /\/rechne/.test(j.help));
+    for (const n of ['countdown', 'termine', 'online', 'wo', 'rechne', 'wetter', 'waehrung', 'bild', 'wuerfel', 'muenze', 'auswahl', '8ball', 'umfrage', 'erinnerung', 'info', 'avatar', 'zufall', 'hilfe', 'safeword', 'verifizieren', 'grenzen']) assert.ok(j.n.includes(n), n);
+});

@@ -1,0 +1,329 @@
+'use strict';
+/*
+ * GhostNode-Bot – 🔞 Bereich (2.8). Details stehen nur in CHANGELOG-NSFW.md, im README steht „🔞 ***“.
+ *
+ * Ein Tor für ALLES 18+ im Bot (auch die Bild-Quellen und Auto-Posts aus website.js):
+ *  1. Webseite: der NSFW-Not-Aus („Panik“) der GhostNode-Webseite ist nicht gesetzt (nachgefragt über botapi.php,
+ *     2 min zwischengespeichert; Webseite nicht erreichbar ⇒ gilt als AUS – im Zweifel nichts 18+)
+ *  2. Server: 18+ ist auf diesem Server eingeschaltet (Standard: aus; „Alles 18+ aus“ im Dashboard schaltet sofort ab)
+ *  3. Kanal: Discord markiert den Kanal als altersbeschränkt (nsfw = true; Threads erben vom Elternkanal)
+ *  4. Mitglied: das verknüpfte GhostNode-Konto ist „Verified 18+“ mit eingeschaltetem NSFW (Webseite prüft, 10 min
+ *     zwischengespeichert) – nie eine Selbstauskunft; Ampel „rot“ oder ein Safeword pausieren alles für dieses Mitglied.
+ * Einstellen dürfen nur Personen, deren Webseiten-Konto Verified 18+ ist UND das NSFW-Recht hat (Ticket-Recht „nsfw18“,
+ * bei jeder Änderung live bei der Webseite nachgefragt). Abschalten (Not-Aus, Aufräumen) darf jede Person mit „Server verwalten“.
+ * core = { rest, log, store, site, botId(), helpers (aus server.js) }
+ */
+const COLOR = 0xed4245;
+const ID = /^\d{15,22}$/;
+const THREADS = [10, 11, 12];
+const LIGHTS = { gruen: ['🟢', 'Grün – gern'], gelb: ['🟡', 'Gelb – erst fragen'], rot: ['🔴', 'Rot – gerade nicht'] };
+const VERIFY_MS = 10 * 60000, STATE_MS = 2 * 60000, RECHECK_MS = 30 * 60000;
+const O = { SUB: 1, STR: 3, INT: 4, BOOL: 5, USER: 6, CHANNEL: 7, ROLE: 8 };
+const opt = (type, name, description, required = false, extra = {}) => Object.assign({ type, name, description, required }, extra);
+const sub = (name, description, options = []) => ({ type: O.SUB, name, description, options });
+
+const COMMANDS = [
+    { name: 'verifizieren', description: '🔞 18+-Rolle über dein verifiziertes GhostNode-Konto holen (Verified 18+)' },
+    { name: 'ampel', description: '🔞 Deine Ampel: grün, gelb oder rot', nsfw: true, options: [opt(O.STR, 'farbe', 'Farbe', true, { choices: [{ name: '🟢 grün', value: 'gruen' }, { name: '🟡 gelb', value: 'gelb' }, { name: '🔴 rot', value: 'rot' }, { name: 'aus (nicht anzeigen)', value: 'aus' }] })] },
+    { name: 'safeword', description: 'Safeword – sofort Pause, das Team wird still benachrichtigt', options: [opt(O.STR, 'hinweis', 'Optional, nur für das Team sichtbar', false, { max_length: 300 })] },
+    { name: 'grenzen', description: '🔞 Deine Grenzen-Karte (nur du kannst sie ändern)', options: [
+        sub('anzeigen', 'Karte ansehen', [opt(O.USER, 'nutzer', 'Wessen Karte? (leer = deine)'), opt(O.BOOL, 'oeffentlich', 'Im altersbeschränkten Kanal für alle zeigen')]),
+        sub('setzen', 'Karte schreiben', [opt(O.STR, 'text', 'Grenzen und Vorlieben (max. 1000 Zeichen)', true, { max_length: 1000 })]),
+        sub('loeschen', 'Karte löschen')] },
+    { name: '18plus-ping', description: '🔞 Ping-Rolle für 18+-Ankündigungen an/aus', nsfw: true, options: [opt(O.ROLE, 'rolle', 'Ping-Rolle', true)] },
+];
+const EPH = new Set(['verifizieren', 'safeword', 'grenzen', '18plus-ping', 'ampel']);
+
+const DEF = () => ({ on: false, role: '', board: '', board_msg: '', modch: '', care_role: '', safe_min: 60, pings: [], lights: {}, safe: {}, cards: {}, granted: {}, posts: [], audit: [], events: {}, checked: 0 });
+
+function create(core) {
+    const { rest, log, store } = core;
+    const site = () => core.site || null;
+    const now = () => Date.now();
+    const cfg = gid => { const d = store.get(gid); d.adult = Object.assign(DEF(), d.adult || {}); return d.adult; };
+    const vcache = new Map(), chcache = new Map();
+    let state = { at: 0, on: false, why: 'noch nicht geprüft' };
+
+    // ---------- Webseite: Not-Aus und Verified 18+ ----------
+    async function siteState(fresh) {
+        if (!fresh && now() - state.at < STATE_MS) return state;
+        const s = site();
+        if (!s) { state = { at: now(), on: false, why: 'Keine Verbindung zur GhostNode-Webseite eingerichtet (BOT_SSO_SECRET).' }; return state; }
+        try { const r = await s.call('nsfw_state', {}); state = { at: now(), on: !!(r && r.on), why: r && r.on ? '' : '18+ ist auf der GhostNode-Webseite abgeschaltet (Not-Aus).' }; }
+        catch (e) { state = { at: now(), on: false, why: 'GhostNode-Webseite nicht erreichbar – 18+ bleibt solange aus.' }; }
+        return state;
+    }
+    /** Sofort-Abschaltung von der Webseite (siteapi „nsfw_off“) */
+    async function sitePanic(why) { state = { at: now(), on: false, why: why || '18+ ist auf der GhostNode-Webseite abgeschaltet (Not-Aus).' }; let n = 0; for (const g of store.guilds()) n += await stripAll(g, 'Not-Aus der Webseite'); return n; }
+    async function verified(uid, fresh) {
+        uid = String(uid || '');
+        if (!ID.test(uid)) return false;
+        const c = vcache.get(uid);
+        if (!fresh && c && now() - c.at < VERIFY_MS) return c.ok;
+        const s = site();
+        let ok = false;
+        if (s) { try { const r = await s.call('verify18', { ids: [uid] }); ok = !!(r && Array.isArray(r.verified) && r.verified.map(String).includes(uid)); } catch (e) { ok = false; } }
+        vcache.set(uid, { at: now(), ok });
+        return ok;
+    }
+    async function channelNsfw(cid, hint) {
+        if (hint && hint.id === cid && typeof hint.nsfw === 'boolean' && !THREADS.includes(hint.type)) return hint.nsfw;
+        const c = chcache.get(cid);
+        if (c && now() - c.at < 60000) return c.ok;
+        let ok = false;
+        try {
+            let ch = await rest('GET', '/channels/' + cid);
+            if (ch && THREADS.includes(ch.type) && ch.parent_id) ch = await rest('GET', '/channels/' + ch.parent_id);
+            ok = !!(ch && ch.nsfw);
+        } catch (e) { ok = false; }
+        chcache.set(cid, { at: now(), ok });
+        return ok;
+    }
+    const paused = (a, uid) => (a.lights[uid] === 'rot' ? 'Deine Ampel steht auf rot – 18+-Funktionen sind für dich pausiert.' : (a.safe[uid] || 0) > now() ? 'Nach deinem Safeword sind 18+-Funktionen für dich bis <t:' + Math.floor(a.safe[uid] / 1000) + ':t> pausiert.' : '');
+    /**
+     * Das eine Tor. Rückgabe '' = erlaubt, sonst ein deutscher Grund.
+     * o.channel (Kanal-ID, optional), o.chHint (Kanalobjekt aus der Interaktion), o.user (Discord-ID, optional)
+     */
+    async function check(gid, o = {}) {
+        const st = await siteState();
+        if (!st.on) return '🔞 ' + st.why;
+        const a = cfg(gid);
+        if (!a.on) return '🔞 18+-Funktionen sind auf diesem Server aus (Standard). Einschalten im Dashboard, Reiter „🔞 18+“.';
+        if (o.channel && !(await channelNsfw(String(o.channel), o.chHint))) return '🔞 Das geht nur in **altersbeschränkten Kanälen** (Kanal bearbeiten → „Altersbeschränkter Kanal“).';
+        if (o.user) {
+            const p = paused(a, String(o.user)); if (p) return '⏸ ' + p;
+            if (!(await verified(o.user))) return '🔞 Dafür brauchst du ein verknüpftes GhostNode-Konto mit **Verified 18+** und eingeschaltetem NSFW. Danach `/verifizieren`.';
+        }
+        return '';
+    }
+    function audit(gid, by, what) {
+        const a = cfg(gid); a.audit.unshift({ at: now(), by: String(by || '').slice(0, 80), what: String(what).slice(0, 200) }); a.audit = a.audit.slice(0, 200); store.save(gid);
+    }
+    /** gepostete 18+-Nachrichten merken (für „Aufräumen“) */
+    function remember(gid, channel, message) { if (!message) return; const a = cfg(gid); a.posts.unshift({ c: String(channel), m: String(message), at: now() }); a.posts = a.posts.slice(0, 500); store.save(gid); }
+
+    // ---------- Rolle ----------
+    async function grant(gid, uid, why) {
+        const a = cfg(gid); if (!a.role) return false;
+        await rest('PUT', '/guilds/' + gid + '/members/' + uid + '/roles/' + a.role, undefined, 0, { 'X-Audit-Log-Reason': encodeURIComponent('Verified 18+ (' + why + ')') });
+        a.granted[uid] = now(); store.save(gid); audit(gid, 'Bot', '18+-Rolle vergeben an ' + uid + ' (' + why + ')');
+        return true;
+    }
+    async function revoke(gid, uid, why) {
+        const a = cfg(gid);
+        if (a.role) await rest('DELETE', '/guilds/' + gid + '/members/' + uid + '/roles/' + a.role, undefined, 0, { 'X-Audit-Log-Reason': encodeURIComponent('18+ entzogen (' + why + ')') }).catch(e => log('18+-Rolle:', e.message));
+        for (const r of a.pings) await rest('DELETE', '/guilds/' + gid + '/members/' + uid + '/roles/' + r).catch(() => {});
+        delete a.granted[uid]; store.save(gid); audit(gid, 'Bot', '18+-Rolle entzogen bei ' + uid + ' (' + why + ')');
+    }
+    /** alle vom Bot vergebenen 18+-Rollen entfernen (Not-Aus / Server aus) */
+    async function stripAll(gid, why) {
+        const a = cfg(gid), ids = Object.keys(a.granted);
+        for (const uid of ids) await revoke(gid, uid, why);
+        return ids.length;
+    }
+    async function dropPings(gid, uid) { const a = cfg(gid); for (const r of a.pings) await rest('DELETE', '/guilds/' + gid + '/members/' + uid + '/roles/' + r).catch(() => {}); }
+
+    // ---------- Ampel-Tafel ----------
+    function boardPayload(gid) {
+        const a = cfg(gid), rows = Object.entries(a.lights).filter(([, v]) => LIGHTS[v]).sort((x, y) => Object.keys(LIGHTS).indexOf(x[1]) - Object.keys(LIGHTS).indexOf(y[1]));
+        return { embeds: [{ title: '🚦 Ampel', color: COLOR, description: (rows.length ? rows.map(([u, v]) => LIGHTS[v][0] + ' <@' + u + '>').join('\n') : 'Noch niemand hat eine Farbe gesetzt.').slice(0, 4000)
+            + '\n\n' + Object.values(LIGHTS).map(l => l[0] + ' ' + l[1]).join(' · ') + '\nSetzen mit `/ampel` – rot pausiert alle 18+-Funktionen des Bots für dich.', footer: { text: 'Stand' }, timestamp: new Date().toISOString() }], allowed_mentions: { parse: [] } };
+    }
+    async function updateBoard(gid) {
+        const a = cfg(gid);
+        if (!a.board || !a.on) return;
+        if (!(await channelNsfw(a.board))) return;
+        try {
+            if (a.board_msg) { await rest('PATCH', '/channels/' + a.board + '/messages/' + a.board_msg, boardPayload(gid)); return; }
+        } catch (e) { a.board_msg = ''; }
+        const m = await rest('POST', '/channels/' + a.board + '/messages', boardPayload(gid));
+        a.board_msg = m && m.id ? String(m.id) : ''; store.save(gid); remember(gid, a.board, a.board_msg);
+        if (a.board_msg) await rest('PUT', '/channels/' + a.board + '/pins/' + a.board_msg).catch(() => {});
+    }
+
+    // ---------- Befehle ----------
+    const eph = content => ({ content, flags: 64, allowed_mentions: { parse: [] } });
+    const uidOf = it => String(it.member && it.member.user && it.member.user.id || '');
+    const H = {
+        async verifizieren(it) {
+            const gid = it.guild_id, uid = uidOf(it), a = cfg(gid);
+            const st = await siteState(); if (!st.on) return eph('🔞 ' + st.why);
+            if (!a.on) return eph('🔞 18+-Funktionen sind auf diesem Server aus.');
+            if (!a.role) return eph('Auf diesem Server ist noch keine 18+-Rolle eingestellt (Dashboard → „🔞 18+“).');
+            const ok = await verified(uid, true);
+            const has = (it.member.roles || []).includes(a.role);
+            if (!ok) { if (a.granted[uid]) await revoke(gid, uid, 'nicht mehr verifiziert'); return eph('🔞 Nicht freigegeben. Nötig: GhostNode-Konto mit verknüpftem Discord **und** VRChat, in VRChat „Verified 18+“, in Nexus der NSFW-Schalter an. Danach nochmal `/verifizieren`.'); }
+            const p = paused(a, uid); if (p) return eph('⏸ ' + p);
+            if (has) { if (!a.granted[uid]) { a.granted[uid] = now(); store.save(gid); } return eph('✅ Du bist verifiziert und hast die 18+-Rolle schon.'); }
+            await grant(gid, uid, '/verifizieren');
+            return eph('✅ Verifiziert – du hast jetzt die Rolle <@&' + a.role + '>. Sie wird regelmäßig neu geprüft.');
+        },
+        async ampel(it, o) {
+            const gid = it.guild_id, uid = uidOf(it), a = cfg(gid), f = String(o.farbe || '');
+            if (f === 'rot' || f === 'aus') {   // rot/aus geht immer (Schutz), sobald 18+ auf dem Server an ist
+                if (f === 'rot') { a.lights[uid] = 'rot'; await dropPings(gid, uid); } else delete a.lights[uid];
+                store.save(gid); updateBoard(gid).catch(e => log('Ampel:', e.message));
+                return eph(f === 'rot' ? '🔴 Ampel auf rot – alle 18+-Funktionen des Bots sind für dich pausiert. Ping-Rollen wurden entfernt.' : 'Ampel ausgeblendet.');
+            }
+            if (!LIGHTS[f]) return eph('Unbekannte Farbe.');
+            if ((a.safe[uid] || 0) > now()) return eph('⏸ ' + paused(a, uid));
+            const prev = a.lights[uid];
+            if (prev === 'rot') delete a.lights[uid];   // grün/gelb hebt das eigene Rot auf – nur durch die Person selbst
+            const why = await check(gid, { channel: it.channel_id, chHint: it.channel, user: uid });
+            if (why) { if (prev) a.lights[uid] = prev; return eph(why); }
+            a.lights[uid] = f; store.save(gid); updateBoard(gid).catch(e => log('Ampel:', e.message));
+            return eph(LIGHTS[f][0] + ' Ampel gesetzt: ' + LIGHTS[f][1]);
+        },
+        async safeword(it, o) {
+            const gid = it.guild_id, uid = uidOf(it), a = cfg(gid);
+            a.safe[uid] = now() + Math.max(5, Math.min(1440, a.safe_min || 60)) * 60000; store.save(gid);
+            await dropPings(gid, uid);
+            audit(gid, uid, 'Safeword genutzt');
+            if (a.modch) {
+                const note = String(o.hinweis || '').trim().slice(0, 300);
+                await rest('POST', '/channels/' + a.modch + '/messages', { content: '🛑 **Safeword** von <@' + uid + '> in <#' + it.channel_id + '>' + (a.care_role ? ' – <@&' + a.care_role + '> bitte kümmern.' : '.') + (note ? '\n> ' + note.replace(/\n/g, ' ') : ''),
+                    allowed_mentions: { roles: a.care_role ? [a.care_role] : [], users: [] } }).catch(e => log('Safeword:', e.message));
+            }
+            return eph('🛑 Safeword angekommen. ' + (a.modch ? 'Das Team ist still benachrichtigt. ' : '') + '18+-Funktionen des Bots sind für dich bis <t:' + Math.floor(a.safe[uid] / 1000) + ':t> pausiert. Pass auf dich auf. 💙');
+        },
+        async grenzen(it, o, res, subName) {
+            const gid = it.guild_id, uid = uidOf(it), a = cfg(gid);
+            if (subName === 'loeschen') { const had = !!a.cards[uid]; delete a.cards[uid]; store.save(gid); return eph(had ? '🗑 Deine Grenzen-Karte ist gelöscht.' : 'Du hattest keine Karte.'); }
+            if (subName === 'setzen') {
+                const why = await check(gid, { user: uid }); if (why) return eph(why);
+                a.cards[uid] = { text: String(o.text || '').trim().slice(0, 1000), at: now() }; store.save(gid);
+                return eph('✅ Gespeichert. Nur du kannst sie ändern oder löschen (`/grenzen loeschen`).');
+            }
+            const target = String(o.nutzer || uid), pub = !!o.oeffentlich;
+            const why = await check(gid, { user: uid, channel: pub ? it.channel_id : '', chHint: it.channel }); if (why) return eph(why);
+            const c = a.cards[target];
+            if (!c) return eph(target === uid ? 'Du hast noch keine Karte – `/grenzen setzen`.' : 'Diese Person hat keine Grenzen-Karte.');
+            if (target !== uid && (a.lights[target] === 'rot' || (a.safe[target] || 0) > now())) return eph('Diese Person ist gerade pausiert – die Karte wird nicht gezeigt.');
+            const out = { embeds: [{ title: '🧾 Grenzen von ' + ((res && res.users && res.users[target] && (res.users[target].global_name || res.users[target].username)) || 'Mitglied'), color: COLOR, description: c.text, footer: { text: 'Stand' }, timestamp: new Date(c.at).toISOString() }], allowed_mentions: { parse: [] } };
+            if (!pub) out.flags = 64;
+            return out;
+        },
+        async '18plus-ping'(it, o) {
+            const gid = it.guild_id, uid = uidOf(it), a = cfg(gid), r = String(o.rolle || '');
+            const why = await check(gid, { channel: it.channel_id, chHint: it.channel, user: uid }); if (why) return eph(why);
+            if (!a.pings.includes(r)) return eph('Diese Rolle ist keine 18+-Ping-Rolle. Erlaubt: ' + (a.pings.map(x => '<@&' + x + '>').join(' ') || 'keine eingestellt'));
+            const has = (it.member.roles || []).includes(r);
+            await rest(has ? 'DELETE' : 'PUT', '/guilds/' + gid + '/members/' + uid + '/roles/' + r, undefined, 0, { 'X-Audit-Log-Reason': encodeURIComponent('18+-Ping-Rolle (selbst)') });
+            return eph(has ? '🔕 Ping-Rolle <@&' + r + '> entfernt.' : '🔔 Ping-Rolle <@&' + r + '> an.');
+        },
+    };
+
+    // ---------- Knöpfe: Zusagen zu 18+-Ankündigungen ----------
+    function eventPayload(gid, id) {
+        const a = cfg(gid), e = a.events[id];
+        const list = k => Object.entries(e.rsvp).filter(([, v]) => v === k).map(([u]) => '<@' + u + '>');
+        const fields = [['y', '✅ Dabei'], ['m', '🤔 Vielleicht'], ['n', '❌ Nicht dabei']].map(([k, l]) => ({ name: l + ' (' + list(k).length + ')', value: list(k).slice(0, 30).join(' ').slice(0, 1000) || '–', inline: true }));
+        return { content: a.role ? '<@&' + a.role + '>' : '', embeds: [{ title: '🔞 ' + e.title, color: COLOR, description: e.desc + (e.start ? '\n\n🕒 <t:' + Math.floor(e.start / 1000) + ':F> (<t:' + Math.floor(e.start / 1000) + ':R>)' : '') + (e.place ? '\n📍 ' + e.place : ''), fields }],
+            components: [{ type: 1, components: [['y', '✅', 'Dabei', 3], ['m', '🤔', 'Vielleicht', 2], ['n', '❌', 'Nicht dabei', 4]].map(([k, em, l, s]) => ({ type: 2, style: s, label: l, emoji: { name: em }, custom_id: 'ad:rsvp:' + id + ':' + k })) }],
+            allowed_mentions: { roles: a.role ? [a.role] : [], users: [] } };
+    }
+    async function onComponent(it) {
+        const cid = String(it.data.custom_id || ''), gid = it.guild_id, uid = uidOf(it);
+        const m = /^ad:rsvp:(\w{1,20}):([ymn])$/.exec(cid);
+        if (!m || !gid || !uid) return { type: 4, data: eph('Unbekannter Knopf.') };
+        const a = cfg(gid), e = a.events[m[1]];
+        if (!e) return { type: 4, data: eph('Diese Ankündigung ist abgelaufen.') };
+        const why = await check(gid, { channel: it.channel_id, chHint: it.channel, user: uid });
+        if (why) return { type: 4, data: eph(why) };
+        e.rsvp[uid] = m[2]; store.save(gid);
+        return { type: 7, data: eventPayload(gid, m[1]) };
+    }
+
+    // ---------- Zeitsteuerung: Neu-Prüfung, Safeword-Ende, Not-Aus ----------
+    async function tick(t = now()) {
+        const st = await siteState();
+        for (const gid of store.guilds()) {
+            const d = store.get(gid); if (!d.adult) continue;
+            const a = cfg(gid);
+            for (const [u, until] of Object.entries(a.safe)) if (until < t) delete a.safe[u];
+            for (const [k, e] of Object.entries(a.events)) if ((e.start || e.at) < t - 7 * 86400000) delete a.events[k];
+            if (!st.on || !a.on) { if (Object.keys(a.granted).length) await stripAll(gid, !st.on ? 'Not-Aus der Webseite' : '18+ auf dem Server aus'); continue; }
+            if (t - (a.checked || 0) < RECHECK_MS) continue;
+            a.checked = t; store.save(gid);
+            for (const uid of Object.keys(a.granted)) if (!(await verified(uid, true))) await revoke(gid, uid, 'Verifizierung abgelaufen oder widerrufen');
+        }
+    }
+
+    // ---------- Dashboard ----------
+    /** Live-Prüfung des Einstell-Rechts: Ticket-Recht „nsfw18“ UND die Webseite bestätigt es jetzt */
+    async function mayConfigure(s) {
+        if (!s || s.via !== 'ghostnode' || !(s.site || []).includes('nsfw18')) return false;
+        const c = s._n18; if (c && now() - c.at < 60000) return c.ok;
+        let ok = false;
+        try { const r = site() ? await site().call('nsfw_check', { uid: s.user.id }) : null; ok = !!(r && r.ok); } catch (e) { ok = false; }
+        s._n18 = { at: now(), ok };
+        return ok;
+    }
+    const refuse = () => { throw Object.assign(new Error('🔞 Nur für Konten mit Verified 18+ und dem NSFW-Recht der GhostNode-Webseite (Anmeldung über die Webseite).'), { user: true }); };
+    function actions(hp) {
+        const { need, needCh, below, P, bad } = hp;
+        const idOk = v => ID.test(String(v || ''));
+        return {
+            /** nur „an/aus“ für alle Verwalter (für den Not-Aus-Knopf) – Einzelheiten nur mit 18+-Recht */
+            async adult_get({ w, s }) {
+                const a = cfg(w.gid), st = await siteState();
+                if (!(await mayConfigure(s))) return { allowed: false, on: a.on, site: st.on };
+                return { allowed: true, site: st.on, site_why: st.why, cfg: { on: a.on, role: a.role, board: a.board, modch: a.modch, care_role: a.care_role, safe_min: a.safe_min, pings: a.pings },
+                    granted: Object.keys(a.granted).length, lights: Object.keys(a.lights).length, cards: Object.keys(a.cards).length, posts: a.posts.length, audit: a.audit.slice(0, 60),
+                    events: Object.entries(a.events).map(([id, e]) => ({ id, title: e.title, start: e.start, yes: Object.values(e.rsvp).filter(v => v === 'y').length })) };
+            },
+            async adult_save({ w, b, s, who }) {
+                if (!(await mayConfigure(s))) refuse();
+                const a = cfg(w.gid), ch = [];
+                if (b.on && !(await siteState(true)).on) bad('🔞 Die GhostNode-Webseite hat 18+ abgeschaltet – Einschalten geht erst wieder, wenn der Not-Aus dort aufgehoben ist.');
+                if (b.role !== undefined) { if (b.role) { need(w, P.ROLES); below(w, b.role); } if (a.role !== String(b.role || '')) ch.push('18+-Rolle'); a.role = idOk(b.role) ? String(b.role) : ''; }
+                if (b.care_role !== undefined) { a.care_role = idOk(b.care_role) ? String(b.care_role) : ''; ch.push('Betreuungs-Rolle'); }
+                if (b.pings !== undefined) { const l = [...new Set((Array.isArray(b.pings) ? b.pings : []).map(String).filter(idOk))].slice(0, 10); if (l.length) need(w, P.ROLES); for (const r of l) below(w, r); a.pings = l; ch.push('Ping-Rollen'); }
+                if (b.board !== undefined) { if (b.board) { await needCh(w, b.board, P.SEND | P.EMBED); if (!(await channelNsfw(String(b.board)))) bad('Die Ampel-Tafel muss in einem altersbeschränkten Kanal stehen.'); } if (a.board !== String(b.board || '')) { a.board_msg = ''; ch.push('Ampel-Kanal'); } a.board = idOk(b.board) ? String(b.board) : ''; }
+                if (b.modch !== undefined) { if (b.modch) await needCh(w, b.modch, P.SEND); a.modch = idOk(b.modch) ? String(b.modch) : ''; ch.push('Team-Kanal'); }
+                if (b.safe_min !== undefined) a.safe_min = Math.max(5, Math.min(1440, Math.round(Number(b.safe_min)) || 60));
+                if (b.on !== undefined) { if (a.on !== !!b.on) ch.push(b.on ? 'eingeschaltet' : 'ausgeschaltet'); a.on = !!b.on; }
+                store.save(w.gid); audit(w.gid, who, 'Einstellungen: ' + (ch.join(', ') || 'gespeichert'));
+                if (!a.on) await stripAll(w.gid, '18+ auf dem Server aus');
+                else updateBoard(w.gid).catch(() => {});
+                return { msg: 'Gespeichert.' };
+            },
+            /** 🛑 Alles 18+ aus – darf jede Person mit „Server verwalten“ (Abschalten braucht nie das 18+-Recht) */
+            async adult_panic({ w, who }) {
+                const a = cfg(w.gid); a.on = false; store.save(w.gid);
+                const n = await stripAll(w.gid, 'Not-Aus im Dashboard');
+                if (core.onPanic) await core.onPanic(w.gid);
+                audit(w.gid, who, '🛑 Alles 18+ aus (' + n + ' Rollen entfernt)');
+                return { msg: '🛑 18+ auf diesem Server ist aus. ' + n + ' 18+-Rollen entfernt, 18+-Auto-Posts pausiert.' };
+            },
+            /** Aufräumen: alle 18+-Beiträge des Bots löschen (Abschalten/Aufräumen geht ohne 18+-Recht) */
+            async adult_purge({ w, who }) {
+                need(w, P.MESSAGES);
+                const a = cfg(w.gid); let n = 0;
+                for (const p of a.posts) { try { await rest('DELETE', '/channels/' + p.c + '/messages/' + p.m); n++; } catch (e) { /* schon weg */ } }
+                a.posts = []; a.board_msg = ''; a.events = {}; store.save(w.gid); audit(w.gid, who, '18+-Beiträge des Bots gelöscht (' + n + ')');
+                return { msg: n + ' 18+-Beiträge gelöscht.' };
+            },
+            async adult_event({ w, b, s, who }) {
+                if (!(await mayConfigure(s))) refuse();
+                const why = await check(w.gid, {}); if (why) bad(why);
+                const ch = await needCh(w, b.channel, P.SEND | P.EMBED | P.EVENTS);
+                if (!(await channelNsfw(ch.id))) bad('Ankündigungen nur in altersbeschränkte Kanäle.');
+                const a = cfg(w.gid);
+                if (!a.role) bad('Erst eine 18+-Rolle einstellen – nur sie soll den Kanal sehen.');
+                const ow = ch.permission_overwrites || [], ev = ow.find(o => String(o.id) === w.gid);
+                if (!ev || (BigInt(ev.deny || 0) & P.VIEW) !== P.VIEW) bad('Der Kanal ist für @everyone sichtbar. Bitte „Kanal ansehen“ für @everyone verbieten und nur der 18+-Rolle erlauben.');
+                const title = String(b.title || '').trim().slice(0, 200); if (!title) bad('Titel fehlt.');
+                const id = Date.now().toString(36);
+                a.events[id] = { title, desc: String(b.desc || '').trim().slice(0, 1500), place: String(b.place || '').trim().slice(0, 100), start: Number(b.start) || 0, at: now(), rsvp: {}, channel: ch.id };
+                const m = await rest('POST', '/channels/' + ch.id + '/messages', eventPayload(w.gid, id));
+                remember(w.gid, ch.id, m && m.id); store.save(w.gid); audit(w.gid, who, 'Ankündigung „' + title + '“');
+                return { msg: 'Angekündigt.' };
+            },
+        };
+    }
+
+    return { COMMANDS, H, EPH, onComponent, tick, check, verified, siteState, sitePanic, channelNsfw, mayConfigure, actions, audit, remember, stripAll, cfg, _test: { vcache, chcache, reset: () => { state = { at: 0, on: false, why: '' }; vcache.clear(); chcache.clear(); } } };
+}
+
+module.exports = { create, COMMANDS, LIGHTS };
