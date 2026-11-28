@@ -147,7 +147,7 @@ function create(core) {
         },
         async termine(it, o) {
             if (off(it.guild_id, 'termine')) return eph('Dieser Befehl ist auf diesem Server ausgeschaltet.');
-            const r = await siteCall('svc_calendar', { n: Math.max(1, Math.min(10, Number(o.anzahl) || 5)) });
+            const r = await siteCall('svc_calendar', { count: Math.max(1, Math.min(10, Number(o.anzahl) || 5)) });
             const items = r.items || [];
             if (!items.length) return { content: 'Keine Termine in den nächsten 90 Tagen. 📅' };
             return { embeds: [{ title: '📅 Nächste Termine', color: COLOR, description: items.map(x => '📅 **' + x.title + '** – ' + (x.all_day ? '<t:' + x.start + ':D>' : '<t:' + x.start + ':f>') + ' (<t:' + x.start + ':R>)' + (x.location ? ' · 📍 ' + x.location : '')).join('\n').slice(0, 4000) }] };
@@ -155,7 +155,7 @@ function create(core) {
         async online(it) {
             if (off(it.guild_id, 'online')) return eph('Dieser Befehl ist auf diesem Server ausgeschaltet.');
             const r = await siteCall('svc_online');
-            if (r.error) return eph(r.error);
+            if (r.notice) return eph(r.notice);
             const on = r.online || [];
             if (!on.length) return { embeds: [{ title: '🟢 Gerade im Spiel', color: COLOR, description: 'Niemand von den freigegebenen Freunden ist gerade in VRChat.' + (r.active ? '\n🟡 ' + r.active + ' online, aber nicht im Spiel.' : '') }] };
             return { embeds: [{ title: '🟢 Gerade im Spiel (' + on.length + ')', color: COLOR, description: (on.slice(0, 40).map(f => '• **' + f.name + '** – ' + f.where).join('\n') + (r.active ? '\n\n🟡 ' + r.active + ' weitere online, nicht im Spiel' : '')).slice(0, 4000), footer: { text: 'VRC Nexus' + (r.synced ? ' · Stand ' + new Date(r.synced * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' }) : '') } }] };
@@ -163,7 +163,7 @@ function create(core) {
         async wo(it, o) {
             if (off(it.guild_id, 'wo')) return eph('Dieser Befehl ist auf diesem Server ausgeschaltet.');
             const r = await siteCall('svc_online', { q: String(o.name || '').slice(0, 64) });
-            if (r.error) return eph(r.error);
+            if (r.notice) return eph(r.notice);
             const hits = r.hits || [];
             if (!hits.length) return eph('🔎 Keinen freigegebenen Freund mit „' + String(o.name || '') + '“ gefunden.');
             return { embeds: [{ title: '📍 Wo?', color: COLOR, description: hits.slice(0, 10).map(f => '**' + f.name + '** – ' + f.where + (f.status ? ' · „' + f.status + '“' : '')).join('\n') }] };
