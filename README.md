@@ -146,6 +146,12 @@ The image is Node.js 22, and no npm packages are installed. The console shows `W
   - *no "Manage Server" right* → you need "Manage Server", "Administrator" or be the owner.
   After inviting the bot or changing roles, click **⟳ Server neu prüfen** – no new sign-in needed.
 
+### New in 2.9.0 – security update
+- **Role protection:** roles the bot hands out automatically (auto roles, level rewards, role buttons, `/rollenmenue`) must sit below your own highest role and below the bot's role; roles with moderation or admin rights need the server owner's explicit approval and are checked again every time they are given.
+- **Live permission checks:** the dashboard checks "Manage Server" live with Discord (writes always fresh, reads at most 60 s old) instead of trusting a cached login for days.
+- **Safe feeds:** RSS auto-posts only fetch public addresses (no internal networks, redirects checked one by one, size and time limits).
+- 🔞 ***
+
 ### New in 2.8.0
 - **One bot for everything:** the website's own "website bot" (HTTP interactions endpoint `discord.php?interactions`, own token) is merged into this bot. Its slash commands and buttons now run over the gateway; nothing was dropped:
   - new: `/countdown`, `/termine`, `/online`, `/wo`, `/rechne`, `/wetter`, `/waehrung`, `/bild` (tag suggestions, "one more" button) and own slash commands per server,

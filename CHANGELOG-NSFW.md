@@ -3,6 +3,11 @@
 This file holds the details of the 18+ area. The public README only says "🔞 ***".
 The bot never generates sexual content itself. Images only come from the image sources the website already offered (the website keeps its filters, forced blacklist and API keys). Minors are never involved: every member without website "Verified 18+" is excluded everywhere.
 
+### New in 2.9.0
+
+- **Verified 18+ only from the own website profile:** the bot keeps asking the website (`verify18`); since website 9.4 it only answers yes for a status the member confirmed on their own GhostNode profile (`me.php#age`). Rejection texts now point there.
+- **18+ role and ping roles** go through the new role protection: must sit below the configurer's and the bot's highest role, no moderation/admin rights without the server owner's approval, checked again on every grant (`/verifizieren`, `/18plus-ping`).
+
 ### New in 2.8.0
 
 **One gate for everything 18+** (`adult.js`, used by every 18+ feature, including the former website bot's image command and auto-posts):
