@@ -13,13 +13,17 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { levelOf } = require('./features');
+const { createRoleGuard, problem, topOf } = require('./rolesafe');
 
 const MANAGE = 1n << 5n, ADMIN = 1n << 3n;
 const SESSION_MS = 7 * 86400000;
+const RIGHTS_MS = 5 * 60000;   // 9.4: Server-Liste der Sitzung höchstens 5 min alt; jede Schreib-Aktion prüft Rechte live bei Discord
+const WHO_MS = 60000;          // Lese-Zugriffe: Rechte höchstens 60 s zwischengespeichert
 const TEXT_TYPES = [0, 5, 15];   // Text, Ankündigung, Forum
 
-function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, extras, server, siteListener }) {
-    const sessions = new Map(), states = new Map(), cache = new Map();
+function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, extras, server, siteListener, roleGuard }) {
+    const sessions = new Map(), states = new Map(), cache = new Map(), whoCache = new Map();
+    const guard = roleGuard || (server && server.helpers && server.helpers.guard) || createRoleGuard({ rest, log });
     const secret = String(process.env.DISCORD_CLIENT_SECRET || '').trim();
     const base = String(process.env.DASHBOARD_URL || '').replace(/\/+$/, '');
     const ssoSecret = String(process.env.BOT_SSO_SECRET || '').trim();
@@ -54,9 +58,40 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
         return m;
     }
 
+    /**
+     * 9.4: Rechte der angemeldeten Person auf dem Server – live mit dem Bot-Token (Lesen ≤ 60 s zwischengespeichert, Schreiben immer frisch).
+     * Rückgabe { gid, uid, owner, perm, top, roles, manage } oder null (kein Mitglied mehr)
+     */
+    async function liveWho(gid, uid, fresh) {
+        const k = gid + ':' + uid, c = whoCache.get(k);
+        if (!fresh && c && Date.now() - c.at < WHO_MS) return c.w;
+        let w = null;
+        try {
+            const [g, mem] = await Promise.all([guard.guild(gid, fresh), rest('GET', '/guilds/' + gid + '/members/' + uid).catch(() => null)]);
+            if (mem && Array.isArray(mem.roles)) {
+                let perm = BigInt((g.roles.get(gid) || {}).permissions || 0);
+                for (const r of mem.roles) { const x = g.roles.get(String(r)); if (x) perm |= BigInt(x.permissions || 0); }
+                const owner = g.owner_id === String(uid);
+                w = { gid, uid, owner, perm, top: topOf(g.roles, mem.roles), roles: g.roles, manage: owner || (perm & ADMIN) === ADMIN || (perm & MANAGE) === MANAGE };
+            }
+        } catch (e) { w = null; }
+        whoCache.set(k, { at: Date.now(), w });
+        return w;
+    }
+
     // ---------- Einstellungen prüfen & übernehmen ----------
-    async function applyCfg(gid, p) {
+    async function applyCfg(gid, p, w) {
         const d = store.get(gid), c = d.cfg, m = await meta(gid);
+        if (!w) w = { gid, owner: false, top: 0, roles: new Map() };
+        /** 9.4: neu eingetragene, automatisch vergebene Rollen (Auto-Rollen, Level-Belohnungen): Hierarchie + keine Verwaltungsrechte */
+        let bt = null;
+        const assignOk = async (v, had) => {
+            if (had.includes(v)) return;   // schon eingestellt: bleibt (wird beim Vergeben erneut geprüft)
+            if (bt === null) bt = await guard.botTop(gid, true);
+            const role = w.roles.get(v), why = problem({ role, gid, userTop: w.top, owner: w.owner, botTop: bt });
+            if (why) throw new Error(why);
+            if (w.owner) guard.approve(store, gid, role);
+        };
         const chOk = v => v === '' || m.channels.some(x => x.id === v), roleOk = v => m.roles.some(x => x.id === v);
         const ch = (k, v) => { v = String(v || ''); if (!chOk(v)) throw new Error('Unbekannter Kanal bei „' + k + '“'); c[k] = v; };
         const txt = (k, v, max) => { c[k] = String(v || '').slice(0, max); };
@@ -68,7 +103,7 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
         if (p.goodbye_text !== undefined) txt('goodbye_text', p.goodbye_text, 1000);
         if (p.level_text !== undefined) txt('level_text', p.level_text, 500);
         if (p.levels !== undefined) c.levels = !!p.levels;
-        if (p.autoroles !== undefined) c.autoroles = roles(p.autoroles, 10);
+        if (p.autoroles !== undefined) { const l = roles(p.autoroles, 10); for (const v of l) await assignOk(v, c.autoroles || []); c.autoroles = l; }
         if (p.ticket_roles !== undefined) c.ticket_roles = roles(p.ticket_roles, 10);
         if (p.xp_ignore_channels !== undefined) { const l = (Array.isArray(p.xp_ignore_channels) ? p.xp_ignore_channels : []).map(String); if (!l.every(chOk)) throw new Error('Unbekannter Kanal'); c.xp_ignore_channels = l.slice(0, 50); }
         for (const [k, lo, hi] of [['xp_min', 1, 100], ['xp_max', 1, 200], ['xp_cooldown', 0, 3600]]) if (p[k] !== undefined) { const n = Math.round(Number(p[k])); if (!(n >= lo && n <= hi)) throw new Error(k + ': ' + lo + '–' + hi); c[k] = n; }
@@ -77,6 +112,8 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
             const r = {};
             for (const [lv, role] of Object.entries(p.level_rewards || {})) { const n = Math.round(Number(lv)); if (!(n >= 1 && n <= 500) || !roleOk(String(role))) throw new Error('Ungültige Level-Belohnung'); r[String(n)] = String(role); }
             if (Object.keys(r).length > 50) throw new Error('Maximal 50 Belohnungen');
+            const had = Object.values(c.level_rewards || {}).map(String);
+            for (const v of new Set(Object.values(r))) await assignOk(v, had);
             c.level_rewards = r;
         }
         if (p.automod) {
@@ -178,7 +215,7 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
         // 2.8: „nsfw18“ = Webseiten-Konto ist Verified 18+ UND hat das NSFW-Recht (die Webseite setzt es nur dann; 18+-Änderungen fragen zusätzlich live nach)
         const sitePerms = (Array.isArray(d.p) ? d.p : []).filter(x => ['discord.manage', 'calendar.edit', 'calendar.private', 'nsfw18'].includes(x));
         sessions.set(sid, { user: { id: uid, name: String(d.n || 'GhostNode').slice(0, 64), avatar: /^(a_)?[0-9a-f]{32}$/.test(String(d.a || '')) ? d.a : null },
-            guilds, diag, via: 'ghostnode', site: sitePerms, csrf: crypto.randomBytes(16).toString('hex'), exp: Date.now() + SESSION_MS });
+            guilds, diag, via: 'ghostnode', site: sitePerms, csrf: crypto.randomBytes(16).toString('hex'), exp: Date.now() + SESSION_MS, checked: Date.now() });
         log('Dashboard-Anmeldung über GhostNode:', uid, '·', guilds.length, 'Server');
         res.writeHead(302, { Location: '/', 'Set-Cookie': 'gnsid=' + sid + '; Path=/; HttpOnly' + sec(req) + '; SameSite=Lax; Max-Age=' + SESSION_MS / 1000 }); return res.end();
     }
@@ -211,7 +248,7 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
                 if (!me || !me.id || !Array.isArray(guilds)) throw new Error('Profil nicht lesbar');
                 const sid = crypto.randomBytes(32).toString('hex');
                 sessions.set(sid, { user: { id: me.id, name: me.global_name || me.username, avatar: me.avatar }, guilds: guilds.filter(canManage).map(g => ({ id: g.id, name: g.name, icon: g.icon })),
-                    csrf: crypto.randomBytes(16).toString('hex'), exp: Date.now() + SESSION_MS });
+                    csrf: crypto.randomBytes(16).toString('hex'), exp: Date.now() + SESSION_MS, checked: Date.now() });
                 log('Dashboard-Anmeldung:', me.username);
                 res.writeHead(302, { Location: '/', 'Set-Cookie': ['gnsid=' + sid + '; Path=/; HttpOnly' + sec(req) + '; SameSite=Lax; Max-Age=' + SESSION_MS / 1000, 'gnst=; Path=/; Max-Age=0'] }); return res.end();
             } catch (e) { log('Dashboard-Login:', e.message); return send(res, 502, 'Anmeldung bei Discord fehlgeschlagen.', 'text/plain; charset=utf-8'); }
@@ -229,12 +266,14 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
         if (!p.startsWith('/api/')) return send(res, 404, { error: 'Nicht gefunden' });
         const s = session(req);
         if (!s) return send(res, 401, { error: 'Bitte anmelden.', login: loginReady(), via: sso ? 'ghostnode' : 'discord' });
+        // 9.4: Server-Liste der Sitzung höchstens 5 min alt – danach mit dem Bot-Token neu prüfen (auch für Discord-Logins)
+        if (!s.checked || Date.now() - s.checked > RIGHTS_MS) { s.diag = {}; s.guilds = await manageable(s.user.id, s.diag); s.checked = Date.now(); }
         const inBot = new Set(await allBotGuilds(false));
         // Server-Liste neu prüfen (z. B. nachdem der Bot eingeladen oder eine Rolle vergeben wurde) – ohne neu anzumelden
         if (p === '/api/refresh' && req.method === 'POST') {
             if (req.headers['x-csrf'] !== s.csrf) return send(res, 403, { error: 'Sitzung abgelaufen – Seite neu laden.' });
-            if (s.via === 'ghostnode') { s.diag = {}; s.guilds = await manageable(s.user.id, s.diag); }
-            else { await allBotGuilds(true); }
+            await allBotGuilds(true);
+            s.diag = {}; s.guilds = await manageable(s.user.id, s.diag); s.checked = Date.now();
             const nb = new Set(await allBotGuilds(false));
             return send(res, 200, { guilds: s.guilds.map(g => Object.assign({ bot: nb.has(g.id) }, g)), diag: s.diag || null });
         }
@@ -253,6 +292,9 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
         if (!m) return send(res, 404, { error: 'Nicht gefunden' });
         const gid = m[1], act = m[2] || '';
         if (!s.guilds.some(g => g.id === gid) || !inBot.has(gid)) return send(res, 403, { error: 'Kein Zugriff auf diesen Server.' });
+        // 9.4: Rechte live (Schreiben immer frisch) – wer „Server verwalten“ verloren hat, kommt sofort nicht mehr rein
+        const live = await liveWho(gid, s.user.id, req.method !== 'GET');
+        if (!live || !live.manage) { s.guilds = s.guilds.filter(g => g.id !== gid); return send(res, 403, { error: 'Kein Zugriff mehr: Du hast auf diesem Server kein „Server verwalten“ (mehr) oder bist kein Mitglied.' }); }
         try {
             if (req.method === 'GET' && !act) { const mm = await meta(gid); return send(res, 200, Object.assign(overview(gid), { channels: mm.channels, voice: mm.voice || [], roles: mm.roles,
                 music: music ? music.status(gid) : null, extras: extras ? extras.settingsOf(gid) : null })); }
@@ -262,7 +304,7 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
             const b = await body(req), d = store.get(gid);
             const audit = what => log('Dashboard', s.user.name, gid, what);
             switch (act) {
-                case 'cfg': { const c = await applyCfg(gid, b); audit('Einstellungen'); return send(res, 200, { ok: true, cfg: c }); }
+                case 'cfg': { const c = await applyCfg(gid, b, live); audit('Einstellungen'); return send(res, 200, { ok: true, cfg: c }); }
                 case 'cmd': {
                     const name = String(b.name || '').toLowerCase().replace(/^!/, '');
                     if (!/^[a-z0-9_-]{1,30}$/.test(name)) throw new Error('Name: a–z, 0–9, - und _ (max. 30)');
@@ -311,7 +353,7 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
             return send(res, 404, { error: 'Unbekannte Aktion' });
         } catch (e) { return send(res, 400, { error: e.message.replace(/^Discord \S+ \S+: /, '') }); }
     }
-    return { handle, sessions, applyCfg, _states: states };
+    return { handle, sessions, applyCfg, liveWho, _states: states };
 }
 
 module.exports = { createDashboard };

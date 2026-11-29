@@ -30,6 +30,7 @@ const AUDIT_NAMES = { 1: 'Server geändert', 10: 'Kanal erstellt', 11: 'Kanal ge
     50: 'Webhook erstellt', 51: 'Webhook geändert', 52: 'Webhook gelöscht', 60: 'Emoji erstellt', 61: 'Emoji geändert', 62: 'Emoji gelöscht', 72: 'Nachricht gelöscht', 73: 'Nachrichten gelöscht',
     74: 'Nachricht angepinnt', 75: 'Nachricht gelöst', 80: 'Integration erstellt', 83: 'Bühne gestartet', 100: 'Event erstellt', 101: 'Event geändert', 102: 'Event gelöscht',
     110: 'Thread erstellt', 111: 'Thread geändert', 112: 'Thread gelöscht', 140: 'AutoMod-Regel erstellt', 141: 'AutoMod-Regel geändert', 142: 'AutoMod-Regel gelöscht', 143: 'AutoMod hat blockiert', 145: 'AutoMod-Timeout' };
+const { createRoleGuard, problem } = require('./rolesafe');
 const REPEAT = { daily: 86400000, weekly: 7 * 86400000 };
 
 const str = (v, max) => String(v == null ? '' : v).trim().slice(0, max);
@@ -77,8 +78,9 @@ function buildPayload(b, { mentions = false } = {}) {
     return p;
 }
 
-function create({ rest, store, log, site }) {
+function create({ rest, store, log, site, roleGuard }) {
     const who = new Map(), chans = new Map();
+    const guard = roleGuard || createRoleGuard({ rest, log });
 
     /** Kanäle (roh, mit Rechte-Überschreibungen) – 30 s Zwischenspeicher */
     async function channels(gid, fresh) {
@@ -136,6 +138,17 @@ function create({ rest, store, log, site }) {
         if (!r || String(roleId) === w.gid) bad('Rolle nicht gefunden.');
         if (r.managed) bad('Diese Rolle gehört zu einer Integration und kann nicht vergeben/geändert werden.');
         if (!w.owner && !(Number(r.position) < w.top)) bad('Die Rolle „' + r.name + '“ steht über oder gleich deiner höchsten Rolle.');
+        return r;
+    }
+    /**
+     * 9.4: Rolle, die der Bot AUTOMATISCH vergeben soll (Knöpfe, 18+-Rolle, Ping-Rollen …): unter der eigenen höchsten Rolle,
+     * unter der Bot-Rolle und ohne Verwaltungsrechte – außer der Inhaber gibt sie frei (rolesafe.js)
+     */
+    async function assignable(w, roleId) {
+        const r = w.roles.get(String(roleId));
+        const why = problem({ role: r, gid: w.gid, userTop: w.top, owner: w.owner, botTop: await guard.botTop(w.gid, true) });
+        if (why) bad(why);
+        if (w.owner) guard.approve(store, w.gid, r);
         return r;
     }
     /** Ziel-Mitglied muss unter der eigenen höchsten Rolle stehen (außer Inhaber); den Inhaber kann niemand moderieren */
@@ -471,14 +484,14 @@ function create({ rest, store, log, site }) {
             if (!body.name) bad('Bitte einen Rollennamen angeben.');
             if (b.role) { const r = below(w, id(b.role, 'Rollen-ID')); await rest('PATCH', '/guilds/' + w.gid + '/roles/' + r.id, body, 0, reasonHdr('', name)); }
             else await rest('POST', '/guilds/' + w.gid + '/roles', Object.assign({ permissions: '0' }, body), 0, reasonHdr('', name));   // neue Rollen ohne Rechte
-            who.clear();
+            who.clear(); guard.clear(w.gid);
             return { msg: 'Rolle „' + body.name + '“ gespeichert.' };
         },
         async role_delete({ w, b, who: name }) {
             need(w, P.ROLES); const r = below(w, id(b.role, 'Rollen-ID'));
             if (b.confirm !== r.name) bad('Zum Löschen den Rollennamen genau eintippen.');
             await rest('DELETE', '/guilds/' + w.gid + '/roles/' + r.id, undefined, 0, reasonHdr('', name));
-            who.clear(); log('Dashboard', name, w.gid, 'Rolle gelöscht ' + r.name);
+            who.clear(); guard.clear(w.gid); log('Dashboard', name, w.gid, 'Rolle gelöscht ' + r.name);
             return { msg: 'Rolle gelöscht.' };
         },
         // ----- Emojis & Sticker -----
@@ -616,12 +629,12 @@ function create({ rest, store, log, site }) {
     async function handle(s, gid, act, b) {
         const fn = Object.prototype.hasOwnProperty.call(A, act) ? A[act] : null;
         if (!fn) bad('Unbekannte Aktion.');
-        const w = await whoami(gid, s.user.id, !!(b && b.fresh));
+        const w = await whoami(gid, s.user.id, true);   // 9.4: Mitgliedschaft und Rechte bei jeder Aktion live prüfen
         need(w, P.GUILD);   // Grundrecht des Dashboards bleibt „Server verwalten“
         return fn({ w, b: b || {}, s, who: s.user.name });
     }
     /** 2.8: weitere Dashboard-Aktionen (website.js, adult.js) – gleiche Prüfung (Mitglied + „Server verwalten“) in handle() */
-    const helpers = { need, needCh, below, chPerm, channels, whoami, P, bad, str };
+    const helpers = { need, needCh, below, assignable, guard, chPerm, channels, whoami, P, bad, str };
     const extend = more => { for (const [k, f] of Object.entries(more)) { if (Object.prototype.hasOwnProperty.call(A, k)) throw new Error('Aktion doppelt: ' + k); A[k] = f; } };
     return { handle, tick, importSite, A, helpers, extend, _who: who };
 }

@@ -9,7 +9,11 @@ test('4.4: GhostNode-Bot – Levels, Belohnungen, AutoMod, Willkommen/Autorollen
     const { create, levelOf, lvlNeed } = require(path.join(dir, 'features.js'));
     const store = new Store(fs.mkdtempSync(path.join(os.tmpdir(), 'nx-bot-')));
     const calls = [];
+    const GROLES = [{ id: '100', position: 0, permissions: '0' }, ...['r-new', 'r-lvl1', 'r-a', 'r-b'].map((id, i) => ({ id, name: id, position: i + 1, permissions: '0' })), { id: 'r-bot', name: 'Bot', position: 20, permissions: '8', managed: true }];
     const rest = async (method, route, body, tries, extra) => { calls.push({ method, route, body, extra });
+        if (route === '/users/@me') return { id: 'bot' };
+        if (route === '/guilds/100') return { id: '100', owner_id: 'mod1', roles: GROLES };
+        if (route === '/guilds/100/members/bot' && method === 'GET') return { roles: ['r-bot'] };
         if (route === '/users/@me/channels') return { id: 'dm1' };
         if (/\/threads$/.test(route)) return { id: 'th1' };
         if (/\/messages\?limit/.test(route)) return [1, 2, 3].map(i => ({ id: 'm' + i, author: { id: i === 2 ? 'u2' : 'u1' }, timestamp: new Date().toISOString() }));

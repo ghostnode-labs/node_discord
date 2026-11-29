@@ -11,9 +11,14 @@ test('Dashboard – Discord-Login (state), nur verwaltbare Server mit Bot, CSRF,
     const store = new Store(fs.mkdtempSync(path.join(os.tmpdir(), 'gn-dash-')));
     const G = '111111111111111111', OTHER = '222222222222222222', NOBOT = '333333333333333333';
     store.get(G).meta.name = 'GhostNode'; store.get(OTHER).meta.name = 'Fremd';
+    const ROLES = [{ id: G, name: '@everyone', position: 0, permissions: '0' }, { id: '600000000000000001', name: 'Mitglied', color: 0x38d5e6, position: 2, permissions: '0' }, { id: '600000000000000002', name: 'Bot', managed: true, position: 3, permissions: '0' }];
     const rest = async (m, route) => {
         if (route.endsWith('/channels')) return [{ id: '500000000000000001', name: 'willkommen', type: 0, position: 1 }, { id: '500000000000000002', name: 'Sprache', type: 2, position: 2 }];
-        if (route.endsWith('/roles')) return [{ id: G, name: '@everyone', position: 0 }, { id: '600000000000000001', name: 'Mitglied', color: 0x38d5e6, position: 2 }, { id: '600000000000000002', name: 'Bot', managed: true, position: 3 }];
+        if (route.endsWith('/roles')) return ROLES;
+        if (route === '/users/@me') return { id: '900000000000000001' };
+        if (route === '/guilds/' + G) return { id: G, owner_id: '700000000000000001', roles: ROLES };   // Luna ist Inhaberin
+        if (route === '/guilds/' + G + '/members/700000000000000001') return { roles: [] };
+        if (route === '/guilds/' + G + '/members/900000000000000001') return { roles: ['600000000000000002'] };
         return {};
     };
     let tokenBody = '';

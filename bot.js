@@ -64,7 +64,9 @@ const { Store } = require('./store');
 const store = new Store(CFG.data);
 /** Server, auf denen der Bot gerade ist */
 const botGuilds = () => store.guilds().filter(g => { const m = store.get(g).meta; return m.name && !m.left; });
-const F = require('./features').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store });
+// 9.4: ein gemeinsamer Rollen-Schutz für alles, was der Bot automatisch vergibt (rolesafe.js)
+const RG = require('./rolesafe').createRoleGuard({ rest: (...a) => rest(...a), log: (...a) => log(...a), botId: () => BOT_ID });
+const F = require('./features').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, roleGuard: RG, botId: () => BOT_ID });
 COMMANDS.push(...F.COMMANDS);
 // Club-Abgleich mit VRC Nexus (Events & Erinnerungen)
 const C = require('./clubs').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, nexus: CFG.nexus });
@@ -80,11 +82,11 @@ const X = require('./extras').create({ rest: (...a) => rest(...a), log: (...a) =
 COMMANDS.push(...X.COMMANDS); Object.assign(F.H, X.H); for (const n of X.EPH) F.EPH.add(n);
 // Server-Verwaltung im Dashboard (Nachrichten, Mitglieder, Rollen, Kanäle, Events, geplante Nachrichten) + Webseiten-Schnittstelle (Kalender)
 const SITE = require('./siteapi').createSiteApi({ base: CFG.nexus, secret: env('BOT_SSO_SECRET'), log: (...a) => log(...a) });
-const S = require('./server').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, site: SITE });
+const S = require('./server').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, site: SITE, roleGuard: RG });
 // 2.8: ein Bot für alles – Funktionen des früheren Website-Bots (website.js) und der 🔞-Bereich (adult.js, ein Tor für alles 18+)
 let W = null;
-const A = require('./adult').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, site: SITE, botId: () => BOT_ID, onPanic: gid => W && W.pauseAdult(gid) });
-W = require('./website').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, site: SITE, adult: A, botId: () => BOT_ID,
+const A = require('./adult').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, site: SITE, roleGuard: RG, botId: () => BOT_ID, onPanic: gid => W && W.pauseAdult(gid) });
+W = require('./website').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, site: SITE, adult: A, roleGuard: RG, botId: () => BOT_ID,
     commandNames: () => COMMANDS.map(c => c.name), registerGuild: gid => registerGuild(gid) });
 COMMANDS.push(...W.COMMANDS, ...A.COMMANDS); Object.assign(F.H, W.H, A.H); for (const n of A.EPH) F.EPH.add(n);
 F.hooks.quickPanel = W.quickPanel;
@@ -319,7 +321,7 @@ async function start() {
     // Web-Dashboard + /health (Plesk/Passenger erwartet ohnehin einen HTTP-Dienst – dort immer lauschen)
     const port = CFG.port || (process.env.IN_PASSENGER === '1' || typeof PhusionPassenger !== 'undefined' ? 3000 : 0);
     if (port) {
-        const dash = require('./dashboard').createDashboard({ CFG, rest, store, log, botGuilds, music: M, extras: X, server: S, siteListener: SITE_IN });
+        const dash = require('./dashboard').createDashboard({ CFG, rest, store, log, botGuilds, music: M, extras: X, server: S, siteListener: SITE_IN, roleGuard: RG });
         http.createServer((q, s) => { if (q.url === '/health' || q.url.startsWith('/health?')) { s.writeHead(200, { 'Content-Type': 'application/json' }); return s.end(JSON.stringify({ ok: gw.ready, service: 'ghostnode-discord-bot', version: require('./package.json').version, uptime_s: Math.round((Date.now() - gw.started) / 1000), connected_s: gw.ready ? Math.round((Date.now() - gw.readyAt) / 1000) : 0, reconnects: gw.closes, last_close: gw.lastClose, privileged_intents: !!(INTENTS & I.CONTENT), music: M.health(), servers: botGuilds().length })); }
             dash.handle(q, s).catch(e => { log('Dashboard:', e.message); try { s.writeHead(500); s.end(); } catch (x) { /* schon gesendet */ } }); }).listen(...listenArgs(port), () => log('Web-Dashboard und /health auf Port', port));
     }

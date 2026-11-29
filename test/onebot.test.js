@@ -11,7 +11,7 @@ const website = require('../website');
 const { createSiteListener } = require('../siteapi');
 
 const G = '111111111111111111', OWNER = '700000000000000000', MGR = '700000000000000002', V18 = '700000000000000005', U2 = '700000000000000006';
-const R_MGR = '600000000000000002', R_18 = '600000000000000018', R_PING = '600000000000000019', R_A = '600000000000000021', R_B = '600000000000000022', R_TOP = '600000000000000099';
+const R_MGR = '600000000000000002', R_18 = '600000000000000018', R_PING = '600000000000000019', R_A = '600000000000000021', R_B = '600000000000000022', R_TOP = '600000000000000099', R_BOT = '600000000000000098';
 const C_SFW = '500000000000000001', C_NSFW = '500000000000000002', C_PRIV = '500000000000000003', C_MOD = '500000000000000004';
 const perm = (...b) => String(b.reduce((a, x) => a | x, 0n));
 
@@ -20,8 +20,8 @@ function world(opts = {}) {
     const site = Object.assign({ on: true, verified: new Set([V18]), n18: true, imgs: 0 }, opts.site || {});
     const roles = [{ id: G, name: '@everyone', permissions: perm(P.VIEW, P.SEND), position: 0 }, { id: R_A, name: 'A', permissions: '0', position: 1 }, { id: R_B, name: 'B', permissions: '0', position: 2 },
         { id: R_18, name: '18+', permissions: '0', position: 3 }, { id: R_PING, name: 'Ping', permissions: '0', position: 3 },
-        { id: R_MGR, name: 'Verwalter', permissions: perm(P.GUILD, P.ROLES, P.MESSAGES, P.EVENTS, P.EMBED), position: 5 }, { id: R_TOP, name: 'Chef', permissions: '0', position: 9 }];
-    const members = { [OWNER]: [], [MGR]: [R_MGR], [V18]: [], [U2]: [] };
+        { id: R_MGR, name: 'Verwalter', permissions: perm(P.GUILD, P.ROLES, P.MESSAGES, P.EVENTS, P.EMBED), position: 5 }, { id: R_TOP, name: 'Chef', permissions: '0', position: 9 }, { id: R_BOT, name: 'GhostNode', permissions: '8', position: 20, managed: true }];
+    const members = { [OWNER]: [], [MGR]: [R_MGR], [V18]: [], [U2]: [], BOT: [R_BOT] };
     const channels = [{ id: C_SFW, name: 'allgemein', type: 0, position: 1, nsfw: false, permission_overwrites: [] }, { id: C_NSFW, name: 'nsfw', type: 0, position: 2, nsfw: true, permission_overwrites: [] },
         { id: C_PRIV, name: 'nsfw-privat', type: 0, position: 3, nsfw: true, permission_overwrites: [{ id: G, type: 0, allow: '0', deny: perm(P.VIEW) }, { id: R_MGR, type: 0, allow: perm(P.VIEW), deny: '0' }] },
         { id: C_MOD, name: 'team', type: 0, position: 4, nsfw: false, permission_overwrites: [] }];
@@ -30,7 +30,7 @@ function world(opts = {}) {
         calls.push({ m, route, body });
         const r = route.split('?')[0];
         if (r === '/guilds/' + G) return { id: G, name: 'Test', owner_id: OWNER, roles };
-        let x = /^\/guilds\/\d+\/members\/(\d+)$/.exec(r);
+        let x = /^\/guilds\/\d+\/members\/(\w+)$/.exec(r);
         if (x && m === 'GET') return members[x[1]] ? { user: { id: x[1] }, roles: members[x[1]] } : Promise.reject(new Error('Discord GET x: HTTP 404 – Unknown Member'));
         if (r === '/guilds/' + G + '/channels') return channels;
         if (r === '/guilds/' + G + '/roles') return roles;
@@ -50,7 +50,7 @@ function world(opts = {}) {
     } };
     const store = new Store(fs.mkdtempSync(path.join(os.tmpdir(), 'gn-one-')));
     store.get(G).meta.name = 'Test';
-    const S = server.create({ rest, store, log: () => {}, site: siteApi });
+    const S = server.create({ rest, store, log: () => {}, site: siteApi, roleGuard: require('../rolesafe').createRoleGuard({ rest, botId: () => 'BOT' }) });
     let W = null;
     const A = adultMod.create({ rest, log: () => {}, store, site: siteApi, botId: () => 'BOT', onPanic: gid => W.pauseAdult(gid) });
     W = website.create({ rest, log: () => {}, store, site: siteApi, adult: A, botId: () => opts.botId || 'BOT', commandNames: () => ['umfrage', 'wuerfel', 'hilfe', ...website.COMMANDS.map(c => c.name)], registerGuild: async () => {} });

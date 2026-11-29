@@ -9,10 +9,13 @@
  *  3. Kanal: Discord markiert den Kanal als altersbeschränkt (nsfw = true; Threads erben vom Elternkanal)
  *  4. Mitglied: das verknüpfte GhostNode-Konto ist „Verified 18+“ mit eingeschaltetem NSFW (Webseite prüft, 10 min
  *     zwischengespeichert) – nie eine Selbstauskunft; Ampel „rot“ oder ein Safeword pausieren alles für dieses Mitglied.
+ *     9.4: Quelle ist NUR der auf der Webseite gespeicherte Verified-18+-Status (siteapi „verify18“, signiert). Gesetzt wird er
+ *     ausschließlich auf dem eigenen Profil der Person auf der GhostNode-Webseite; der Bot nimmt nie eine Altersangabe an.
  * Einstellen dürfen nur Personen, deren Webseiten-Konto Verified 18+ ist UND das NSFW-Recht hat (Ticket-Recht „nsfw18“,
  * bei jeder Änderung live bei der Webseite nachgefragt). Abschalten (Not-Aus, Aufräumen) darf jede Person mit „Server verwalten“.
  * core = { rest, log, store, site, botId(), helpers (aus server.js) }
  */
+const { createRoleGuard } = require('./rolesafe');
 const COLOR = 0xed4245;
 const ID = /^\d{15,22}$/;
 const THREADS = [10, 11, 12];
@@ -39,6 +42,7 @@ const DEF = () => ({ on: false, role: '', board: '', board_msg: '', modch: '', c
 function create(core) {
     const { rest, log, store } = core;
     const site = () => core.site || null;
+    const guard = core.roleGuard || createRoleGuard({ rest, log, botId: core.botId });
     const now = () => Date.now();
     const cfg = gid => { const d = store.get(gid); d.adult = Object.assign(DEF(), d.adult || {}); return d.adult; };
     const vcache = new Map(), chcache = new Map();
@@ -62,7 +66,7 @@ function create(core) {
         if (!fresh && c && now() - c.at < VERIFY_MS) return c.ok;
         const s = site();
         let ok = false;
-        if (s) { try { const r = await s.call('verify18', { ids: [uid] }); ok = !!(r && Array.isArray(r.verified) && r.verified.map(String).includes(uid)); } catch (e) { ok = false; } }
+        if (s) { try { const r = await s.call('verify18', { ids: [uid] }); ok = !!(r && Array.isArray(r.verified) && r.verified.some(x => String(x) === uid)); } catch (e) { ok = false; } }
         vcache.set(uid, { at: now(), ok });
         return ok;
     }
@@ -105,6 +109,8 @@ function create(core) {
     // ---------- Rolle ----------
     async function grant(gid, uid, why) {
         const a = cfg(gid); if (!a.role) return false;
+        const no = await guard.canApply(gid, a.role, store);   // 9.4: auch beim Vergeben prüfen
+        if (no) { audit(gid, 'Bot', '18+-Rolle NICHT vergeben an ' + uid + ': ' + no); return false; }
         await rest('PUT', '/guilds/' + gid + '/members/' + uid + '/roles/' + a.role, undefined, 0, { 'X-Audit-Log-Reason': encodeURIComponent('Verified 18+ (' + why + ')') });
         a.granted[uid] = now(); store.save(gid); audit(gid, 'Bot', '18+-Rolle vergeben an ' + uid + ' (' + why + ')');
         return true;
@@ -152,10 +158,10 @@ function create(core) {
             if (!a.role) return eph('Auf diesem Server ist noch keine 18+-Rolle eingestellt (Dashboard → „🔞 18+“).');
             const ok = await verified(uid, true);
             const has = (it.member.roles || []).includes(a.role);
-            if (!ok) { if (a.granted[uid]) await revoke(gid, uid, 'nicht mehr verifiziert'); return eph('🔞 Nicht freigegeben. Nötig: GhostNode-Konto mit verknüpftem Discord **und** VRChat, in VRChat „Verified 18+“, in Nexus der NSFW-Schalter an. Danach nochmal `/verifizieren`.'); }
+            if (!ok) { if (a.granted[uid]) await revoke(gid, uid, 'nicht mehr verifiziert'); return eph('🔞 Nicht freigegeben. Nötig: GhostNode-Konto mit verknüpftem Discord und **Verified 18+**, bestätigt auf deinem eigenen Profil auf der GhostNode-Webseite (nirgendwo sonst), dort NSFW an. Danach nochmal `/verifizieren`.'); }
             const p = paused(a, uid); if (p) return eph('⏸ ' + p);
             if (has) { if (!a.granted[uid]) { a.granted[uid] = now(); store.save(gid); } return eph('✅ Du bist verifiziert und hast die 18+-Rolle schon.'); }
-            await grant(gid, uid, '/verifizieren');
+            if (!(await grant(gid, uid, '/verifizieren'))) return eph('⚠ Die 18+-Rolle kann der Bot gerade nicht vergeben (Rolle über der Bot-Rolle oder mit Verwaltungsrechten). Bitte das Team, sie im Dashboard neu einzustellen.');
             return eph('✅ Verifiziert – du hast jetzt die Rolle <@&' + a.role + '>. Sie wird regelmäßig neu geprüft.');
         },
         async ampel(it, o) {
@@ -208,6 +214,7 @@ function create(core) {
             const why = await check(gid, { channel: it.channel_id, chHint: it.channel, user: uid }); if (why) return eph(why);
             if (!a.pings.includes(r)) return eph('Diese Rolle ist keine 18+-Ping-Rolle. Erlaubt: ' + (a.pings.map(x => '<@&' + x + '>').join(' ') || 'keine eingestellt'));
             const has = (it.member.roles || []).includes(r);
+            if (!has) { const no = await guard.canApply(gid, r, store); if (no) return eph('⛔ Diese Ping-Rolle vergibt der Bot nicht (mehr): ' + no); }
             await rest(has ? 'DELETE' : 'PUT', '/guilds/' + gid + '/members/' + uid + '/roles/' + r, undefined, 0, { 'X-Audit-Log-Reason': encodeURIComponent('18+-Ping-Rolle (selbst)') });
             return eph(has ? '🔕 Ping-Rolle <@&' + r + '> entfernt.' : '🔔 Ping-Rolle <@&' + r + '> an.');
         },
@@ -261,7 +268,7 @@ function create(core) {
     }
     const refuse = () => { throw Object.assign(new Error('🔞 Nur für Konten mit Verified 18+ und dem NSFW-Recht der GhostNode-Webseite (Anmeldung über die Webseite).'), { user: true }); };
     function actions(hp) {
-        const { need, needCh, below, P, bad } = hp;
+        const { need, needCh, assignable, P, bad } = hp;
         const idOk = v => ID.test(String(v || ''));
         return {
             /** nur „an/aus“ für alle Verwalter (für den Not-Aus-Knopf) – Einzelheiten nur mit 18+-Recht */
@@ -276,9 +283,9 @@ function create(core) {
                 if (!(await mayConfigure(s))) refuse();
                 const a = cfg(w.gid), ch = [];
                 if (b.on && !(await siteState(true)).on) bad('🔞 Die GhostNode-Webseite hat 18+ abgeschaltet – Einschalten geht erst wieder, wenn der Not-Aus dort aufgehoben ist.');
-                if (b.role !== undefined) { if (b.role) { need(w, P.ROLES); below(w, b.role); } if (a.role !== String(b.role || '')) ch.push('18+-Rolle'); a.role = idOk(b.role) ? String(b.role) : ''; }
+                if (b.role !== undefined) { if (b.role) { need(w, P.ROLES); await assignable(w, b.role); } if (a.role !== String(b.role || '')) ch.push('18+-Rolle'); a.role = idOk(b.role) ? String(b.role) : ''; }
                 if (b.care_role !== undefined) { a.care_role = idOk(b.care_role) ? String(b.care_role) : ''; ch.push('Betreuungs-Rolle'); }
-                if (b.pings !== undefined) { const l = [...new Set((Array.isArray(b.pings) ? b.pings : []).map(String).filter(idOk))].slice(0, 10); if (l.length) need(w, P.ROLES); for (const r of l) below(w, r); a.pings = l; ch.push('Ping-Rollen'); }
+                if (b.pings !== undefined) { const l = [...new Set((Array.isArray(b.pings) ? b.pings : []).map(String).filter(idOk))].slice(0, 10); if (l.length) need(w, P.ROLES); for (const r of l) await assignable(w, r); a.pings = l; ch.push('Ping-Rollen'); }
                 if (b.board !== undefined) { if (b.board) { await needCh(w, b.board, P.SEND | P.EMBED); if (!(await channelNsfw(String(b.board)))) bad('Die Ampel-Tafel muss in einem altersbeschränkten Kanal stehen.'); } if (a.board !== String(b.board || '')) { a.board_msg = ''; ch.push('Ampel-Kanal'); } a.board = idOk(b.board) ? String(b.board) : ''; }
                 if (b.modch !== undefined) { if (b.modch) await needCh(w, b.modch, P.SEND); a.modch = idOk(b.modch) ? String(b.modch) : ''; ch.push('Team-Kanal'); }
                 if (b.safe_min !== undefined) a.safe_min = Math.max(5, Math.min(1440, Math.round(Number(b.safe_min)) || 60));

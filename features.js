@@ -6,6 +6,7 @@
  * core = { rest, log, store, botId() }
  */
 const P = { KICK: 1n << 1n, BAN: 1n << 2n, ADMIN: 1n << 3n, MANAGE_CHANNELS: 1n << 4n, MANAGE_GUILD: 1n << 5n, MANAGE_MESSAGES: 1n << 13n, MANAGE_ROLES: 1n << 28n, MODERATE: 1n << 40n };
+const { createRoleGuard } = require('./rolesafe');
 const COLOR = 0x38d5e6, GOLD = 0xf3c262, RED = 0xef4444;
 const O = { SUB: 1, STR: 3, INT: 4, BOOL: 5, USER: 6, CHANNEL: 7, ROLE: 8 };
 const opt = (type, name, description, required = false, extra = {}) => Object.assign({ type, name, description, required }, extra);
@@ -64,6 +65,11 @@ const audit = r => (r ? { 'X-Audit-Log-Reason': encodeURIComponent(String(r).sli
 
 function create(core) {
     const { rest, log, store } = core;
+    const guard = core.roleGuard || createRoleGuard({ rest, log, botId: core.botId });
+    /** 9.4: automatisch vergebene Rolle nur, wenn der Rollen-Schutz sie (noch) erlaubt */
+    const giveRole = async (g, uid, role, why) => { if (await guard.canApply(g, role, store)) return false; await rest('PUT', '/guilds/' + g + '/members/' + uid + '/roles/' + role, undefined, 0, audit(why)); return true; };
+    /** 9.4: Einstellen einer automatisch vergebenen Rolle per Slash-Befehl → '' oder Grund */
+    const mayAssign = (it, role) => guard.canConfigure(it.guild_id, it.member.user.id, role, { memberRoles: it.member.roles || [], store });
     const hooks = {};   // 2.8: quickPanel (website.js) – von bot.js gesetzt
     const spam = new Map();     // guild:user → Zeitstempel
     const send = (ch, data) => rest('POST', '/channels/' + ch + '/messages', Object.assign({ allowed_mentions: { parse: ['users'] } }, data));
@@ -84,7 +90,7 @@ function create(core) {
         store.save(g);
         if (after <= before) return;
         await send(c.level_channel || m.channel_id, { content: fill(c.level_text, { user: mention(m.author.id), name: m.author.username, level: after }) }).catch(e => log('Level-Up:', e.message));
-        for (const [lv, role] of Object.entries(c.level_rewards)) if (after >= Number(lv)) await rest('PUT', '/guilds/' + g + '/members/' + m.author.id + '/roles/' + role, undefined, 0, audit('Level ' + lv)).catch(e => log('Belohnung:', e.message));
+        for (const [lv, role] of Object.entries(c.level_rewards)) if (after >= Number(lv)) await giveRole(g, m.author.id, role, 'Level ' + lv).catch(e => log('Belohnung:', e.message));
     }
 
     // ---------- AutoMod ----------
@@ -121,7 +127,7 @@ function create(core) {
     async function onMemberAdd(mb) {
         const g = mb.guild_id, d = store.get(g), c = d.cfg;
         d.meta.count = (d.meta.count || 0) + 1; store.save(g);
-        for (const r of c.autoroles) await rest('PUT', '/guilds/' + g + '/members/' + mb.user.id + '/roles/' + r, undefined, 0, audit('Autorolle')).catch(e => log('Autorolle:', e.message));
+        for (const r of c.autoroles) await giveRole(g, mb.user.id, r, 'Autorolle').catch(e => log('Autorolle:', e.message));
         if (c.welcome_channel) {
             const txt = fill(c.welcome_text, { user: mention(mb.user.id), name: mb.user.username, server: d.meta.name || '', count: d.meta.count || '' });
             // 2.8: wie früher beim Website-Bot wahlweise als Infobox mit Profilbild
@@ -212,6 +218,7 @@ function create(core) {
             if (!has(it, P.MANAGE_ROLES)) return eph('Keine Berechtigung.');
             const roles = [1, 2, 3, 4, 5].map(i => o['rolle' + i]).filter(Boolean);
             const rmap = (res && res.roles) || {};
+            for (const r of roles) { const no = await mayAssign(it, r); if (no) return eph('⛔ ' + no); }   // 9.4: Rollen-Hierarchie + keine Verwaltungsrechte
             // 2.8: Rollenmenü und Rollen-Knöpfe des früheren Website-Bots sind eine Funktion (Dashboard → Rollen & Tickets)
             if (hooks.quickPanel) { await hooks.quickPanel(it.guild_id, it.channel_id, o.titel, roles, rmap); return eph('Rollenmenü erstellt – bearbeiten im Dashboard unter „Rollen & Tickets“. Achte darauf, dass die Bot-Rolle über diesen Rollen steht.'); }
             const buttons = roles.map(r => ({ type: 2, style: 2, label: ((rmap[r] && rmap[r].name) || 'Rolle').slice(0, 80), custom_id: 'gn:role:' + r }));
@@ -272,9 +279,9 @@ function create(core) {
             switch (s) {
                 case 'willkommen': c.welcome_channel = o.kanal || ''; if (o.text) c.welcome_text = String(o.text); return done('Begrüßung: ' + ch(c.welcome_channel));
                 case 'abschied': c.goodbye_channel = o.kanal || ''; if (o.text) c.goodbye_text = String(o.text); return done('Abschied: ' + ch(c.goodbye_channel));
-                case 'autorolle': { const i = c.autoroles.indexOf(o.rolle); if (i >= 0) c.autoroles.splice(i, 1); else c.autoroles.push(o.rolle); return done('Autorollen: ' + (c.autoroles.map(r => '<@&' + r + '>').join(' ') || 'keine')); }
+                case 'autorolle': { const i = c.autoroles.indexOf(o.rolle); if (i >= 0) c.autoroles.splice(i, 1); else { const no = await mayAssign(it, o.rolle); if (no) return eph('⛔ ' + no); c.autoroles.push(o.rolle); } return done('Autorollen: ' + (c.autoroles.map(r => '<@&' + r + '>').join(' ') || 'keine')); }
                 case 'levels': if (o.an !== undefined) c.levels = !!o.an; if (o.kanal !== undefined) c.level_channel = o.kanal || ''; if (o.text) c.level_text = String(o.text); return done('Levels ' + (c.levels ? 'an' : 'aus') + ', Level-Up: ' + (c.level_channel ? ch(c.level_channel) : 'gleicher Kanal'));
-                case 'belohnung': if (o.level === 0) { for (const [k, v] of Object.entries(c.level_rewards)) if (v === o.rolle) delete c.level_rewards[k]; } else c.level_rewards[String(o.level)] = o.rolle;
+                case 'belohnung': if (o.level === 0) { for (const [k, v] of Object.entries(c.level_rewards)) if (v === o.rolle) delete c.level_rewards[k]; } else { const no = await mayAssign(it, o.rolle); if (no) return eph('⛔ ' + no); c.level_rewards[String(o.level)] = o.rolle; }
                     return done('Belohnungen: ' + (Object.entries(c.level_rewards).map(([k, v]) => 'L' + k + ' → <@&' + v + '>').join(', ') || 'keine'));
                 case 'modlog': c.modlog_channel = o.kanal || ''; return done('Moderations-Protokoll: ' + ch(c.modlog_channel));
                 case 'logs': c.log_channel = o.kanal || ''; return done('Logs: ' + ch(c.log_channel));
@@ -312,6 +319,7 @@ function create(core) {
         if (!g || !uid) return { type: 4, data: eph('Nur auf Servern.') };
         if (id.startsWith('gn:role:')) {
             const role = id.slice(8), hasRole = (it.member.roles || []).includes(role);
+            if (!hasRole) { const no = await guard.canApply(g, role, store); if (no) return { type: 4, data: eph('⛔ Diese Rolle vergibt der Bot nicht (mehr): ' + no) }; }
             await rest(hasRole ? 'DELETE' : 'PUT', '/guilds/' + g + '/members/' + uid + '/roles/' + role, undefined, 0, audit('Rollenmenü'));
             return { type: 4, data: eph((hasRole ? '➖ Rolle entfernt: ' : '➕ Rolle bekommen: ') + '<@&' + role + '>') };
         }

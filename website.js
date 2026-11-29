@@ -9,6 +9,8 @@
  * core = { rest, log, store, site, adult, botId(), appId, registerGuild(gid) }
  */
 const crypto = require('crypto');
+const { createRoleGuard } = require('./rolesafe');
+const { safeFetch } = require('./netsafe');
 const COLOR = 0x38d5e6, GOLD = 0xf3c262, BLURPLE = 0x5865f2;
 const ID = /^\d{15,22}$/;
 const O = { SUB: 1, STR: 3, INT: 4, BOOL: 5, USER: 6, CHANNEL: 7, ROLE: 8, NUM: 10 };
@@ -98,6 +100,8 @@ function create(core) {
     const site = () => core.site || null;
     const adult = () => core.adult;
     const fetchFn = core.fetch || ((u, o) => fetch(u, o));
+    const feedFetch = core.feedFetch || safeFetch;   // 9.4: Feeds nur über öffentliche Adressen (netsafe.js)
+    const guard = core.roleGuard || createRoleGuard({ rest, log, botId: core.botId });
     const now = () => Date.now();
     const eph = (content, extra) => Object.assign({ content, flags: 64, allowed_mentions: { parse: [] } }, extra || {});
     const W = gid => { const d = store.get(gid); d.wsite = Object.assign({ disabled: [], nsfw_default: 'e621', sfw_default: 'e926', log: [], stats: {} }, d.wsite || {}); return d.wsite; };
@@ -285,6 +289,8 @@ function create(core) {
         const base = '/guilds/' + gid + '/members/' + u.id + '/roles/', why = { 'X-Audit-Log-Reason': encodeURIComponent('Rollen-Knopf') };
         if (has && p.mode === 'add') return { type: 4, data: eph('✅ Du hast **' + label + '** schon.') };
         if (has) { await rest('DELETE', base + m[2], undefined, 0, why); wlog(gid, it, 'rolle', true, '− ' + label); return { type: 4, data: eph('➖ Rolle **' + label + '** entfernt.') }; }
+        const no = await guard.canApply(gid, m[2], store);   // 9.4: auch beim Vergeben prüfen (Rolle kann inzwischen Verwaltungsrechte haben)
+        if (no) { wlog(gid, it, 'rolle', false, no); return { type: 4, data: eph('⛔ Diese Rolle vergibt der Bot nicht (mehr): ' + no) }; }
         const removed = [];
         if (p.mode === 'unique') for (const b of p.buttons) if (b.role !== m[2] && mine.includes(b.role)) { await rest('DELETE', base + b.role, undefined, 0, why); removed.push(b.label); }
         await rest('PUT', base + m[2], undefined, 0, why);
@@ -304,7 +310,7 @@ function create(core) {
                 changed = true; a.next_at = t + Math.max(30, a.interval || 240) * 60000;
                 try {
                     if (a.kind === 'rss') {
-                        const r = await fetchFn(a.url, { signal: AbortSignal.timeout(15000), headers: { 'User-Agent': 'ghostnode-bot (RSS)' } });
+                        const r = await feedFetch(a.url, { timeout: 15000, headers: { 'User-Agent': 'ghostnode-bot (RSS)' } });
                         if (!r.ok) throw new Error('Feed nicht erreichbar (HTTP ' + r.status + ').');
                         const items = rssParse(await r.text()), seen = a.seen || [];
                         let fresh = items.filter(x => !seen.includes(x.id)); if (!seen.length) fresh = fresh.slice(0, 1);
@@ -460,7 +466,7 @@ function create(core) {
 
     // ---------------- Dashboard ----------------
     function actions(hp) {
-        const { need, needCh, below, P, bad } = hp;
+        const { need, needCh, assignable, P, bad } = hp;
         const cmdNames = () => new Set(core.commandNames ? core.commandNames() : []);
         return {
             async wsite({ w, s }) {
@@ -526,7 +532,7 @@ function create(core) {
                     .map(x => ({ role: String(x.role), label: String(x.label || '').trim().slice(0, 80) || 'Rolle', emoji: String(x.emoji || '').trim().slice(0, 64), style: [1, 2, 3, 4].includes(Number(x.style)) ? Number(x.style) : 2 }));
                 if (!btns.length) bad('Bitte mindestens eine Rolle hinzufügen.');
                 if (btns.length > 25) bad('Höchstens 25 Knöpfe pro Nachricht.');
-                for (const x of btns) below(w, x.role);   // niemand vergibt per Knopf Rollen über der eigenen
+                for (const x of btns) await assignable(w, x.role);   // 9.4: unter der eigenen und der Bot-Rolle, ohne Verwaltungsrechte (außer Inhaber)
                 const l = panels(w.gid), pid = String(b.id || '').replace(/\W/g, '').slice(0, 20), old = l.find(x => x.id === pid);
                 const m = /^#?([0-9a-f]{6})$/i.exec(String(b.color || ''));
                 const p = { id: old ? old.id : crypto.randomBytes(4).toString('hex'), channel: ch.id, title: String(b.title || '').trim().slice(0, 256) || 'Rollen auswählen', desc: String(b.desc || '').trim().slice(0, 2000),
@@ -565,7 +571,9 @@ function create(core) {
                 if (kind === 'rss') {
                     a.url = String(b.url || '').trim();
                     if (!/^https?:\/\/[^\s]+$/.test(a.url)) bad('Ungültige Feed-Adresse.');
-                    const r = await fetchFn(a.url, { signal: AbortSignal.timeout(15000), headers: { 'User-Agent': 'ghostnode-bot (RSS)' } }).catch(() => null);
+                    let fe = '';
+                    const r = await feedFetch(a.url, { timeout: 15000, headers: { 'User-Agent': 'ghostnode-bot (RSS)' } }).catch(e => { fe = e.blocked ? e.message : ''; return null; });
+                    if (fe) bad(fe);
                     if (!r || !r.ok) bad('Feed nicht erreichbar.');
                     let items; try { items = rssParse(await r.text()); } catch (e) { bad(e.message); }
                     if (!a.name) { try { a.name = new URL(a.url).host; } catch (e) { a.name = 'Feed'; } }
