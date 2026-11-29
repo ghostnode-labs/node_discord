@@ -57,7 +57,7 @@ function world(opts = {}) {
     S.extend(W.actions(S.helpers)); S.extend(A.actions(S.helpers));
     const sess = (uid, n18) => ({ user: { id: uid, name: 'Tester' }, via: 'ghostnode', site: n18 ? ['discord.manage', 'nsfw18'] : ['discord.manage'] });
     const it = (uid, ch, name, options = [], extra = {}) => Object.assign({ id: 'I', token: 'T', type: 2, guild_id: G, channel_id: ch, channel: channels.find(c => c.id === ch), member: { user: { id: uid, username: 'u' + uid.slice(-2) }, roles: members[uid] || [], permissions: '0' }, data: { name, options } }, extra);
-    return { calls, posted, site, store, S, A, W, rest, sess, it, members, channels };
+    return { calls, posted, site, store, S, A, W, rest, sess, it, members, channels, roles };
 }
 
 test('Signierte Gegenrichtung Webseite → Bot: Signatur, Zeitstempel, Einmal-Nummer', async () => {
@@ -311,4 +311,50 @@ test('Ein Bot: keine doppelten Befehlsnamen, 18+-Befehle bei Discord als altersb
     assert.deepStrictEqual(j.nsfw.sort(), ['18plus-ping', 'ampel', 'nsfw'].sort());
     assert.ok(!/\/nsfw/.test(j.help) && /\/rechne/.test(j.help));
     for (const n of ['countdown', 'termine', 'online', 'wo', 'rechne', 'wetter', 'waehrung', 'bild', 'wuerfel', 'muenze', 'auswahl', '8ball', 'umfrage', 'erinnerung', 'info', 'avatar', 'zufall', 'hilfe', 'safeword', 'verifizieren', 'grenzen']) assert.ok(j.n.includes(n), n);
+});
+
+test('9.4 Rollen-Schutz: Knöpfe/18+-Rolle ohne Verwaltungsrechte, nicht über der Bot-Rolle, Prüfung auch beim Vergeben', async () => {
+    const w = world();
+    const role = id => w.roles.find(r => r.id === id);
+    // Verwalter (Server verwalten + Rollen verwalten) darf keine Rolle mit Verwaltungsrechten per Knopf verteilen
+    role(R_A).permissions = perm(P.ADMIN);
+    await assert.rejects(w.S.handle(w.sess(MGR, false), G, 'panel_save', { channel: C_SFW, buttons: [{ role: R_A }] }), /Verwaltungs- oder Moderationsrechte/);
+    role(R_A).permissions = perm(P.ROLES);
+    await assert.rejects(w.S.handle(w.sess(MGR, false), G, 'panel_save', { channel: C_SFW, buttons: [{ role: R_A }] }), /Verwaltungs- oder Moderationsrechte/, 'auch „Rollen verwalten“');
+    role(R_A).permissions = '0';
+    // Rolle über der Bot-Rolle → abgelehnt, auch für den Inhaber
+    role(R_B).position = 30;
+    await assert.rejects(w.S.handle(w.sess(OWNER, false), G, 'panel_save', { channel: C_SFW, buttons: [{ role: R_B }] }), /höchsten Rolle des Bots/);
+    role(R_B).position = 2;
+    // gültiges Panel; danach bekommt Rolle A Administrator → Knopf vergibt sie nicht mehr
+    await w.S.handle(w.sess(MGR, false), G, 'panel_save', { channel: C_SFW, title: 'P', buttons: [{ role: R_A, label: 'A' }] });
+    const p = w.store.get(G).panels[0];
+    role(R_A).permissions = perm(P.ADMIN);
+    w.calls.length = 0;
+    const r = await w.W.onComponent(Object.assign(w.it(U2, C_SFW, ''), { type: 3, data: { custom_id: 'rp:' + p.id + ':' + R_A } }));
+    assert.match(r.data.content, /vergibt der Bot nicht/);
+    assert.ok(!w.calls.some(c => c.m === 'PUT' && c.route.endsWith('/roles/' + R_A)), 'keine Admin-Rolle per Knopf');
+    // Inhaber gibt eine Rolle mit Verwaltungsrechten bewusst frei → erlaubt, aber nur mit genau diesen Rechten
+    role(R_B).permissions = perm(P.MESSAGES);
+    await w.S.handle(w.sess(OWNER, false), G, 'panel_save', { channel: C_SFW, title: 'Team', buttons: [{ role: R_B, label: 'B' }] });
+    assert.strictEqual(w.store.get(G).roleok[R_B], perm(P.MESSAGES));
+    const p2 = w.store.get(G).panels.find(x => x.title === 'Team');
+    const click = () => w.W.onComponent(Object.assign(w.it(U2, C_SFW, ''), { type: 3, data: { custom_id: 'rp:' + p2.id + ':' + R_B } }));
+    w.members[U2] = [];
+    assert.match((await click()).data.content, /erhalten/);
+    role(R_B).permissions = perm(P.MESSAGES, P.ADMIN);   // später mehr Rechte → Freigabe gilt nicht mehr
+    assert.match((await click()).data.content, /nicht \(mehr\) vom Server-Inhaber freigegeben/);
+    // 18+-Rolle: wird sie später zur Admin-Rolle, vergibt /verifizieren sie nicht
+    w.A.cfg(G).on = true; w.A.cfg(G).role = R_18; role(R_18).permissions = perm(P.ADMIN);
+    w.calls.length = 0;
+    const v = await w.A.H.verifizieren(w.it(V18, C_SFW, 'verifizieren'));
+    assert.match(v.content, /kann der Bot gerade nicht vergeben/);
+    assert.ok(!w.calls.some(c => c.m === 'PUT' && c.route.endsWith('/roles/' + R_18)));
+    await assert.rejects(w.S.handle(w.sess(MGR, true), G, 'adult_save', { role: R_18 }), /Verwaltungs- oder Moderationsrechte/);
+});
+
+test('9.4 Auto-Posts: Feed-Adressen auf interne Netze abgelehnt', async () => {
+    const w = world();
+    for (const url of ['http://127.0.0.1:18092/', 'http://[::1]/', 'http://169.254.169.254/latest', 'http://localhost/feed', 'http://10.0.0.5/rss'])
+        await assert.rejects(w.S.handle(w.sess(MGR, false), G, 'autopost_save', { kind: 'rss', url, channel: C_SFW }), /internes oder privates Netz/, url);
 });
