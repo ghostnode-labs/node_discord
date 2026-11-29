@@ -8,6 +8,7 @@
 - **Layout: always use the full width between the sidebars** (no max-width containers). **Basic rule: windows and pop-ups always sit between the sidebars (sidebar | content | sidebar)** – sidebars stay visible (owner, 2026-11-28).
 - Tests with mocks only, never against real Discord accounts/servers: `npm test` (node:test, no dependencies).
 - Do not copy code from other bots (e.g. MEE6); own implementation, own design.
+- **Own code (owner, 2026-11-29 – general rule):** the main part of the code is written independently for GhostNode Labs. GitHub and other public sources only for research, analysis and orientation (algorithms, approaches, architecture, how something works). Not allowed: copying foreign code unchecked, taking whole modules/functions, renaming or slightly changing foreign projects to pass them off as own, code of unclear origin or licence. External libraries/frameworks are allowed when the licence is checked and documented, its terms are kept and the dependency is listed in the project docs. When a public project was studied, name it in a comment at the new code (origin traceable).
 - UI texts in Discord and the dashboard are German; README in English.
 - Commit messages neutral; deploy target: `discord.ghostnode-labs.dev` (Plesk Node.js/Passenger) or a Linux server with `ghostnode-bot.service`.
 - Related services: website `https://ghostnode-labs.dev` (market.php, p.php), HypeRate relay `https://hr.ghostnode-labs.dev`, app repo ghostnode-labs/vrc_nexus.
