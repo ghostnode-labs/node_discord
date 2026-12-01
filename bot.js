@@ -91,6 +91,9 @@ W = require('./website').create({ rest: (...a) => rest(...a), log: (...a) => log
 COMMANDS.push(...W.COMMANDS, ...A.COMMANDS); Object.assign(F.H, W.H, A.H); for (const n of A.EPH) F.EPH.add(n);
 F.hooks.quickPanel = W.quickPanel;
 S.extend(W.actions(S.helpers)); S.extend(A.actions(S.helpers));
+// 2.10: Check-in (Embed mit Knöpfen, Thread, Schließzeit) – /checkin öffnet nur das Formular, alles Weitere im Dashboard
+const CK = require('./checkin').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store });
+COMMANDS.push(...CK.COMMANDS); S.extend(CK.actions(S.helpers));
 const SITE_IN = require('./siteapi').createSiteListener({ secret: env('BOT_SSO_SECRET'), handle: (a, b) => W.siteHandle(a, b), log: (...a) => log(...a) });
 const getJson = async (url, ms = 8000) => { const r = await fetch(url, { signal: AbortSignal.timeout(ms), headers: { 'User-Agent': 'ghostnode-bot' } }); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); };
 /** Versionsnummer aus dem Tag – ab VRC Nexus „10“ als Datum angezeigt (intern 2026.1127.1 → v2026.11.27.1) */
@@ -185,10 +188,16 @@ async function onInteraction(it) {
         let res;
         const cid = String(it.data.custom_id || '');
         if (cid.startsWith('m|')) return answer(it, 'noch-eins', async () => (await W.onComponent(it)).data, false);   // Bild holen kann dauern → ggf. aufschieben
+        if (cid.startsWith('ck:')) { try { res = await CK.onComponent(it); } catch (e) { log('Check-in:', e.message); res = { type: 4, data: { content: '⚠ Check-in gerade nicht möglich.', flags: 64 } }; } return rest('POST', '/interactions/' + it.id + '/' + it.token + '/callback', res); }
         try { res = cid.startsWith('mu:') ? await M.onComponent(it) : cid.startsWith('gx:') ? await X.onComponent(it) : cid.startsWith('rp:') ? await W.onComponent(it) : cid.startsWith('ad:') ? await A.onComponent(it) : await F.onComponent(it); } catch (e) { log('Knopf:', e.message); res = { type: 4, data: { content: '⚠ ' + e.message.replace(/^Discord \S+ \S+: /, ''), flags: 64 } }; }
         return rest('POST', '/interactions/' + it.id + '/' + it.token + '/callback', res);
     }
+    if (it.type === 5 && it.data && String(it.data.custom_id || '').startsWith('ck:')) {   // Formular-Antworten des Check-ins
+        let res; try { res = await CK.onModal(it); } catch (e) { log('Check-in:', e.message); res = { type: 4, data: { content: '⚠ Check-in gerade nicht möglich.', flags: 64 } }; }
+        return rest('POST', '/interactions/' + it.id + '/' + it.token + '/callback', res);
+    }
     if (it.type !== 2 || !it.data) return;   // nur Slash-Befehle
+    if (it.data.name === 'checkin') return rest('POST', '/interactions/' + it.id + '/' + it.token + '/callback', CK.onCommand(it));   // Formular muss in 3 s direkt antworten
     const name = it.data.name;
     let raw = it.data.options || [], subName = '';
     if (raw[0] && raw[0].type === 1) { subName = raw[0].name; raw = raw[0].options || []; }
@@ -309,6 +318,7 @@ async function start() {
     setInterval(() => F.tick().catch(e => log('Zeitsteuerung:', e.message)), 30000);
     setInterval(() => X.tick().catch(e => log('Erinnerungen:', e.message)), 20000);
     setInterval(() => C.tick().catch(e => log('Club-Abgleich:', e.message)), 60000);
+    setInterval(() => CK.tick().catch(e => log('Check-in:', e.message)), 30000);
     setInterval(() => S.tick().catch(e => log('Geplante Nachrichten:', e.message)), 30000);
     setInterval(() => W.tick().catch(e => log('Auto-Posts:', e.message)), 60000);
     setInterval(() => A.tick().catch(e => log('18+-Prüfung:', e.message)), 60000);
@@ -331,7 +341,7 @@ async function start() {
 }
 
 if (process.env.BOT_NO_AUTOSTART !== '1') start();
-module.exports = { CFG, COMMANDS, HANDLERS, F, C, M, X, S, A, W, SITE_IN, registerGuild, store, botGuilds, Gateway, onInteraction, checkRelease, registerCommands, firstHeartRate, start };
+module.exports = { CFG, COMMANDS, HANDLERS, F, C, M, X, S, A, W, CK, SITE_IN, registerGuild, store, botGuilds, Gateway, onInteraction, checkRelease, registerCommands, firstHeartRate, start };
 
 /** HOST (optional): z. B. 127.0.0.1 hinter einem Reverse-Proxy (ghostnode-root.sh); ohne HOST wie bisher auf allen Adressen (Plesk/Passenger) */
 function listenArgs(port) { return process.env.HOST ? [port, process.env.HOST] : [port]; }

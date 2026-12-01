@@ -172,15 +172,25 @@ async function boot() {
     if (h[0] && me.guilds.some(g => g.id === h[0] && g.bot)) return openGuild(h[0], h[1]);
     pick();
 }
+const inviteFor = g => me.invite + '&guild_id=' + g + '&disable_guild_select=true';
+let onlyNoBot = false;
 function pick() {
     gid = ''; G = null; location.hash = '';
-    const on = me.guilds.filter(g => g.bot), off = me.guilds.filter(g => !g.bot);
-    app.innerHTML = '<h2>Wähle einen Server</h2><p class="muted">Du siehst Server, auf denen du „Server verwalten“ darfst.</p><div class="grid">'
-        + on.map(g => '<div class="gcard" role="button" tabindex="0" data-g="' + g.id + '"><div class="gicon">' + icon(g) + '</div><div><b>' + esc(g.name) + '</b><div class="muted">Einstellungen öffnen →</div></div></div>').join('') + '</div>'
-        + (off.length ? '<h3 style="margin-top:28px">Ohne GhostNode Bot</h3><div class="grid">' + off.map(g => '<a class="gcard" style="text-decoration:none;color:inherit" target="_blank" rel="noopener" href="' + esc(me.invite) + '&guild_id=' + g.id + '"><div class="gicon">' + icon(g) + '</div><div><b>' + esc(g.name) + '</b><div class="muted">Bot einladen ↗</div></div></a>').join('') + '</div>' : '')
-        + (!me.guilds.length ? emptyHelp() : '<p style="margin-top:18px"><button class="btn sm" id="refreshG">⟳ Server neu prüfen</button></p>');
+    const all = (me.all && me.all.length ? me.all : me.guilds.map(g => Object.assign({ open: true }, g))).slice().sort((x, y) => String(x.name).localeCompare(y.name));
+    const list = onlyNoBot ? all.filter(g => !g.bot) : all;
+    const row = g => g.bot && g.open !== false
+        ? '<div class="gcard" role="button" tabindex="0" data-g="' + g.id + '"><div class="gicon">' + icon(g) + '</div><div><b>' + esc(g.name) + '</b><div class="muted">✔ Bot ist drin · Öffnen →</div></div></div>'
+        : g.bot ? '<div class="gcard"><div class="gicon">' + icon(g) + '</div><div><b>' + esc(g.name) + '</b><div class="muted">✔ Bot ist drin (kein „Server verwalten“ für den Bot-Zugang)</div></div></div>'
+        : '<a class="gcard" style="text-decoration:none;color:inherit" target="_blank" rel="noopener" href="' + esc(inviteFor(g.id)) + '"><div class="gicon">' + icon(g) + '</div><div><b>' + esc(g.name) + '</b><div class="muted">➕ Einladen ↗</div></div></a>';
+    app.innerHTML = '<div class="row" style="margin-bottom:6px"><h2 style="margin:0;flex:1 1 220px">Wähle einen Server</h2><a class="btn" target="_blank" rel="noopener" href="' + esc(me.invite) + '" style="flex:none">➕ Auf weiterem Server einladen</a></div>'
+        + '<p class="muted">Du siehst Server, auf denen du Bots hinzufügen darfst (Inhaber, Administrator oder „Server verwalten“).</p>'
+        + '<p><span role="button" tabindex="0" aria-pressed="' + onlyNoBot + '" class="chip' + (onlyNoBot ? ' on' : '') + '" id="noBotChip">Nur ohne Bot</span></p>'
+        + '<div class="grid">' + list.map(row).join('') + '</div>'
+        + (!all.length ? emptyHelp() : '<p style="margin-top:18px"><button class="btn sm" id="refreshG">⟳ Server neu prüfen</button></p>')
+        + (me.via === 'ghostnode' ? '<p class="hint">Mit der GhostNode-Anmeldung siehst du nur Server mit dem Bot. Server ohne Bot erscheinen bei der Anmeldung mit Discord.</p>' : '');
+    const nb = $('#noBotChip'); if (nb) nb.onclick = () => { onlyNoBot = !onlyNoBot; pick(); };
     const rb = document.getElementById('refreshG');
-    if (rb) rb.onclick = async () => { rb.disabled = true; rb.textContent = 'Prüfe …'; try { const r = await api('/refresh', {}); me.guilds = r.guilds; me.diag = r.diag; pick(); } catch (e) { toast(e.message, true); rb.disabled = false; rb.textContent = '⟳ Server neu prüfen'; } };
+    if (rb) rb.onclick = async () => { rb.disabled = true; rb.textContent = 'Prüfe …'; try { const r = await api('/refresh', {}); me.guilds = r.guilds; me.all = r.all; me.diag = r.diag; pick(); } catch (e) { toast(e.message, true); rb.disabled = false; rb.textContent = '⟳ Server neu prüfen'; } };
 }
 /** Leere Liste: sagen, woran es liegt, und was man tun kann */
 function emptyHelp() {
@@ -202,7 +212,7 @@ async function openGuild(id, t) {
 /* Reiter in Gruppen: Server (Verwaltung über den Bot), Schutz, Community (Funktionen des Bots) */
 const NAV = [['Server', [['overview', '📊 Übersicht'], ['msgs', '💬 Nachrichten'], ['sched', '⏰ Geplant'], ['members', '👥 Mitglieder'], ['chans', '🗂 Kanäle & Rollen'], ['sevents', '📅 Events & Kalender'], ['emojis', '😀 Emojis']]],
     ['Schutz', [['mod', '🛡 Moderation'], ['automod', '🤖 AutoMod']]],
-    ['Community', [['welcome', '👋 Willkommen'], ['levels', '📈 Levels'], ['leader', '🏆 Rangliste'], ['roles', '🎭 Rollen & Tickets'], ['cmds', '⌨ Befehle'], ['wbot', '🌐 Website-Befehle'], ['autoposts', '📡 Auto-Posts'], ['events', '🎁 Giveaways & Umfragen'], ['extras', '✨ Extras'], ['music', '🎵 Musik'], ['misc', '🎂 Sonstiges']]]];
+    ['Community', [['welcome', '👋 Willkommen'], ['levels', '📈 Levels'], ['leader', '🏆 Rangliste'], ['roles', '🎭 Rollen & Tickets'], ['cmds', '⌨ Befehle'], ['wbot', '🌐 Website-Befehle'], ['autoposts', '📡 Auto-Posts'], ['events', '🎁 Giveaways & Umfragen'], ['extras', '✨ Extras'], ['music', '🎵 Musik'], ['checkin', '🛡️ Check-ins'], ['misc', '🎂 Sonstiges']]]];
 /* 2.8: Reiter „🔞 18+“ nur für Webseiten-Konten mit Verified 18+ und NSFW-Recht (Ticket-Recht nsfw18; der Bot prüft jede Änderung zusätzlich live) */
 const n18 = () => !!(me && me.site && (me.site.perms || []).includes('nsfw18'));
 const navList = () => n18() ? NAV.concat([['18+', [['adult', '🔞 18+']]]]) : NAV;
@@ -367,6 +377,7 @@ const act = (a, data, okFn) => sapi(a, data).then(r => { if (r.msg) toast('✅ '
 function svOverview() {
     const sp = me.site && me.site.perms || [];
     return '<div class="card sz-xl" id="svInfo"><h2>Server</h2>' + loadingP + '</div>'
+        + '<div class="card sz-s"><h2>Bot einladen</h2><p class="muted">Den Bot auf einem weiteren Server hinzufügen.</p><p><a class="btn" href="' + esc(me.invite) + '" target="_blank" rel="noopener">➕ Auf weiterem Server einladen</a></p></div>'
         + (me.site ? '<div class="card sz-s"><h2>Webseite</h2><p class="muted">Kalender, Countdowns und der Website-Bot bleiben auf der GhostNode-Webseite.</p><p><a class="btn sm" href="' + esc(me.site.url) + '/calendar.php" target="_blank" rel="noopener">📅 Kalender ↗</a></p>'
             + '<p class="hint">Der frühere Website-Bot ist in diesen Bot umgezogen: Befehle unter „🌐 Website-Befehle“, Rollen-Knöpfe unter „🎭 Rollen &amp; Tickets“, Auto-Posts unter „📡 Auto-Posts“.</p></div>' : '');
 }
@@ -679,6 +690,99 @@ function apForm(a) {
 const parseOpts = t => Object.fromEntries(String(t || '').trim().split(/\s+(?=\w+=)/).filter(Boolean).map(x => { const i = x.indexOf('='); return i > 0 ? [x.slice(0, i), x.slice(i + 1)] : null; }).filter(Boolean));
 const respHtml = d => { if (!d) return ''; let h = d.content ? '<div class="msgtext">' + esc(d.content) + '</div>' : ''; for (const e of d.embeds || []) h += '<div class="emb">' + (e.title ? '<b>' + esc(e.title) + '</b>' : '') + (e.description ? '<div class="msgtext">' + esc(e.description) + '</div>' : '') + (e.fields || []).map(f => '<div><b>' + esc(f.name) + '</b><div class="msgtext">' + esc(f.value) + '</div></div>').join('') + '</div>'; return h || '<span class="muted">(leer)</span>'; };
 document.addEventListener('change', e => { if (e.target.id === 'apK') { const r = e.target.value === 'rss'; $('#apRss').hidden = !r; $('#apImg').hidden = r; } });
+/* ---- 2.10: 🛡️ Check-ins ---- */
+const CKS = { cfg: null, tpl: [], items: [] };
+const ckRoleSel = (id, sel, multi) => '<select id="' + id + '"' + (multi ? ' multiple size="5"' : '') + '>' + (multi ? '' : '<option value="">— keine —</option>')
+    + (SC.roles || []).filter(r => !r.everyone && !r.managed).map(r => '<option value="' + r.id + '"' + ((sel || []).includes(r.id) ? ' selected' : '') + '>' + esc(r.name) + '</option>').join('') + '</select>';
+const ckMulti = id => [...document.querySelectorAll('#' + id + ' option:checked')].map(o => o.value);
+const ckLocal = ms => { if (!ms) return ''; const d = new Date(ms - new Date(ms).getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); };
+const ckTplOpts = () => '<option value="">— keine —</option>' + CKS.tpl.map(t => '<option value="' + esc(t.id) + '">' + esc(t.name) + '</option>').join('');
+const ckForm = () => '<div id="ckForm"><label class="f"><span>Vorlage laden</span><select id="ckTplSel">' + ckTplOpts() + '</select></label>'
+    + '<label class="f"><span>Titel / Eventname</span><input type="text" id="ckN" maxlength="100"></label><label class="f"><span>Einleitung (leer = Standard)</span><textarea id="ckI" maxlength="500" rows="2"></textarea></label>'
+    + '<label class="f"><span>Weitere Infos</span><textarea id="ckD" maxlength="500" rows="3"></textarea></label>'
+    + '<div class="row"><label class="f"><span>Beginn (Datum und Uhrzeit)</span><input type="text" id="ckW" maxlength="100" placeholder="Samstag, 20:00 Uhr"></label><label class="f"><span>Ort / Treffpunkt</span><input type="text" id="ckL" maxlength="100"></label></div>'
+    + '<div class="row"><label class="f"><span>Kanal</span><select id="ckCh">' + chOptions(writable, CKS.cfg.channel || '', '— Standard-Kanal —') + '</select></label><label class="f"><span>Rolle erwähnen (optional)</span>' + ckRoleSel('ckRole', []) + '</label></div>'
+    + '<label class="f"><span>Team-Rolle (zeigt, wer noch offen ist)</span>' + ckRoleSel('ckTeam', [CKS.cfg.team_role]) + '</label>'
+    + '<label class="f"><span>Rollen, die antworten dürfen (leer = alle)</span>' + ckRoleSel('ckAns', [], true) + '</label>'
+    + '<div class="row"><label class="f"><span>Schließzeit (optional)</span><input type="datetime-local" id="ckC"></label><label class="f"><span>Thread-Name (optional)</span><input type="text" id="ckT" maxlength="100"></label></div>'
+    + '<div class="row"><button class="btn" data-ck="send">Senden</button><button class="btn sm" data-ck="tplsave">💾 Als Vorlage speichern</button></div></div>';
+const ckBody = () => ({ name: val('#ckN'), intro: val('#ckI'), details: val('#ckD'), when: val('#ckW'), location: val('#ckL'), channel: val('#ckCh'), role: val('#ckRole'), team_role: val('#ckTeam'), answer_roles: ckMulti('ckAns'),
+    close_at: val('#ckC') ? new Date(val('#ckC')).getTime() : 0, thread_name: val('#ckT') });
+function ckPreview() {
+    const el = $('#ckPrev'); if (!el) return;
+    const b = ckBody();
+    el.innerHTML = '<div class="ckemb"><b>🛡️ SECURITY CHECK-IN: ' + esc(b.name || '…') + '</b><p>' + esc(b.intro || 'Hallo Team! Bitte gebt über die Buttons eure Rückmeldung zur Security-Präsenz.') + '</p>' + (b.details ? '<p><b>Weitere Infos:</b><br>' + esc(b.details) + '</p>' : '')
+        + '<div class="row"><div><b>📅 Event-Details</b><br><b>Event:</b> ' + esc(b.name || '…') + '<br><b>Beginn:</b> ' + esc(b.when || '–') + '<br><b>Ort:</b> ' + esc(b.location || '–') + '</div><div><b>📊 Rückmeldungen</b><br>✅ Pünktlich: 0<br>🕒 Später / auf Abruf: 0<br>❌ Nicht verfügbar: 0' + (b.team_role ? '<br>⏳ Offen: …' : '') + '</div></div>'
+        + '<p class="hint">Nutze „Grund / bearbeiten“, um eine Notiz hinzuzufügen oder deine Antwort zu ändern.</p><div class="row" style="gap:6px"><span class="btn sm on">✅ Pünktlich</span><span class="btn sm">🕒 Später / Abruf</span><span class="btn sm red">❌ Nicht verfügbar</span><span class="btn sm">📝 Grund / bearbeiten</span></div></div>';
+}
+function ckList() {
+    fill('#ckList', CKS.items.length ? '<div class="tw"><table><tr><th>Check-in</th><th>Kanal</th><th>Beginn</th><th>Antworten</th><th>Status</th><th></th></tr>' + CKS.items.map(c => '<tr><td><b>' + esc(c.name) + '</b><div class="hint">' + esc(c.by) + ' · ' + esc(dtl(c.created)) + '</div></td><td>' + esc(chLabel(c.channel)) + '</td><td>' + esc(c.when) + (c.close_at ? '<div class="hint">schließt ' + esc(dtl(c.close_at)) + '</div>' : '') + '</td>'
+        + '<td>✅ ' + c.counts.p + ' · 🕒 ' + c.counts.l + ' · ❌ ' + c.counts.n + '</td><td>' + (c.closed ? '<span class="pill bad">geschlossen</span>' : '<span class="pill on">offen</span>') + '</td><td style="white-space:nowrap">'
+        + ['detail|Details', 'edit|Bearbeiten', 'close|' + (c.closed ? 'Öffnen' : 'Schließen'), 'remind|Erinnerung senden', 'delete|Löschen'].map(x => { const [k, l] = x.split('|'); return '<button class="btn sm' + (k === 'delete' ? ' red' : '') + '" data-ckrow="' + k + '" data-id="' + esc(c.id) + '">' + l + '</button>'; }).join(' ') + '</td></tr>').join('') + '</table></div>' : '<p class="muted">Noch keine Check-ins.</p>');
+}
+function ckTplList() {
+    fill('#ckTpls', CKS.tpl.length ? '<table>' + CKS.tpl.map(t => '<tr><td><b>' + esc(t.name) + '</b><div class="hint">' + esc(t.title || '') + '</div></td><td style="white-space:nowrap"><button class="btn sm" data-ckrow="tplload" data-id="' + esc(t.id) + '">Laden</button> <button class="btn sm red" data-ckrow="tpldel" data-id="' + esc(t.id) + '">Löschen</button></td></tr>').join('') + '</table>' : '<p class="muted">Keine Vorlagen. Formular ausfüllen und „Als Vorlage speichern“ wählen.</p>');
+}
+function ckCfgForm() {
+    const c = CKS.cfg;
+    fill('#ckCfg', '<label class="f"><span>Standard-Kanal</span><select id="ckcCh">' + chOptions(writable, c.channel, '— keiner (Kanal des Befehls) —') + '</select></label>'
+        + '<label class="f"><span>Check-in-Rolle (darf /checkin nutzen)</span>' + ckRoleSel('ckcRole', [c.role]) + '</label>'
+        + '<label class="f"><span>Standard-Team-Rolle (zeigt, wer noch offen ist)</span>' + ckRoleSel('ckcTeam', [c.team_role]) + '</label>'
+        + '<label class="f"><span>Standard: Rollen, die antworten dürfen (leer = alle)</span>' + ckRoleSel('ckcAns', c.answer_roles, true) + '</label>'
+        + '<label class="sw"><input type="checkbox" id="ckcLog"' + (c.log ? ' checked' : '') + '> Änderungen im Thread protokollieren</label>'
+        + '<label class="f"><span>Thread automatisch archivieren nach</span><select id="ckcArch">' + [[60, '1 Stunde'], [1440, '1 Tag'], [4320, '3 Tagen'], [10080, '7 Tagen']].map(([v, l]) => '<option value="' + v + '"' + (c.archive === v ? ' selected' : '') + '>' + l + '</option>').join('') + '</select></label>'
+        + '<button class="btn" data-ck="cfg">Speichern</button>');
+}
+SV.checkin = async function () {
+    try {
+        const [, , st] = await Promise.all([loadCh(), loadRoles(), sapi('ck_state')]);
+        Object.assign(CKS, { cfg: st.cfg, tpl: st.tpl, items: st.items });
+        fill('#ckNew', ckForm()); ckPreview(); ckList(); ckTplList(); ckCfgForm();
+    } catch (e) { fill('#ckNew', errHtml(e)); }
+};
+PANES.checkin = () => '<style>.ckemb{border-left:4px solid #292536;background:var(--panel2);padding:12px 14px}.ckemb p{margin:8px 0}.ckemb .row>*{flex:1 1 140px}#ckForm textarea,#ckForm select[multiple]{width:100%}</style>'
+    + card('🛡️ Neuer Check-in', '<div id="ckNew">' + loadingP + '</div>') + card('Vorschau', '<div id="ckPrev"></div><p class="hint">Mit <b>/checkin</b> geht es in Discord auch ohne Dashboard (nur Eventname, Zeit, Ort, Infos; Standard-Einstellungen).</p>')
+    + card('Vorlagen', '<div id="ckTpls">' + loadingP + '</div>') + card('Einstellungen', '<div id="ckCfg">' + loadingP + '</div>') + card('Aktive Check-ins', '<div id="ckList">' + loadingP + '</div>', 'sz-xl');
+const ckReload = () => sapi('ck_state').then(st => { Object.assign(CKS, { cfg: st.cfg, tpl: st.tpl, items: st.items }); ckList(); ckTplList(); });
+let ckDet = null;
+function ckDetail(filter) {
+    if (!ckDet) return;
+    const rows = ckDet.responses.filter(x => !filter || x.status === filter), sts = ['', 'pünktlich', 'später / auf Abruf', 'nicht verfügbar', 'offen'];
+    fill('#ckDetBody', (ckDet.team_hint ? '<p class="muted">⚠ ' + esc(ckDet.team_hint) + '</p>' : '') + '<label class="f" style="max-width:280px"><span>Filter</span><select id="ckFilt">' + sts.map(v => '<option value="' + esc(v) + '"' + (v === filter ? ' selected' : '') + '>' + (v || 'alle') + '</option>').join('') + '</select></label>'
+        + (rows.length ? '<div class="tw"><table><tr><th>Name</th><th>Status</th><th>Grund</th><th>Zeit</th><th>Bearbeitet</th></tr>' + rows.map(x => '<tr><td>' + esc(x.name) + '</td><td>' + esc(x.status) + '</td><td>' + esc(x.note) + '</td><td>' + esc(x.at ? dtl(x.at) : '–') + '</td><td>' + (x.edited ? 'ja' : '') + '</td></tr>').join('') + '</table></div>' : '<p class="muted">Keine Einträge.</p>'));
+}
+document.addEventListener('input', e => { if (e.target.closest && e.target.closest('#ckForm')) ckPreview(); });
+document.addEventListener('change', e => {
+    if (e.target.id === 'ckFilt') return ckDetail(e.target.value);
+    if (e.target.id !== 'ckTplSel') return;
+    const t = CKS.tpl.find(x => x.id === e.target.value); if (!t) return;
+    $('#ckN').value = t.title || ''; $('#ckI').value = t.intro || ''; $('#ckD').value = t.details || ''; if (t.channel) $('#ckCh').value = t.channel; $('#ckRole').value = t.role || ''; if (t.team_role) $('#ckTeam').value = t.team_role;
+    for (const o of document.querySelectorAll('#ckAns option')) o.selected = (t.answer_roles || []).includes(o.value);
+    ckPreview();
+});
+document.addEventListener('click', e => {
+    const q = s2 => e.target.closest(s2);
+    if (q('[data-ck]')) {
+        const k = q('[data-ck]').dataset.ck;
+        if (k === 'send') return act('ck_create', ckBody(), () => ckReload()).catch(() => {});
+        if (k === 'tplsave') { const n = prompt('Name der Vorlage:', val('#ckN')); if (!n) return; return act('ck_tpl_save', Object.assign(ckBody(), { tname: n }), r => { CKS.tpl = r.tpl; ckTplList(); fill('#ckTplSel', ckTplOpts()); }).catch(() => {}); }
+        if (k === 'cfg') return act('ck_cfg', { channel: val('#ckcCh'), role: val('#ckcRole'), team_role: val('#ckcTeam'), answer_roles: ckMulti('ckcAns'), log: chk('#ckcLog'), archive: Number(val('#ckcArch')) }, r => { CKS.cfg = r.cfg; }).catch(() => {});
+        if (k === 'saveedit') return act('ck_edit', { id: q('[data-ck]').dataset.id, name: val('#ceN'), when: val('#ceW'), location: val('#ceL'), details: val('#ceD'), intro: val('#ceI'), team_role: val('#ceTeam'), answer_roles: ckMulti('ceAns'), close_at: val('#ceC') ? new Date(val('#ceC')).getTime() : 0 }, () => { dlgClose(); ckReload(); }).catch(() => {});
+        if (k === 'csv') return act('ck_export', { id: q('[data-ck]').dataset.id }, r => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + r.csv], { type: 'text/csv;charset=utf-8' })); a.download = r.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); }).catch(() => {});
+    }
+    const b = q('[data-ckrow]'); if (!b) return;
+    const k = b.dataset.ckrow, id = b.dataset.id, c = CKS.items.find(x => x.id === id);
+    if (k === 'tplload') { $('#ckTplSel').value = id; return $('#ckTplSel').dispatchEvent(new Event('change', { bubbles: true })); }
+    if (k === 'tpldel') { if (!confirm('Vorlage löschen?')) return; return act('ck_tpl_delete', { id }, r => { CKS.tpl = r.tpl; ckTplList(); }).catch(() => {}); }
+    if (k === 'close') return act('ck_close', { id, open: c && c.closed }, () => ckReload()).catch(() => {});
+    if (k === 'remind') return act('ck_remind', { id }).catch(() => {});
+    if (k === 'delete') { if (!confirm('Check-in samt Nachricht und Thread löschen?')) return; return act('ck_delete', { id }, () => ckReload()).catch(() => {}); }
+    if (k === 'detail') return act('ck_detail', { id }, r => { ckDet = r; dlg('Details: ' + esc(r.item.name), '<div id="ckDetBody"></div><p><button class="btn sm" data-ck="csv" data-id="' + esc(id) + '">⬇ CSV exportieren</button></p>'); ckDetail(''); }).catch(() => {});
+    if (k === 'edit' && c) return dlg('Check-in bearbeiten', '<label class="f"><span>Eventname</span><input type="text" id="ceN" maxlength="100" value="' + esc(c.name) + '"></label><label class="f"><span>Beginn</span><input type="text" id="ceW" maxlength="100" value="' + esc(c.when) + '"></label>'
+        + '<label class="f"><span>Ort</span><input type="text" id="ceL" maxlength="100" value="' + esc(c.location) + '"></label><label class="f"><span>Einleitung</span><textarea id="ceI" maxlength="500" rows="2">' + esc(c.intro) + '</textarea></label>'
+        + '<label class="f"><span>Weitere Infos</span><textarea id="ceD" maxlength="500" rows="3">' + esc(c.details) + '</textarea></label><label class="f"><span>Team-Rolle</span>' + ckRoleSel('ceTeam', [c.team_role]) + '</label><label class="f"><span>Antwort-Rollen</span>' + ckRoleSel('ceAns', c.answer_roles, true) + '</label>'
+        + '<label class="f"><span>Schließzeit</span><input type="datetime-local" id="ceC" value="' + ckLocal(c.close_at) + '"></label><button class="btn" data-ck="saveedit" data-id="' + esc(id) + '">Speichern</button>');
+});
 document.addEventListener('click', e => {
     const t = e.target, q = s2 => t.closest(s2);
     if (q('[data-wbsite]')) return act('wsite_cfg', { site_channel: val('#wbCh'), site_default: chk('#wbDef') }).catch(() => {});

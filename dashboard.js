@@ -20,6 +20,19 @@ const SESSION_MS = 7 * 86400000;
 const RIGHTS_MS = 5 * 60000;   // 9.4: Server-Liste der Sitzung höchstens 5 min alt; jede Schreib-Aktion prüft Rechte live bei Discord
 const WHO_MS = 60000;          // Lese-Zugriffe: Rechte höchstens 60 s zwischengespeichert
 const TEXT_TYPES = [0, 5, 15];   // Text, Ankündigung, Forum
+/**
+ * Einlade-Rechte des Bots (Bit-Nummern der Discord-Rechte), je nach Modul:
+ *  Moderation: 1 Kick, 2 Bann, 40 Mitglieder im Timeout · Verwaltung: 4 Kanäle, 28 Rollen, 27 Spitznamen, 29 Webhooks, 30/43 Emojis, 33/44 Events, 7 Audit-Log
+ *  Nachrichten: 10 Kanäle sehen, 11 Senden, 13 Nachrichten verwalten, 14 Links einbetten, 15 Dateien, 16 Verlauf, 18 externe Emojis, 6 Reaktionen, 49 Umfragen
+ *  Threads (Check-in): 34 Threads verwalten, 35 öffentliche Threads erstellen, 38 in Threads schreiben · Musik: 20 Verbinden, 21 Sprechen, 24 Mitglieder verschieben
+ * Summe siehe BOT_PERMS (kein Administrator).
+ */
+const BOT_PERM_BITS = [1, 2, 4, 6, 7, 10, 11, 13, 14, 15, 16, 18, 20, 21, 24, 27, 28, 29, 30, 33, 34, 35, 38, 40, 43, 44, 49];
+const BOT_PERMS = BOT_PERM_BITS.reduce((a, b) => a | (1n << BigInt(b)), 0n).toString();
+/** Einladungs-Adresse des Bots; mit gid wird der Server vorgewählt. Nur die öffentliche App-ID – nie Token oder Secret. */
+const inviteUrl = (app, gid) => 'https://discord.com/oauth2/authorize?client_id=' + encodeURIComponent(String(app || '')) + '&scope=bot%20applications.commands&permissions=' + BOT_PERMS
+    + (/^\d{15,22}$/.test(String(gid || '')) ? '&guild_id=' + gid + '&disable_guild_select=true' : '');
+const LIST_MS = 5 * 60000;   // /users/@me/guilds höchstens alle 5 min neu holen (Rate-Limit)
 
 function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, extras, server, siteListener, roleGuard }) {
     const sessions = new Map(), states = new Map(), cache = new Map(), whoCache = new Map();
@@ -220,6 +233,19 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
         res.writeHead(302, { Location: '/', 'Set-Cookie': 'gnsid=' + sid + '; Path=/; HttpOnly' + sec(req) + '; SameSite=Lax; Max-Age=' + SESSION_MS / 1000 }); return res.end();
     }
 
+    /** Alle Server, auf denen die Person Bots hinzufügen darf (nur Discord-Anmeldung hat das Recht „guilds“; bei GhostNode-Anmeldung nur Server mit Bot) – 5 min Zwischenspeicher */
+    async function allList(s, force) {
+        if (s.tok && (force || Date.now() - (s.allAt || 0) > LIST_MS)) {
+            try {
+                const g = await ofetch(CFG.api + '/users/@me/guilds', { headers: { Authorization: 'Bearer ' + s.tok } }).then(r => r.json());
+                if (Array.isArray(g)) { s.all = g.filter(canManage).map(x => ({ id: x.id, name: x.name, icon: x.icon })); s.allAt = Date.now(); }
+            } catch (e) { /* alte Liste behalten */ }
+        }
+        const inBot = new Set(await allBotGuilds(false));
+        const src = s.all || s.guilds;
+        return src.map(g => ({ id: g.id, name: g.name, icon: g.icon || null, bot: inBot.has(g.id), open: s.guilds.some(x => x.id === g.id) })).sort((a, b) => a.name.localeCompare(b.name));
+    }
+
     // ---------- HTTP ----------
     async function handle(req, res) {
         const u = new URL(req.url, 'http://x'), p = u.pathname;
@@ -247,7 +273,7 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
                 const [me, guilds] = await Promise.all([ofetch(CFG.api + '/users/@me', auth).then(r => r.json()), ofetch(CFG.api + '/users/@me/guilds', auth).then(r => r.json())]);
                 if (!me || !me.id || !Array.isArray(guilds)) throw new Error('Profil nicht lesbar');
                 const sid = crypto.randomBytes(32).toString('hex');
-                sessions.set(sid, { user: { id: me.id, name: me.global_name || me.username, avatar: me.avatar }, guilds: guilds.filter(canManage).map(g => ({ id: g.id, name: g.name, icon: g.icon })),
+                sessions.set(sid, { user: { id: me.id, name: me.global_name || me.username, avatar: me.avatar }, guilds: guilds.filter(canManage).map(g => ({ id: g.id, name: g.name, icon: g.icon })), all: guilds.filter(canManage).map(g => ({ id: g.id, name: g.name, icon: g.icon })), tok: tok.access_token, allAt: Date.now(),
                     csrf: crypto.randomBytes(16).toString('hex'), exp: Date.now() + SESSION_MS, checked: Date.now() });
                 log('Dashboard-Anmeldung:', me.username);
                 res.writeHead(302, { Location: '/', 'Set-Cookie': ['gnsid=' + sid + '; Path=/; HttpOnly' + sec(req) + '; SameSite=Lax; Max-Age=' + SESSION_MS / 1000, 'gnst=; Path=/; Max-Age=0'] }); return res.end();
@@ -275,9 +301,9 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
             await allBotGuilds(true);
             s.diag = {}; s.guilds = await manageable(s.user.id, s.diag); s.checked = Date.now();
             const nb = new Set(await allBotGuilds(false));
-            return send(res, 200, { guilds: s.guilds.map(g => Object.assign({ bot: nb.has(g.id) }, g)), diag: s.diag || null });
+            return send(res, 200, { guilds: s.guilds.map(g => Object.assign({ bot: nb.has(g.id) }, g)), all: await allList(s, true), diag: s.diag || null });
         }
-        if (p === '/api/me') return send(res, 200, { user: s.user, csrf: s.csrf, via: s.via || 'discord', diag: s.diag || null, site: s.via === 'ghostnode' ? { url: site, perms: s.site || [] } : null, server: !!server, guilds: s.guilds.map(g => Object.assign({ bot: inBot.has(g.id) }, g)), invite: 'https://discord.com/oauth2/authorize?client_id=' + CFG.app + '&scope=bot+applications.commands&permissions=1460577332246' });
+        if (p === '/api/me') return send(res, 200, { user: s.user, csrf: s.csrf, via: s.via || 'discord', diag: s.diag || null, site: s.via === 'ghostnode' ? { url: site, perms: s.site || [] } : null, server: !!server, guilds: s.guilds.map(g => Object.assign({ bot: inBot.has(g.id) }, g)), all: await allList(s, false), invite: inviteUrl(CFG.app) });
         // 2.7: Server-Verwaltung (Nachrichten, Mitglieder, Rollen, Kanäle, Events …) – je Aktion mit Discord-Rechte-Prüfung (server.js)
         const sm = /^\/api\/guild\/(\d{15,22})\/s\/(\w{1,40})$/.exec(p);
         if (sm) {
@@ -356,4 +382,4 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
     return { handle, sessions, applyCfg, liveWho, _states: states };
 }
 
-module.exports = { createDashboard };
+module.exports = { createDashboard, inviteUrl, BOT_PERMS };
