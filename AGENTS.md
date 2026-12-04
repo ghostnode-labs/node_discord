@@ -1,7 +1,7 @@
 # Rules for Codex (and other non-Claude coding agents)
 
-The owner works with two agents: **Claude Code** (lead for the website, root script, security, VRC Nexus app) and **Codex** (separate,
-clearly scoped tasks). This file gives Codex the same rules Claude follows.
+**Claude Code is the lead programmer for every GhostNode repository, including this one. Codex is only a fallback when Claude's quota is used up**
+(owner, 2026-12-04); Claude reviews and merges everything Codex does afterwards. This file gives Codex the same rules Claude follows.
 
 1. **Read `CLAUDE.md` in this repository (and in parent folders) first – every project rule there applies to you too**: answer the owner in
    German, UI texts German, own code only (name studied projects in a comment, no copying), licences checked, no secrets in code/Git/chat,

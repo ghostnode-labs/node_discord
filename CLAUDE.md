@@ -33,3 +33,4 @@
 - **Before risky operations** create `git branch backup/<date>-<topic>`; never force-push `main`.
 - **Bot data** (`data/`) is never in Git. On the GhostNode server it is included in the daily `ghostnode-backup` (`/var/backups/ghostnode`, 14 days); on Pterodactyl the panel's backups cover it. Before changing the data format, run `ghostnode backup` and keep the loader able to read the old format.
 - `store.js` must write atomically (temp file + rename) so a crash never leaves a half-written file.
+- **Codex (owner, 2026-12-04):** Claude stays lead for this repository; Codex works here only as a fallback when Claude's quota is used up (rules in `AGENTS.md`, own `codex/*` branches). Claude reviews and merges Codex branches before anything reaches `main`.
