@@ -307,9 +307,12 @@ function create(core) {
             for (const a of d.autoposts) {
                 if (only && a.id !== only) continue;
                 if (a.paused || (a.next_at || 0) > t) continue;
-                changed = true; a.next_at = t + Math.max(30, a.interval || 240) * 60000;
+                changed = true; a.next_at = t + Math.max(a.kind === 'social' ? 10 : 30, a.interval || 240) * 60000;
                 try {
-                    if (a.kind === 'rss') {
+                    if (a.kind === 'social') {   // 2.11: Reddit/Bluesky/Mastodon/YouTube über die Social-API (social.js)
+                        if (!core.social) throw new Error('Social-Auto-Posts sind nicht eingerichtet.');
+                        sent += await core.social.autopost(gid, a);
+                    } else if (a.kind === 'rss') {
                         const r = await feedFetch(a.url, { timeout: 15000, headers: { 'User-Agent': 'ghostnode-bot (RSS)' } });
                         if (!r.ok) throw new Error('Feed nicht erreichbar (HTTP ' + r.status + ').');
                         const items = rssParse(await r.text()), seen = a.seen || [];
@@ -559,16 +562,29 @@ function create(core) {
             async autoposts({ w, s }) {
                 const n18 = await adult().mayConfigure(s);
                 return { n18, items: aposts(w.gid).filter(a => n18 || !a.rating || a.rating === 'safe').map(a => Object.assign({}, a, { seen: undefined, seen_count: (a.seen || []).length })), hidden: n18 ? 0 : aposts(w.gid).filter(a => a.rating && a.rating !== 'safe').length,
-                    sources: (n18 ? Object.keys(SRC) : SFW.concat(['e926'])).filter((v, i, a) => a.indexOf(v) === i).map(v => [v, SRC[v]]), ratings: n18 ? RATINGS : ['safe'] };
+                    social: core.social && core.social.configured() ? core.social.PLATFORMS : null, sources: (n18 ? Object.keys(SRC) : SFW.concat(['e926'])).filter((v, i, a) => a.indexOf(v) === i).map(v => [v, SRC[v]]), ratings: n18 ? RATINGS : ['safe'] };
             },
             async autopost_save({ w, b, s, who }) {
-                const l = aposts(w.gid), kind = b.kind === 'rss' ? 'rss' : 'images';
+                const l = aposts(w.gid), kind = b.kind === 'rss' ? 'rss' : b.kind === 'social' ? 'social' : 'images';
                 const ch = await needCh(w, b.channel, P.SEND | P.EMBED);
                 const aid = String(b.id || '').replace(/\W/g, '').slice(0, 20), old = l.find(x => x.id === aid);
-                const a = { id: old ? old.id : crypto.randomBytes(4).toString('hex'), name: String(b.name || '').trim().slice(0, 80), kind, channel: ch.id, interval: Math.max(30, Math.min(10080, Math.round(Number(b.interval)) || 240)),
+                const a = { id: old ? old.id : crypto.randomBytes(4).toString('hex'), name: String(b.name || '').trim().slice(0, 80), kind, channel: ch.id, interval: Math.max(kind === 'social' ? 10 : 30, Math.min(10080, Math.round(Number(b.interval)) || 240)),
                     paused: false, last_error: '', last_post: old ? old.last_post || 0 : 0, count: old ? old.count || 0 : 0, seen: [], note: String(b.note || '').trim().slice(0, 300) };
                 if (old && old.site_id) a.site_id = old.site_id;
-                if (kind === 'rss') {
+                if (kind === 'social') {
+                    if (!core.social) bad('Social-Auto-Posts sind nicht eingerichtet.');
+                    let v; try { v = core.social.validate(b); } catch (e) { bad(e.message); }
+                    Object.assign(a, v);
+                    const n18 = a.rating !== 'safe' || (old && old.rating && old.rating !== 'safe');
+                    if (n18) {   // 18+: Recht (live), Server an, Kanal altersbeschränkt – sonst abgelehnt (Tor in adult.js)
+                        if (!(await adult().mayConfigure(s))) bad('🔞 18+-Auto-Posts einstellen geht nur mit Verified 18+ und dem NSFW-Recht der Webseite.');
+                        if (a.rating !== 'safe') { const why = await adult().check(w.gid, { channel: ch.id }); if (why) bad(why); }
+                        adult().audit(w.gid, who, '18+-Auto-Post „' + (a.name || a.source) + '“ gespeichert');
+                    }
+                    let items; try { items = await core.social.feed(a.platform, a.source, a.sort, a.rating !== 'safe'); } catch (e) { bad(e.message); }
+                    if (!a.name) a.name = core.social.PLATFORMS[a.platform] + ': ' + a.source;
+                    a.seen = items.slice(1).map(x => x.id);
+                } else if (kind === 'rss') {
                     a.url = String(b.url || '').trim();
                     if (!/^https?:\/\/[^\s]+$/.test(a.url)) bad('Ungültige Feed-Adresse.');
                     let fe = '';
