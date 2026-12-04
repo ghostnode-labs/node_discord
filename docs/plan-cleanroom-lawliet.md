@@ -19,3 +19,9 @@ Lawliet (github.com/Aninoss/lawliet-bot) ist GPL-3.0 – deshalb wird **kein Cod
 - Zuerst: Reddit/Bluesky/YouTube/X-Feeds und -Befehle über die **GhostNode Social API** (SFW für alle; 🔞 nur über `adult.js`,
   Grauzonen-Quellen nur für die Besitzerin), dann weitere Lawliet-Funktionen nach der Spezifikation.
 - Bann-Ereignisse und Log-Versand der Webseite (Aktionen `ban` und `log` über `siteapi`) kommen im selben Umbau.
+
+## Bestandsschutz (Besitzerin, 2026-12-04)
+- **Alles, was heute im Bot ist, bleibt drin** – keine Funktion, kein Befehl, keine Dashboard-Einstellung wird entfernt oder ersetzt.
+  Neue Funktionen kommen nur dazu; wo sich etwas mit Lawliet-Funktionen überschneidet, wird das Vorhandene erweitert, nicht ausgetauscht.
+- Bestehende Server-Einstellungen in `data/` gelten unverändert weiter (Format nur additiv erweitern, Lader liest das alte Format).
+- Vor dem Umbau: Liste aller heutigen Befehle/Funktionen als Prüfliste; nach dem Umbau muss jeder Punkt noch funktionieren (Tests).
