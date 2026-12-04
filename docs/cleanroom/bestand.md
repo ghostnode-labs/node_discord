@@ -226,6 +226,6 @@ Externe Dienste ohne Webseiten-Schnittstelle (für die Vollständigkeit): Wetter
 
 - Feste Slash-Befehle: **49** (bot 6 · features 18 · extras 7 · clubs 1 · music 2 · website 9 · adult 5 · checkin 1)
 - Dazu dynamisch: eigene Befehle je Server (`/befehl`) und `!`-Befehle
-- Dashboard-Aktionen Server: 58 · Module: 5 + 12 + 5 + 11 + 1
+- Dashboard-Aktionen Server: 53 · Grundrouten 8 · website 12 · adult 5 · checkin 11 · music 2
 - Zeitgesteuerte Abläufe: 7 `setInterval`-Jobs + Gateway/Release-Prüfung
 - Webseiten-Aktionen: 6 eingehend, 13 ausgehend
