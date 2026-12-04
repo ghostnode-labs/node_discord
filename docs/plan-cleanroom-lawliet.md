@@ -22,6 +22,7 @@ Lawliet (github.com/Aninoss/lawliet-bot) ist GPL-3.0 – deshalb wird **kein Cod
 
 ## Bestandsschutz (Besitzerin, 2026-12-04)
 - **Alles, was heute im Bot ist, bleibt drin** – keine Funktion, kein Befehl, keine Dashboard-Einstellung wird entfernt oder ersetzt.
-  Neue Funktionen kommen nur dazu; wo sich etwas mit Lawliet-Funktionen überschneidet, wird das Vorhandene erweitert, nicht ausgetauscht.
+  Neue Funktionen kommen dazu, **vorhandene dürfen verbessert werden** (besser, schneller, mehr Optionen, schöneres Embed) – solange Befehl,
+  Name und bestehende Einstellungen weiter funktionieren; wo sich etwas mit Lawliet-Funktionen überschneidet, wird das Vorhandene verbessert, nicht ausgetauscht.
 - Bestehende Server-Einstellungen in `data/` gelten unverändert weiter (Format nur additiv erweitern, Lader liest das alte Format).
 - Vor dem Umbau: Liste aller heutigen Befehle/Funktionen als Prüfliste; nach dem Umbau muss jeder Punkt noch funktionieren (Tests).
