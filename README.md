@@ -146,6 +146,12 @@ The image is Node.js 22, and no npm packages are installed. The console shows `W
   - *no "Manage Server" right* → you need "Manage Server", "Administrator" or be the owner.
   After inviting the bot or changing roles, click **⟳ Server neu prüfen** – no new sign-in needed.
 
+### New in 2.11.0 – Social feeds (GhostNode Social API)
+- **`/reddit subreddit sortierung [zeitraum]`**: one random post (no repeats) as an embed with a "Noch einer" button and subreddit autocomplete. 🔞 *** only through the single gate in `adult.js`; otherwise `nsfw=0`.
+- **Feed auto-posts** (in the existing auto-post card, next to RSS and image sources): Reddit, Bluesky, Mastodon and YouTube via the Social API; interval from 10 min, de-duplicated by post id, optional own message template (`{title} {url} {author}`).
+- **Setup:** `SOCIALAPI_KEY` (required), `SOCIALAPI_URL` (default `http://127.0.0.1:18094`); optional owner access `SOCIALAPI_OWNER_KEY` + `OWNER_ID` – used only for the bot owner in DMs or on servers she enabled in the dashboard. Keys are never logged.
+- New module `social.js`; tests in `test/social.test.js` (mocked fetch only).
+
 ### New in 2.10.0 – 🛡️ Check-in
 - `/checkin` opens a form (event name, date/time, place, extra info) and posts an embed with the buttons ✅ on time · 🕒 later / on call · ❌ unavailable · 📝 reason / edit. Counts update live; a thread on the post keeps a running summary (and optionally a change log).
 - Dashboard tab „🛡️ Check-ins“: full form (own title/intro, channel, mention role, answer roles, close time, thread name), templates, active check-ins (details, edit, close/reopen, reminder for people who have not answered, delete), CSV export and defaults (channel, check-in role, logging, thread auto-archive).
