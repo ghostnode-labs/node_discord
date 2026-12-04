@@ -3,6 +3,10 @@
 This file holds the details of the 18+ area. The public README only says "🔞 ***".
 The bot never generates sexual content itself. Images only come from the image sources the website already offered (the website keeps its filters, forced blacklist and API keys). Minors are never involved: every member without website "Verified 18+" is excluded everywhere.
 
+### New in 2.11.0
+
+- **Website log (`/siteapi` → `log`) with `nsfw: true`:** posted only when the target channel is age-restricted (Discord `nsfw = true`, read fresh from Discord); otherwise the bot answers `{ "error": "kanal_nicht_18" }` and posts nothing. 18+ entries (stream flag, entry flag `nsfw` or an 18+ area) never show any detail – title and text are only "🔞 ***", in any channel and in the summary embed.
+
 ### New in 2.9.0
 
 - **Verified 18+ only from the own website profile:** the bot keeps asking the website (`verify18`); since website 9.4 it only answers yes for a status the member confirmed on their own GhostNode profile (`me.php#age`). Rejection texts now point there.
