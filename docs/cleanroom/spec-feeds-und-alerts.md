@@ -17,7 +17,7 @@ Bereich: Der Bot postet automatisch neue Inhalte in einen Kanal, zum Beispiel Na
 |---|---|---|---|
 | Alert einrichten (Menü im Kanal) | Pro Kanal einen Alert wählen und im Menü konfigurieren | Menü-geführt; Kanal-Schreib-/Einbettungsrechte nötig | teilweise (Auto-Posts im Dashboard, Tab `autoposts`; kein Chat-Menü) |
 | Automatische Beiträge: Anime-News, Crunchyroll-Releases, Reddit-Beiträge, Twitch-Status | Neues aus Quellen in den Kanal | Quellen-Liste auf der Seite genannt; Details unbekannt | teilweise (RSS-Auto-Posts vorhanden; keine Spezial-Quellen) |
-| Reddit-Alert (eigener Befehl) | Beiträge eines Subreddits posten | Laut Seite **nur Premium** (Pro/Pro+) | fehlt (RSS-Umweg über `/rss` möglich, unsicher) |
+| Reddit-Alert (eigener Befehl) | Beiträge eines Subreddits posten | Laut Seite **nur Premium** (Pro/Pro+) | fehlt (RSS-Umweg über die bestehenden RSS-Auto-Posts möglich, `unsicher`, ob das Reddit-Feed-Format trägt) |
 | Twitch-Status-Alert | Meldung, wenn ein Kanal live geht | Auf Startseite erwähnt; Details unbekannt | fehlt |
 | YouTube-Alert | Neue Videos/Livestreams | keine Details gefunden | fehlt |
 | Alert-Texte anpassen | Eigener Text je Alert | **Premium** | teilweise (Auto-Post-Name/Notiz; kein eigener Text je Alert) |
@@ -44,7 +44,7 @@ Details zu Inhalten mit 18+ folgen in einer separaten, eingeschränkten Spezifik
 
 ## 4. Priorisierte Liste (fehlt / teilweise, Social-API zuerst)
 
-1. **Reddit-Feed** (Social-API, SFW): Beiträge eines Subreddits als Auto-Post. Bei uns teilweise (RSS). Wichtig: Quelle über die GhostNode Social API, nicht direkt; Rechte im Admin-Bereich (`auto-post`).
+1. **Reddit-Feed** (Social-API, SFW): Beiträge eines Subreddits als Auto-Post. Bei uns teilweise (RSS). Wichtig: Quelle über die GhostNode Social API, nicht direkt; Kein Befehl-Umbau nötig, Auto-Post-Art erweitern.
 2. **Twitch-Live-Status** (fehlt): Meldung bei Livegang über Social-API.
 3. **YouTube-Neu-Video/Livestream** (fehlt): Social-API.
 4. **Alert-eigener Text und Limits je Alert** (teilweise): Textvorlage je Auto-Post mit Platzhaltern (`{titel}`, `{link}`), Obergrenze je Server.
@@ -54,6 +54,5 @@ Details zu Inhalten mit 18+ folgen in einer separaten, eingeschränkten Spezifik
 
 ## 5. Zählung
 
-- Lawliet-Features in dieser Datei: 22 (Alerts/Feeds 7, Grundfunktionen 11, Premium/Sonstiges 2 (bewusst offen), NSFW 1 Verweis, plus Hinweise)
-- `vorhanden`: 4 · `teilweise`: 9 · `fehlt`: 8 (ohne Premium-Entscheidungen)
-- Zählung **unvollständig**: Befehlsliste der Webseite nicht lesbar.
+- Zeilen in Abschnitt 1 und 2 (ohne NSFW-Verweis): 17 · `vorhanden`: 4 · `teilweise`: 6 · `fehlt`: 7 (davon 2 bewusst offen: Premium-Stufen, Wirtschafts-Befehle)
+- Zählung **unvollständig** (Befehlsliste der Webseite nicht lesbar): Befehlsliste der Webseite nicht lesbar.
