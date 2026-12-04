@@ -118,6 +118,8 @@ function create(core) {
     }
     const getJson = async (url, ms = 10000) => { const r = await fetchFn(url, { signal: AbortSignal.timeout(ms), headers: { 'User-Agent': 'ghostnode-bot' } }); if (!r.ok) throw new Error('Dienst nicht erreichbar (HTTP ' + r.status + ').'); return r.json(); };
     const off = (gid, name) => gid && W(gid).disabled.includes(name);
+    // 2.11: Banne und Protokoll von der Webseite (sitemod.js)
+    const SM = require('./sitemod').create({ rest, log, store, guard, botId: core.botId, now: core.now, siteGuild: w => siteGuild(w) });
     const siteCall = async (a, data) => { if (!site()) throw new Error('Die Verbindung zur GhostNode-Webseite ist nicht eingerichtet.'); return site().call(a, data || {}); };
 
     // ---------------- Bilder (Quelle: Webseite, dort Filter & Schlüssel) ----------------
@@ -340,6 +342,7 @@ function create(core) {
     function pauseAdult(gid) { let n = 0; for (const g of gid ? [gid] : store.guilds()) { const d = store.get(g); for (const a of d.autoposts || []) if (a.rating && a.rating !== 'safe' && !a.paused) { a.paused = true; a.last_error = '18+ abgeschaltet (Not-Aus).'; n++; } store.save(g); } return n; }
     let lastState = null;
     async function tick(t = now()) {
+        await SM.tick(t).catch(e => log('GhostNode-Banne:', e.message));   // 2.11: befristete Banne aufheben
         const st = await adult().siteState();
         if (lastState !== false && !st.on) pauseAdult();   // Not-Aus der Webseite → alle 18+-Auto-Posts sofort anhalten
         lastState = st.on;
@@ -459,6 +462,8 @@ function create(core) {
                 return { ok: true, channel: c.name };
             }
             case 'import': return importSite(b.data || {}, b.by);
+            case 'ban': return SM.siteBan(b);     // 2.11: Bann/Entbannen von der Webseite (nur GhostNode-Banne)
+            case 'log': return SM.siteLog(b);     // 2.11: Audit/Ereignisse in einen Kanal (18+ nur maskiert, nur altersbeschränkt)
             case 'nsfw_off': { const n = await adult().sitePanic(); const p = pauseAdult(); return { ok: true, roles: n, paused: p }; }
         }
         throw new Error('Unbekannte Aktion.');
@@ -468,7 +473,7 @@ function create(core) {
     function actions(hp) {
         const { need, needCh, assignable, P, bad } = hp;
         const cmdNames = () => new Set(core.commandNames ? core.commandNames() : []);
-        return {
+        return Object.assign(SM.actions(hp), {
             async wsite({ w, s }) {
                 const x = W(w.gid), d = store.get(w.gid), n18 = await adult().mayConfigure(s);
                 return { builtins: COMMANDS.map(c => ({ name: c.name, desc: c.description, nsfw: !!c.nsfw, on: !x.disabled.includes(c.name), uses: x.stats[c.name] || 0 })).filter(c => n18 || !c.nsfw),
@@ -617,10 +622,10 @@ function create(core) {
                 if (op === 'now') { const n = await runAutoposts(now(), a.id); if (!n && a.last_error) bad(a.last_error); return { msg: n + ' Beitrag gesendet.' }; }
                 return { msg: op === 'delete' ? 'Gelöscht.' : 'Geändert.' };
             },
-        };
+        });
     }
 
-    return { COMMANDS, H, EPH, BUILTINS, custom, customDefs, autocomplete, onComponent, quickPanel, panelMessage, tick, runAutoposts, pauseAdult, siteHandle, siteGuild, importSite, actions, sanitize,
+    return { SM, COMMANDS, H, EPH, BUILTINS, custom, customDefs, autocomplete, onComponent, quickPanel, panelMessage, tick, runAutoposts, pauseAdult, siteHandle, siteGuild, importSite, actions, sanitize,
         _test: { calc, parseWhen, rssParse } };
 }
 

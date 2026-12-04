@@ -594,7 +594,7 @@ const ticketCard = () => { const c = G.cfg; return '<div class="card"><h2>🎫 T
 Object.assign(PANES, {
     wbot: () => card('🌐 Standard-Kanal der Webseite', '<div id="wbSite">' + loadingP + '</div>') + card('🧪 Ausprobieren', '<div id="wbTest">' + loadingP + '</div>')
         + card('⚡ Befehle (früher Website-Bot)', '<div id="wbCmds">' + loadingP + '</div>') + card('✨ Eigener Slash-Befehl', '<div id="wbForm">' + loadingP + '</div>')
-        + card('📋 Eigene Slash-Befehle', '<div id="wbCustom">' + loadingP + '</div>', 'sz-xl') + card('📜 Letzte Benutzungen', '<div id="wbLog">' + loadingP + '</div>', 'sz-xl'),
+        + card('📋 Eigene Slash-Befehle', '<div id="wbCustom">' + loadingP + '</div>', 'sz-xl') + card('🔨 GhostNode-Banne', '<div id="wbBan">' + loadingP + '</div>', 'sz-xl') + card('📜 Letzte Benutzungen', '<div id="wbLog">' + loadingP + '</div>', 'sz-xl'),
     roles: () => card('🎭 Rollen-Knöpfe', '<div id="pnList">' + loadingP + '</div>') + card('＋ Rollen-Knöpfe', '<div id="pnForm">' + loadingP + '</div>') + ticketCard(),
     autoposts: () => card('📡 Auto-Posts', '<div id="apList">' + loadingP + '</div>', 'sz-xl') + card('＋ Auto-Post', '<div id="apForm">' + loadingP + '</div>')
         + card('ℹ So funktioniert es', '<p class="muted">Der Bot postet regelmäßig neue Einträge eines RSS-/Atom-Feeds oder ein Bild aus den Bilder-Quellen der Webseite (dort gelten Filter und Sperrliste). Frühestens alle 30 Minuten.</p><p class="hint">Pausieren und Löschen geht immer. 🔞-Quellen sind nur mit 18+-Recht sichtbar und laufen nur in altersbeschränkten Kanälen, wenn 18+ auf dem Server an ist.</p>'),
@@ -620,6 +620,16 @@ Object.assign(SV, {
             fill('#wbTest', '<div class="row"><label class="f"><span>Befehl</span><select id="wbTName">' + testable(r).map(n => '<option>' + esc(n) + '</option>').join('') + '</select></label><label class="f"><span>Optionen</span><input type="text" id="wbTOpt" placeholder="z. B. ausdruck=2^10 oder ort=Hamburg"></label></div><button class="btn sm gold" data-wbtest>Testen</button><div class="prev" id="wbTOut" style="margin-top:10px"><span class="muted">Ohne Nachricht in Discord, ohne Seiteneffekte.</span></div>');
             fill('#wbLog', r.log.length ? '<div class="tw"><table><tr><th>Wann</th><th>Wer</th><th>Was</th><th>Hinweis</th></tr>' + r.log.map(l => '<tr><td>' + esc(dtl(l.at)) + '</td><td>' + esc(l.user) + '</td><td>' + (l.ok ? '✅ ' : '⚠ ') + esc(l.what) + '</td><td class="muted">' + esc(l.note) + '</td></tr>').join('') + '</table></div>' : '<p class="muted">Noch nichts benutzt.</p>');
         }).catch(e => fill('#wbCmds', errHtml(e)));
+        SV.gnban();
+    },
+    gnban() {
+        sapi('gnban').then(r => fill('#wbBan', '<p class="muted">Banne, die das GhostNode-Team auf der Webseite verhängt, gelten immer auf dem Server der Webseite'
+            + (r.site ? ' (das ist dieser Server)' : '') + '. Andere Server übernehmen sie nur mit diesem Schalter. Aufgehoben werden nur Banne von GhostNode – eigene Banne bleiben unberührt.</p>'
+            + '<label class="sw"><input type="checkbox" id="gbOn"' + (r.on ? ' checked' : '') + '> GhostNode-Banne übernehmen</label> <button class="btn gold" data-gbsave>💾 Speichern</button>'
+            + '<p class="hint">Braucht dein Recht „Mitglieder bannen“; der Bot braucht dasselbe Recht und eine Rolle über den betroffenen Mitgliedern.</p>'
+            + (r.last_error ? '<p class="hint" role="alert">⚠ ' + esc(r.last_error) + '</p>' : '')
+            + (r.bans.length ? '<div class="tw"><table><tr><th>Nutzer-ID</th><th>Grund</th><th>Bis</th><th>Referenz</th></tr>' + r.bans.map(x => '<tr><td>' + esc(x.user) + '</td><td>' + esc(x.reason) + '</td><td>' + (x.until ? esc(dtl(x.until * 1000)) : 'dauerhaft') + '</td><td class="muted">' + esc(x.ref) + '</td></tr>').join('') + '</table></div>' : '<p class="muted">Keine GhostNode-Banne auf diesem Server.</p>')))
+            .catch(e => fill('#wbBan', errHtml(e)));
     },
     roles() {
         Promise.all([loadCh(), loadRoles(), sapi('panels')]).then(([, , r]) => { WB.pn = r.panels; pnList(); pnForm(); }).catch(e => fill('#pnList', errHtml(e)));
@@ -785,6 +795,7 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('click', e => {
     const t = e.target, q = s2 => t.closest(s2);
+    if (q('[data-gbsave]')) return act('gnban_cfg', { on: chk('#gbOn') }, () => SV.gnban()).catch(() => {});
     if (q('[data-wbsite]')) return act('wsite_cfg', { site_channel: val('#wbCh'), site_default: chk('#wbDef') }).catch(() => {});
     if (q('[data-wbtog]')) { const b = q('[data-wbtog]'); return act('wsite_cfg', { toggle: b.dataset.wbtog, on: b.dataset.on === '1' }, () => SV.wbot()).catch(() => {}); }
     if (q('[data-wbsrc]')) { const b2 = { sfw_default: val('#wbSfw') }; if ($('#wbNsfw')) b2.nsfw_default = val('#wbNsfw'); return act('wsite_cfg', b2).catch(() => {}); }
