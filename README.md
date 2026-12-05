@@ -146,6 +146,12 @@ The image is Node.js 22, and no npm packages are installed. The console shows `W
   - *no "Manage Server" right* → you need "Manage Server", "Administrator" or be the owner.
   After inviting the bot or changing roles, click **⟳ Server neu prüfen** – no new sign-in needed.
 
+### New in 2.12.0 – 🧱 Server layouts
+- **`/layout export | vorschau | anwenden | rueckgaengig`** and the dashboard tab **🧱 Layout**: describe categories, channels and permissions as JSON (format `ghostnode-discord-layout` v1, see `docs/discord-layout-v1.md`), export the current server, preview every change, apply, and undo the last apply.
+- **Never deletes:** existing channels are matched by name or alias (emoji and separators ignored) and renamed/moved; a backup snapshot is stored before the first change. Undo restores names, positions and permissions and only removes channels the apply created while they are still empty.
+- **Safety:** needs *Manage Channels* + *Manage Roles* and passes the same per-channel and role-order checks as the server tools; layouts with administrative permissions only by the server owner after explicit confirmation; exports contain no IDs and only channels the exporting person can see. 🔞 ***
+- **Marketplace:** layouts can be loaded by id from the website's new marketplace category „🏗 Discord-Layouts“ (signed `layouts.get`), and the bot ships a built-in tidy layout for the GhostNode server (`layouts/ghostnode.json`).
+
 ### New in 2.11.0 – Social feeds, GhostNode bans and website logs
 - **`/reddit subreddit sortierung [zeitraum]`**: one random post (no repeats) as an embed with a "Noch einer" button and subreddit autocomplete. 🔞 *** only through the single gate in `adult.js`; otherwise `nsfw=0`.
 - **Feed auto-posts** (in the existing auto-post card, next to RSS and image sources): Reddit, Bluesky, Mastodon and YouTube via the Social API; interval from 10 min, de-duplicated by post id, optional own message template (`{title} {url} {author}`).
