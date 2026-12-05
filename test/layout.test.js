@@ -520,3 +520,14 @@ test('Gleichzeitiges Anwenden auf demselben Server wird abgewiesen', async () =>
     await assert.rejects(() => m.L.applyLayout(G, w, small(), { confirm: true, who: 'b', adultAllowed: true }), /schon ein Layout-Vorgang/);
     assert.strictEqual((await a).ok, true);
 });
+
+test('Export (Sicherheit): Nicht-Inhaber sehen versteckte Kanäle (z. B. 18+) nicht im Export', async () => {
+    const m = rig({ channels: ghostGuild() });
+    const ownerExp = await m.L.exportGuild(G, await owner(m));
+    const modExp = await m.L.exportGuild(G, await asUser(m, MOD));
+    const names = l => [...l.categories.flatMap(c => [c.name, ...c.channels.map(x => x.name)]), ...l.channels.map(x => x.name)];
+    assert.ok(names(ownerExp.layout).some(n => /NexusAfterDark/.test(n)), 'Inhaber sieht alles');
+    assert.ok(!names(modExp.layout).some(n => /NexusAfterDark|^toys$|^assets$/.test(n)), 'Moderator ohne Zugriff sieht den 18+-Bereich nicht');
+    assert.ok(modExp.notes.some(n => /nicht sehen kannst/.test(n)));
+    assert.strictEqual(modExp.layout.adult, false);
+});

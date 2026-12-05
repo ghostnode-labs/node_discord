@@ -583,7 +583,12 @@ function create(core) {
         if (!hp) throw new Error('Server-Verwaltung nicht verfügbar.');
         if ((w.perm & BIT.ManageChannels) !== BIT.ManageChannels) bad('Dafür fehlt dir in Discord das Recht „Kanäle verwalten“.');
         const st = await loadState(gid, w);
+        // nur, was die Person selbst sehen darf (sonst verrät der Export Namen versteckter Kanäle, z. B. des 18+-Bereichs)
+        const visible = c => (st.chPerm.has(c.id) ? st.chPerm.get(c.id) : 0n) & BIT.ViewChannel;
+        const hidden = w.owner ? 0 : st.channels.filter(c => !visible(c)).length;
+        if (hidden) st.channels = st.channels.filter(c => visible(c));
         const r = exportLayout(st);
+        if (hidden) r.notes.push(hidden + ' Kanäle/Kategorien, die du nicht sehen kannst, sind nicht im Export.');
         const v = validateLayout(r.layout);
         if (!v.ok) r.notes.push('Hinweis: Der Export entspricht nicht ganz dem Format (' + v.errors[0] + ').');
         return { layout: r.layout, notes: r.notes, json: JSON.stringify(r.layout, null, 2), dangerous: v.dangerous, adult: v.adult };
@@ -767,7 +772,7 @@ function create(core) {
         let u; try { u = new URL(String(a.url || '')); } catch (e) { throw userErr('Ungültiger Anhang.'); }
         if (u.protocol !== 'https:' || !/^(cdn\.discordapp\.com|media\.discordapp\.net)$/.test(u.hostname)) throw userErr('Nur Anhänge von Discord werden gelesen.');
         if (Number(a.size) > MAX_BYTES) throw userErr('Die Datei ist größer als 256 KB.');
-        const r = await doFetch(u.href, { signal: AbortSignal.timeout(10000) });
+        const r = await doFetch(u.href, { signal: AbortSignal.timeout(10000), redirect: 'error' });   // keine Weiterleitung zu anderen Hosts
         if (!r.ok) throw userErr('Anhang nicht lesbar (HTTP ' + r.status + ').');
         const txt = await r.text();
         if (Buffer.byteLength(txt, 'utf8') > MAX_BYTES) throw userErr('Die Datei ist größer als 256 KB.');
