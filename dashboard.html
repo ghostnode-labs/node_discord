@@ -210,7 +210,7 @@ async function openGuild(id, t) {
     render(); musicPoll();
 }
 /* Reiter in Gruppen: Server (Verwaltung über den Bot), Schutz, Community (Funktionen des Bots) */
-const NAV = [['Server', [['overview', '📊 Übersicht'], ['msgs', '💬 Nachrichten'], ['sched', '⏰ Geplant'], ['members', '👥 Mitglieder'], ['chans', '🗂 Kanäle & Rollen'], ['sevents', '📅 Events & Kalender'], ['emojis', '😀 Emojis'], ['layout', '🧱 Layout']]],
+const NAV = [['Server', [['overview', '📊 Übersicht'], ['msgs', '💬 Nachrichten'], ['sched', '⏰ Geplant'], ['members', '👥 Mitglieder'], ['chans', '🗂 Kanäle & Rollen'], ['sevents', '📅 Events & Kalender'], ['emojis', '😀 Emojis'], ['layout', '🧱 Layout'], ['devfeed', '🤖 Automatik']]],
     ['Schutz', [['mod', '🛡 Moderation'], ['automod', '🤖 AutoMod']]],
     ['Community', [['welcome', '👋 Willkommen'], ['levels', '📈 Levels'], ['leader', '🏆 Rangliste'], ['roles', '🎭 Rollen & Tickets'], ['cmds', '⌨ Befehle'], ['wbot', '🌐 Website-Befehle'], ['autoposts', '📡 Auto-Posts'], ['events', '🎁 Giveaways & Umfragen'], ['extras', '✨ Extras'], ['music', '🎵 Musik'], ['checkin', '🛡️ Check-ins'], ['misc', '🎂 Sonstiges']]]];
 /* 2.8: Reiter „🔞 18+“ nur für Webseiten-Konten mit Verified 18+ und NSFW-Recht (Ticket-Recht nsfw18; der Bot prüft jede Änderung zusätzlich live) */
@@ -613,6 +613,27 @@ const lyRender = (p, extra) => {
         + (p.notes.length ? '<details><summary>Hinweise (' + p.notes.length + ')</summary><ul>' + p.notes.map(e => '<li>' + esc(e) + '</li>').join('') + '</ul></details>' : '')
         + (extra || ''));
 };
+/* 2.13: Automatik-Kanäle (devfeed.js) – Releases, GitHub-Feed, CI-Status, Server-Status */
+PANES.devfeed = () => card('🤖 Automatik-Kanäle', '<p class="muted">Der Bot postet hier automatisch: neue <b>Releases</b>, <b>GitHub</b>-Aktivität (Commits, Pull Requests, Issues), <b>CI</b>-Ergebnisse (nur Wechsel grün ↔ rot) und den <b>Server-Status</b> der GhostNode-Dienste (nur Änderungen). Beim ersten Durchlauf wird nur gemerkt – es gibt keine Flut alter Beiträge.</p><div id="dfBox">' + loadingP + '</div>', 'sz-xl');
+const dfRender = r => {
+    const kinds = { push: 'Commits', pr: 'Pull Requests', issue: 'Issues' };
+    return '<div class="tw"><table><tr><th>Feed</th><th>Kanal</th><th>An</th><th></th></tr>' + Object.entries(r.feeds).map(([k, f]) => '<tr><td><b>' + esc(f.label) + '</b></td><td><select id="dfCh_' + k + '">' + chOptions(writable, f.channel, '— Kanal wählen —') + '</select></td><td><label class="sw"><input type="checkbox" id="dfOn_' + k + '"' + (f.on ? ' checked' : '') + '> an</label></td><td><button class="btn sm" data-dftest="' + k + '">Test</button></td></tr>').join('') + '</table></div>'
+        + '<div class="row"><label class="f"><span>GitHub-Repos (besitzer/name, je Zeile oder mit Komma)</span><textarea id="dfRepos" rows="4">' + esc(r.repos.join('\n')) + '</textarea></label></div>'
+        + '<p>' + Object.entries(kinds).map(([k, l]) => '<label class="sw"><input type="checkbox" data-dfkind="' + k + '"' + (r.kinds.includes(k) ? ' checked' : '') + '> ' + l + '</label>').join(' ') + '</p>'
+        + '<p><label class="sw"><input type="checkbox" id="dfDm"' + (r.dm_owner ? ' checked' : '') + '> Dem Server-Inhaber per DM Bescheid geben, wenn ein Build rot wird oder ein Dienst ausfällt</label></p>'
+        + '<p class="hint">GitHub wird alle ' + esc(r.interval) + ' min abgefragt' + (r.token ? ' (mit GitHub-Schlüssel).' : ' – ohne Schlüssel erlaubt GitHub nur 60 Abfragen pro Stunde; mit einem Lese-Token als Umgebungsvariable <code>GITHUB_TOKEN</code> geht es alle 5 min.') + (r.last ? ' Letzter Lauf: ' + esc(dtl(r.last.at)) + (r.last.errors && r.last.errors.length ? ' · ⚠ ' + esc(r.last.errors.join(' · ')) : ' ✅') : '') + '</p>'
+        + '<p><button class="btn gold" id="dfSave">Speichern</button></p>';
+};
+SV.devfeed = () => loadCh().then(() => sapi('devfeed_get')).then(r => fill('#dfBox', dfRender(r))).catch(e => fill('#dfBox', errHtml(e)));
+document.addEventListener('click', e => {
+    const t = e.target.closest('#dfSave,[data-dftest]'); if (!t) return;
+    if (t.id === 'dfSave') {
+        const b = { repos: val('#dfRepos'), dm_owner: !!($('#dfDm') || {}).checked, kinds: [...document.querySelectorAll('[data-dfkind]')].filter(x => x.checked).map(x => x.dataset.dfkind) };
+        for (const k of ['releases', 'github', 'ci', 'status']) b[k] = { channel: val('#dfCh_' + k), on: !!($('#dfOn_' + k) || {}).checked };
+        return act('devfeed_set', b, r => { fill('#dfBox', dfRender(r)); toast('✅ Gespeichert'); }).catch(() => {});
+    }
+    act('devfeed_test', { feed: t.dataset.dftest }, () => toast('✅ Testbeitrag gesendet')).catch(() => {});
+});
 SV.layout = () => {
     sapi('layout_info').then(r => {
         LYS.builtins = r.builtins; LYS.last = r.last;

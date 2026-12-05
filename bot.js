@@ -118,6 +118,8 @@ async function restForm(method, route, payload, files) {   // Antwort mit Dateia
     if (!r.ok) throw new Error('Discord ' + method + ' ' + route.split('?')[0] + ': HTTP ' + r.status + (j && j.message ? ' – ' + j.message : '') + discordErrDetail(j));
     return j;
 }
+const DF = require('./devfeed').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store });   // 🤖 Automatik-Kanäle (Releases, GitHub, CI, Status)
+S.extend(DF.actions(S.helpers));
 const LY = require('./layout').create({ rest: (...a) => rest(...a), form: restForm, log: (...a) => log(...a), store, site: SITE, adult: A, roleGuard: RG, server: S, botId: () => BOT_ID, app: CFG.app, voiceCount: (g, c) => X.voiceCount(g, c) });
 COMMANDS.push(...LY.COMMANDS); S.extend(LY.actions(S.helpers));
 const SITE_IN = require('./siteapi').createSiteListener({ secret: env('BOT_SSO_SECRET'), handle: (a, b) => W.siteHandle(a, b), log: (...a) => log(...a) });
@@ -352,6 +354,7 @@ async function start() {
     setInterval(() => S.tick().catch(e => log('Geplante Nachrichten:', e.message)), 30000);
     setInterval(() => W.tick().catch(e => log('Auto-Posts:', e.message)), 60000);
     setInterval(() => A.tick().catch(e => log('18+-Prüfung:', e.message)), 60000);
+    setTimeout(() => DF.tick().catch(e => log('Automatik-Kanäle:', e.message)), 45000); setInterval(() => DF.tick().catch(e => log('Automatik-Kanäle:', e.message)), 60000);
     // Plesk/Passenger beendet Apps ohne Besuch nach einigen Minuten – sich selbst über die öffentliche Adresse wach halten
     const selfUrl = env('KEEPALIVE_URL', env('DASHBOARD_URL') ? env('DASHBOARD_URL').replace(/\/+$/, '') + '/health?keepalive=1' : '');
     if (selfUrl && (process.env.IN_PASSENGER === '1' || typeof PhusionPassenger !== 'undefined') && env('KEEPALIVE', '1') !== '0') {

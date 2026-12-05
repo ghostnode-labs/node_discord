@@ -146,6 +146,17 @@ The image is Node.js 22, and no npm packages are installed. The console shows `W
   - *no "Manage Server" right* → you need "Manage Server", "Administrator" or be the owner.
   After inviting the bot or changing roles, click **⟳ Server neu prüfen** – no new sign-in needed.
 
+### New in 2.13.0 – 🤖 Automatik channels
+- New dashboard tab **"🤖 Automatik"** (`devfeed.js`): per server, four automatic feeds, each with its own channel and on/off switch:
+  - **🚀 Releases** of the configured GitHub repos (release notes shortened, never 18+ lines),
+  - **🐙 GitHub feed**: pushes (compare link; latest commit message when a token is set), pull requests opened/merged/closed, issues opened/closed – at most 5 per repo and round,
+  - **✅ CI status**: GitHub Actions results, only when a workflow switches green ↔ red,
+  - **📡 Server status**: GhostNode services from the website's `status.php?format=json`, only on changes.
+- Optional DM to the **server owner** (Discord's own owner, no IDs stored) when a build turns red or a service goes down.
+- First run only remembers the current state (no flood of old posts); seen IDs are kept per server.
+- GitHub polling is shared by all servers and uses ETags; without a token every 20 min (GitHub allows 60 requests/hour), with an optional read-only `GITHUB_TOKEN` environment variable every 5 min. When GitHub's quota is used up the bot pauses until the reset instead of retrying.
+- Repos are set in the dashboard (default: the GhostNode repos); a "Test" button posts a sample message.
+
 ### New in 2.12.5
 - New built-in layout variant **"GhostNode Dev 🔞"** – 🔞 *** (details only for 18+ in `CHANGELOG-NSFW.md`). The normal "GhostNode Dev" layout is unchanged.
 
