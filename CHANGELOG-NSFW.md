@@ -3,6 +3,10 @@
 This file holds the details of the 18+ area. The public README only says "🔞 ***".
 The bot never generates sexual content itself. Images only come from the image sources the website already offered (the website keeps its filters, forced blacklist and API keys). Minors are never involved: every member without website "Verified 18+" is excluded everywhere.
 
+### New in 2.12.5
+
+- **Built-in layout "GhostNode Dev 🔞"** (`layouts/ghostnode-dev-18.json`): the developer layout plus a hidden category "˚₊‧ 🔞 AFTER DARK ‧₊˚" (updates, 18+ dev, toys, 18+ tests, assets, chat). Every channel is age-restricted (`nsfw: true`), `@everyone` is denied `ViewChannel`, only the server's configured 18+ role (layout key `adult`, no second role is created) can see it. Applying needs the bot's 18+ gate switched on for the server and the dashboard with Verified 18+ + NSFW right (unchanged rules of `adult.js`/`layout.js`). The plain "GhostNode Dev" layout stays free of 18+.
+
 ### New in 2.11.0
 
 - **Website log (`/siteapi` → `log`) with `nsfw: true`:** posted only when the target channel is age-restricted (Discord `nsfw = true`, read fresh from Discord); otherwise the bot answers `{ "error": "kanal_nicht_18" }` and posts nothing. 18+ entries (stream flag, entry flag `nsfw` or an 18+ area) never show any detail – title and text are only "🔞 ***", in any channel and in the summary embed.

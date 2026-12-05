@@ -557,3 +557,14 @@ test('Anwenden: Discord-Rate-Limit (429 mit Wartezeit) wird abgewartet statt abz
     assert.strictEqual(r.record.status, 'done');
     assert.strictEqual(r.record.steps, r.record.total);
 });
+
+test('eingebaute Layouts GhostNode Dev (jugendfrei) und GhostNode Dev 🔞 sind gültig und richtig gekennzeichnet', () => {
+    const sfw = LY.validateLayout(JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'layouts', 'ghostnode-dev.json'), 'utf8')));
+    assert.strictEqual(sfw.ok, true, sfw.errors.join('|')); assert.strictEqual(sfw.adult, false);
+    const l = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'layouts', 'ghostnode-dev-18.json'), 'utf8'));
+    const v = LY.validateLayout(l);
+    assert.strictEqual(v.ok, true, v.errors.join('|')); assert.strictEqual(v.adult, true);
+    const cat = l.categories.find(c => /AFTER DARK/.test(c.name));
+    assert.ok(cat.channels.every(c => c.nsfw === true), 'alle 18+-Kanäle altersbeschränkt');
+    assert.ok(cat.overwrites.some(o => o.role === '@everyone' && o.deny.includes('ViewChannel')) && !cat.overwrites.some(o => o.role === '@everyone' && (o.allow || []).includes('ViewChannel')), '18+ für @everyone unsichtbar');
+});

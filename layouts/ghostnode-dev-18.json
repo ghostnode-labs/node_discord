@@ -1,0 +1,869 @@
+{
+  "format": "ghostnode-discord-layout",
+  "version": 1,
+  "name": "GhostNode Dev 🔞",
+  "description": "Wie „GhostNode Dev“, zusätzlich ein versteckter 18+-Bereich nur für die 18+-Rolle des Servers (altersbeschränkte Kanäle). Nur anwendbar, wenn 18+ auf dem Server freigeschaltet ist.",
+  "author": "GhostNode Labs",
+  "adult": true,
+  "roles": [
+    {
+      "key": "sep-team",
+      "name": "‧₊˚ ━━ TEAM ━━ ˚₊‧",
+      "color": "#1c2636",
+      "hoist": false,
+      "mentionable": false,
+      "permissions": []
+    },
+    {
+      "key": "mod",
+      "name": "🛡 Dev-Moderator",
+      "color": "#f3c262",
+      "hoist": true,
+      "mentionable": false,
+      "permissions": [
+        "ManageMessages"
+      ]
+    },
+    {
+      "key": "team",
+      "name": "🧑‍💻 Core-Team",
+      "color": "#38d5e6",
+      "hoist": true,
+      "mentionable": true,
+      "permissions": []
+    },
+    {
+      "key": "sep-dev",
+      "name": "‧₊˚ ━━ ENTWICKLUNG ━━ ˚₊‧",
+      "color": "#1c2636",
+      "hoist": false,
+      "mentionable": false,
+      "permissions": []
+    },
+    {
+      "key": "contrib",
+      "name": "🔧 Contributor",
+      "color": "#7ee0a0",
+      "hoist": true,
+      "mentionable": true,
+      "permissions": []
+    },
+    {
+      "key": "tester",
+      "name": "🧪 Beta-Tester",
+      "color": "#c79bff",
+      "hoist": true,
+      "mentionable": true,
+      "permissions": []
+    },
+    {
+      "key": "plugin",
+      "name": "🧩 Plugin-Entwickler",
+      "color": "#ff9fbf",
+      "hoist": false,
+      "mentionable": true,
+      "permissions": []
+    },
+    {
+      "key": "adult",
+      "name": "🔞 18+",
+      "color": "#ff6b6b",
+      "hoist": false,
+      "mentionable": false,
+      "permissions": []
+    }
+  ],
+  "categories": [
+    {
+      "name": "˚₊‧ 📡 INFO ‧₊˚",
+      "aliases": [
+        "Info",
+        "Start",
+        "Willkommen",
+        "📢・Info"
+      ],
+      "overwrites": [
+        {
+          "role": "@everyone",
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+            "AddReactions"
+          ],
+          "deny": [
+            "SendMessages",
+            "SendMessagesInThreads",
+            "CreatePublicThreads",
+            "CreatePrivateThreads"
+          ]
+        },
+        {
+          "role": "team",
+          "allow": [
+            "SendMessages"
+          ],
+          "deny": []
+        }
+      ],
+      "channels": [
+        {
+          "name": "✧👋┃willkommen",
+          "type": "text",
+          "aliases": [
+            "welcome",
+            "willkommen",
+            "👋・willkommen"
+          ],
+          "topic": "Willkommen im GhostNode-Entwicklerserver – wer wir sind und wie du mitmachst.",
+          "sync": true
+        },
+        {
+          "name": "✧📜┃regeln",
+          "type": "text",
+          "aliases": [
+            "regeln",
+            "rules",
+            "📜・regeln"
+          ],
+          "topic": "Regeln, Verhaltenskodex und Lizenz (AGPL-3.0-only). Keine Zugangsdaten, Tokens oder Passwörter posten.",
+          "sync": true
+        },
+        {
+          "name": "✧📣┃ankündigungen",
+          "type": "announcement",
+          "aliases": [
+            "ankündigungen",
+            "announcements",
+            "news",
+            "📣・ankündigungen"
+          ],
+          "topic": "Wichtige Neuigkeiten aus der Entwicklung.",
+          "sync": true
+        },
+        {
+          "name": "✧🗺┃roadmap",
+          "type": "text",
+          "aliases": [
+            "roadmap",
+            "🗺・roadmap"
+          ],
+          "topic": "Was als Nächstes kommt – Stand der Roadmap von ghostnode-labs.dev.",
+          "sync": true
+        },
+        {
+          "name": "✧🔗┃links",
+          "type": "text",
+          "aliases": [
+            "links",
+            "ressourcen",
+            "🔗・links"
+          ],
+          "topic": "Webseite, GitHub, Doku, Marktplatz, Status-Seite, API-Doku.",
+          "sync": true
+        }
+      ]
+    },
+    {
+      "name": "˚₊‧ 👻 COMMUNITY ‧₊˚",
+      "aliases": [
+        "Allgemein",
+        "Community",
+        "💬・Community"
+      ],
+      "overwrites": [
+        {
+          "role": "@everyone",
+          "allow": [
+            "ViewChannel",
+            "SendMessages",
+            "ReadMessageHistory",
+            "AddReactions",
+            "EmbedLinks",
+            "AttachFiles",
+            "SendMessagesInThreads",
+            "CreatePublicThreads"
+          ],
+          "deny": []
+        }
+      ],
+      "channels": [
+        {
+          "name": "✧💬┃allgemein",
+          "type": "text",
+          "aliases": [
+            "allgemein",
+            "chat",
+            "general",
+            "💬・allgemein"
+          ],
+          "topic": "Plaudern rund um GhostNode und Entwicklung.",
+          "sync": true
+        },
+        {
+          "name": "✧🙋┃hilfe",
+          "type": "forum",
+          "aliases": [
+            "help",
+            "hilfe",
+            "support",
+            "🙋・hilfe"
+          ],
+          "topic": "Fragen zum Einrichten, Bauen und Benutzen – ein Beitrag pro Frage.",
+          "sync": true
+        },
+        {
+          "name": "✧💡┃ideen",
+          "type": "forum",
+          "aliases": [
+            "feedback",
+            "ideas",
+            "ideen",
+            "vorschläge",
+            "💡・ideen"
+          ],
+          "topic": "Feature-Ideen und Wünsche – gern mit Anwendungsfall.",
+          "sync": true
+        },
+        {
+          "name": "✧🎨┃showcase",
+          "type": "text",
+          "aliases": [
+            "showcase",
+            "zeigen",
+            "🎨・showcase"
+          ],
+          "topic": "Zeig, was du mit GhostNode, VRC Nexus, Plugins oder Unity-Tools gebaut hast.",
+          "slowmode": 30,
+          "sync": false,
+          "overwrites": [
+            {
+              "role": "@everyone",
+              "allow": [
+                "ViewChannel",
+                "SendMessages",
+                "ReadMessageHistory",
+                "AddReactions",
+                "EmbedLinks",
+                "AttachFiles"
+              ],
+              "deny": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "˚₊‧ 🛠 ENTWICKLUNG ‧₊˚",
+      "aliases": [
+        "Dev",
+        "Development",
+        "Entwicklung",
+        "🛠・Entwicklung"
+      ],
+      "overwrites": [
+        {
+          "role": "@everyone",
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+            "AddReactions"
+          ],
+          "deny": [
+            "SendMessages"
+          ]
+        },
+        {
+          "role": "team",
+          "allow": [
+            "SendMessages",
+            "SendMessagesInThreads",
+            "CreatePublicThreads",
+            "EmbedLinks",
+            "AttachFiles"
+          ],
+          "deny": []
+        },
+        {
+          "role": "contrib",
+          "allow": [
+            "SendMessages",
+            "SendMessagesInThreads",
+            "CreatePublicThreads",
+            "EmbedLinks",
+            "AttachFiles"
+          ],
+          "deny": []
+        }
+      ],
+      "channels": [
+        {
+          "name": "✧🖥┃vrc・nexus",
+          "type": "text",
+          "aliases": [
+            "desktop",
+            "nexus",
+            "vrc-nexus",
+            "🖥・vrc-nexus"
+          ],
+          "topic": "Desktop-App (Electron): backend/, renderer/, SteamVR-Helfer, OSC.",
+          "sync": true
+        },
+        {
+          "name": "✧📱┃android・uhr",
+          "type": "text",
+          "aliases": [
+            "android",
+            "android-und-uhr",
+            "uhr",
+            "wear",
+            "📱・android-und-uhr"
+          ],
+          "topic": "Android-App, Wear-OS-App, Zifferblatt, Admin-Apps.",
+          "sync": true
+        },
+        {
+          "name": "✧🌐┃webseite",
+          "type": "text",
+          "aliases": [
+            "web",
+            "webseite",
+            "website",
+            "🌐・webseite"
+          ],
+          "topic": "ghostnode-labs.dev: PHP, SQLite/MySQL, Root-Script, Social API.",
+          "sync": true
+        },
+        {
+          "name": "✧🤖┃discord・bot",
+          "type": "text",
+          "aliases": [
+            "bot",
+            "discord-bot",
+            "🤖・discord-bot"
+          ],
+          "topic": "GhostNode-Bot: Befehle, Dashboard, Layouts.",
+          "sync": true
+        },
+        {
+          "name": "✧🎯┃d2・nexus",
+          "type": "text",
+          "aliases": [
+            "d2-nexus",
+            "destiny",
+            "🎯・d2-nexus"
+          ],
+          "topic": "D2 Nexus – Destiny-2-Begleiter.",
+          "sync": true
+        },
+        {
+          "name": "✧🧱┃unity・tools",
+          "type": "text",
+          "aliases": [
+            "unity",
+            "unity-tools",
+            "🧱・unity-tools"
+          ],
+          "topic": "Unity-Editor-Helfer für Avatar- und Welt-Creator.",
+          "sync": true
+        },
+        {
+          "name": "✧🧩┃plugins",
+          "type": "forum",
+          "aliases": [
+            "nxp",
+            "plugins",
+            "🧩・plugins"
+          ],
+          "topic": "Plugins (.nxp) für VRC Nexus und D2 Nexus – je Plugin ein Beitrag.",
+          "sync": false,
+          "overwrites": [
+            {
+              "role": "@everyone",
+              "allow": [
+                "ViewChannel",
+                "ReadMessageHistory",
+                "AddReactions"
+              ],
+              "deny": [
+                "SendMessages"
+              ]
+            },
+            {
+              "role": "plugin",
+              "allow": [
+                "SendMessages",
+                "SendMessagesInThreads",
+                "CreatePublicThreads",
+                "EmbedLinks",
+                "AttachFiles"
+              ],
+              "deny": []
+            },
+            {
+              "role": "team",
+              "allow": [
+                "SendMessages",
+                "SendMessagesInThreads",
+                "CreatePublicThreads",
+                "EmbedLinks",
+                "AttachFiles"
+              ],
+              "deny": []
+            },
+            {
+              "role": "contrib",
+              "allow": [
+                "SendMessages",
+                "SendMessagesInThreads",
+                "CreatePublicThreads",
+                "EmbedLinks",
+                "AttachFiles"
+              ],
+              "deny": []
+            }
+          ]
+        },
+        {
+          "name": "✧🔌┃api・integration",
+          "type": "text",
+          "aliases": [
+            "api",
+            "api-und-integration",
+            "🔌・api-und-integration"
+          ],
+          "topic": "Web-API, Client-API (WebSocket), Stream Deck, Twitch-Extension.",
+          "sync": true
+        },
+        {
+          "name": "✧🎨┃design",
+          "type": "text",
+          "aliases": [
+            "design",
+            "ui",
+            "🎨・design"
+          ],
+          "topic": "UI/UX: 4-Spalten-Raster, Themes (GhostNode/Warm), Barrierefreiheit.",
+          "sync": true
+        }
+      ]
+    },
+    {
+      "name": "˚₊‧ 🧪 TESTS ‧₊˚",
+      "aliases": [
+        "Beta",
+        "QA",
+        "Tests",
+        "🧪・Tests"
+      ],
+      "overwrites": [
+        {
+          "role": "@everyone",
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory"
+          ],
+          "deny": [
+            "SendMessages"
+          ]
+        },
+        {
+          "role": "tester",
+          "allow": [
+            "SendMessages",
+            "SendMessagesInThreads",
+            "CreatePublicThreads",
+            "AttachFiles",
+            "EmbedLinks"
+          ],
+          "deny": []
+        },
+        {
+          "role": "team",
+          "allow": [
+            "SendMessages",
+            "SendMessagesInThreads",
+            "CreatePublicThreads",
+            "AttachFiles",
+            "EmbedLinks"
+          ],
+          "deny": []
+        }
+      ],
+      "channels": [
+        {
+          "name": "✧🐞┃bug・reports",
+          "type": "forum",
+          "aliases": [
+            "bug-reports",
+            "bugs",
+            "fehler",
+            "🐞・bug-reports"
+          ],
+          "topic": "Ein Beitrag pro Fehler: Version, Schritte, erwartet/passiert, Log (ohne Tokens!).",
+          "sync": false,
+          "overwrites": [
+            {
+              "role": "@everyone",
+              "allow": [
+                "ViewChannel",
+                "ReadMessageHistory",
+                "SendMessages",
+                "SendMessagesInThreads",
+                "CreatePublicThreads",
+                "AttachFiles"
+              ],
+              "deny": []
+            }
+          ]
+        },
+        {
+          "name": "✧🧪┃beta・test",
+          "type": "text",
+          "aliases": [
+            "beta",
+            "beta-test",
+            "🧪・beta-test"
+          ],
+          "topic": "Neue Test-Versionen ausprobieren und Rückmeldung geben.",
+          "sync": true
+        },
+        {
+          "name": "✧📦┃test・builds",
+          "type": "text",
+          "aliases": [
+            "builds",
+            "test-builds",
+            "📦・test-builds"
+          ],
+          "topic": "Download-Links zu Test-Builds (nur von GitHub-Releases).",
+          "sync": true
+        }
+      ]
+    },
+    {
+      "name": "˚₊‧ 🤖 AUTOMATIK ‧₊˚",
+      "aliases": [
+        "Automatik",
+        "Bots",
+        "Feeds",
+        "🤖・Automatik"
+      ],
+      "overwrites": [
+        {
+          "role": "@everyone",
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+            "AddReactions"
+          ],
+          "deny": [
+            "SendMessages",
+            "SendMessagesInThreads",
+            "CreatePublicThreads",
+            "CreatePrivateThreads"
+          ]
+        }
+      ],
+      "channels": [
+        {
+          "name": "✧🚀┃releases",
+          "type": "announcement",
+          "aliases": [
+            "release-feed",
+            "releases",
+            "🚀・releases"
+          ],
+          "topic": "Automatische Release-Beiträge (VRC Nexus, D2 Nexus, Bot, Apps).",
+          "sync": true
+        },
+        {
+          "name": "✧🐙┃github・feed",
+          "type": "text",
+          "aliases": [
+            "commits",
+            "github",
+            "github-feed",
+            "🐙・github-feed"
+          ],
+          "topic": "Commits, Pull Requests und Issues aus den GhostNode-Repos.",
+          "sync": true
+        },
+        {
+          "name": "✧✅┃ci・status",
+          "type": "text",
+          "aliases": [
+            "builds-status",
+            "ci",
+            "ci-status",
+            "✅・ci-status"
+          ],
+          "topic": "Ergebnisse der GitHub-Actions-Builds.",
+          "sync": true
+        },
+        {
+          "name": "✧📡┃server・status",
+          "type": "text",
+          "aliases": [
+            "server-status",
+            "status",
+            "📡・server-status"
+          ],
+          "topic": "Status der GhostNode-Dienste (Webseite, Mail, Social API, nexus-live).",
+          "sync": true
+        }
+      ]
+    },
+    {
+      "name": "˚₊‧ 🎧 VOICE ‧₊˚",
+      "aliases": [
+        "Sprachkanäle",
+        "Voice",
+        "🔊・Voice"
+      ],
+      "overwrites": [
+        {
+          "role": "@everyone",
+          "allow": [
+            "ViewChannel",
+            "Connect",
+            "Speak",
+            "Stream",
+            "UseVAD"
+          ],
+          "deny": []
+        }
+      ],
+      "channels": [
+        {
+          "name": "✧ 🎧 ┃ Dev-Talk",
+          "type": "voice",
+          "aliases": [
+            "Dev-Talk",
+            "dev talk",
+            "🎧・Dev-Talk"
+          ],
+          "user_limit": 0,
+          "sync": true
+        },
+        {
+          "name": "✧ 👥 ┃ Pair-Programming",
+          "type": "voice",
+          "aliases": [
+            "Pair-Programming",
+            "pair",
+            "👥・Pair-Programming"
+          ],
+          "user_limit": 4,
+          "sync": true
+        },
+        {
+          "name": "✧ 📺 ┃ Live-Coding",
+          "type": "stage",
+          "aliases": [
+            "Live-Coding",
+            "stream",
+            "📺・Live-Coding"
+          ],
+          "sync": true
+        },
+        {
+          "name": "✧ 💤 ┃ AFK",
+          "type": "voice",
+          "aliases": [
+            "AFK",
+            "💤・AFK"
+          ],
+          "user_limit": 0,
+          "sync": true
+        }
+      ]
+    },
+    {
+      "name": "˚₊‧ 🔞 AFTER DARK ‧₊˚",
+      "aliases": [
+        "After Dark",
+        "NexusAfterDark",
+        "18+",
+        "🔞・NexusAfterDark"
+      ],
+      "overwrites": [
+        {
+          "role": "@everyone",
+          "allow": [],
+          "deny": [
+            "ViewChannel"
+          ]
+        },
+        {
+          "role": "adult",
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+            "SendMessages",
+            "AddReactions",
+            "EmbedLinks",
+            "AttachFiles"
+          ],
+          "deny": []
+        }
+      ],
+      "channels": [
+        {
+          "name": "✧🔔┃updates",
+          "type": "text",
+          "aliases": [
+            "update",
+            "updates",
+            "🔔・update"
+          ],
+          "nsfw": true,
+          "topic": "Neuigkeiten zu den 18+-Funktionen.",
+          "sync": true
+        },
+        {
+          "name": "✧🛠┃18・dev",
+          "type": "text",
+          "aliases": [
+            "18-dev",
+            "nsfw-dev"
+          ],
+          "nsfw": true,
+          "topic": "Entwicklung der 18+-Funktionen (Galerie, Toy-Bridge, Bot-18+).",
+          "sync": true
+        },
+        {
+          "name": "✧🎛┃toys",
+          "type": "text",
+          "aliases": [
+            "toys",
+            "🎛・toys"
+          ],
+          "nsfw": true,
+          "topic": "Toy-Steuerung, Buttplug, Tests mit eigener Hardware.",
+          "sync": true
+        },
+        {
+          "name": "✧🧪┃18・tests",
+          "type": "text",
+          "aliases": [
+            "18-tests",
+            "nsfw-tests"
+          ],
+          "nsfw": true,
+          "topic": "Fehler und Tests aus dem 18+-Bereich.",
+          "sync": true
+        },
+        {
+          "name": "✧📦┃assets",
+          "type": "text",
+          "aliases": [
+            "assets",
+            "📦・assets"
+          ],
+          "nsfw": true,
+          "topic": "Assets und Material für 18+-Projekte.",
+          "sync": true
+        },
+        {
+          "name": "✧💬┃after・dark",
+          "type": "text",
+          "aliases": [
+            "after-dark",
+            "nsfw-chat"
+          ],
+          "nsfw": true,
+          "topic": "Chat für Erwachsene.",
+          "sync": true
+        }
+      ]
+    },
+    {
+      "name": "˚₊‧ 🔒 TEAM ‧₊˚",
+      "aliases": [
+        "Intern",
+        "Staff",
+        "Team",
+        "🔒・Team"
+      ],
+      "overwrites": [
+        {
+          "role": "@everyone",
+          "allow": [],
+          "deny": [
+            "ViewChannel"
+          ]
+        },
+        {
+          "role": "team",
+          "allow": [
+            "ViewChannel",
+            "SendMessages",
+            "ReadMessageHistory",
+            "Connect",
+            "Speak",
+            "AttachFiles",
+            "EmbedLinks"
+          ],
+          "deny": []
+        },
+        {
+          "role": "mod",
+          "allow": [
+            "ViewChannel",
+            "SendMessages",
+            "ReadMessageHistory",
+            "Connect",
+            "Speak"
+          ],
+          "deny": []
+        }
+      ],
+      "channels": [
+        {
+          "name": "✧🗨┃team・chat",
+          "type": "text",
+          "aliases": [
+            "intern",
+            "team-chat",
+            "🗨・team-chat"
+          ],
+          "topic": "Interner Austausch des Core-Teams.",
+          "sync": true
+        },
+        {
+          "name": "✧🗂┃planung",
+          "type": "text",
+          "aliases": [
+            "planning",
+            "planung",
+            "🗂・planung"
+          ],
+          "topic": "Planung, Prioritäten, Release-Termine.",
+          "sync": true
+        },
+        {
+          "name": "✧🛡┃mod・log",
+          "type": "text",
+          "aliases": [
+            "mod-log",
+            "modlog",
+            "🛡・mod-log"
+          ],
+          "topic": "Moderations-Protokoll des Bots.",
+          "sync": true
+        },
+        {
+          "name": "✧ 🔐 ┃ Team-Call",
+          "type": "voice",
+          "aliases": [
+            "Team-Call",
+            "🔐・Team-Call"
+          ],
+          "user_limit": 0,
+          "sync": true
+        }
+      ]
+    }
+  ],
+  "channels": []
+}
