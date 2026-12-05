@@ -97,6 +97,18 @@ S.extend(W.actions(S.helpers)); S.extend(A.actions(S.helpers));
 const CK = require('./checkin').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store });
 COMMANDS.push(...CK.COMMANDS); S.extend(CK.actions(S.helpers));
 COMMANDS.push(...SO.COMMANDS); S.extend(SO.actions(S.helpers));
+// 2.12: Server-Layouts (/layout, Dashboard-Reiter „🧱 Layout“): JSON-Layouts prüfen, Vorschau, anwenden mit Sicherung, rückgängig
+async function restForm(method, route, payload, files) {   // Antwort mit Dateianhang (multipart)
+    const fd = new FormData();
+    fd.append('payload_json', JSON.stringify(payload));
+    (files || []).forEach((f, i) => fd.append('files[' + i + ']', new Blob([f.data], { type: f.type || 'application/octet-stream' }), f.name));
+    const r = await fetch(CFG.api + route, { method, headers: { Authorization: 'Bot ' + CFG.token, 'User-Agent': 'DiscordBot (ghostnode, 1.0)' }, body: fd, signal: AbortSignal.timeout(20000) });
+    const j = await r.json().catch(() => null);
+    if (!r.ok) throw new Error('Discord ' + method + ' ' + route.split('?')[0] + ': HTTP ' + r.status + (j && j.message ? ' – ' + j.message : ''));
+    return j;
+}
+const LY = require('./layout').create({ rest: (...a) => rest(...a), form: restForm, log: (...a) => log(...a), store, site: SITE, adult: A, roleGuard: RG, server: S, botId: () => BOT_ID, app: CFG.app, voiceCount: (g, c) => X.voiceCount(g, c) });
+COMMANDS.push(...LY.COMMANDS); S.extend(LY.actions(S.helpers));
 const SITE_IN = require('./siteapi').createSiteListener({ secret: env('BOT_SSO_SECRET'), handle: (a, b) => W.siteHandle(a, b), log: (...a) => log(...a) });
 const getJson = async (url, ms = 8000) => { const r = await fetch(url, { signal: AbortSignal.timeout(ms), headers: { 'User-Agent': 'ghostnode-bot' } }); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); };
 /** Versionsnummer aus dem Tag – ab VRC Nexus „10“ als Datum angezeigt (intern 2026.1127.1 → v2026.11.27.1) */
@@ -192,6 +204,7 @@ async function onInteraction(it) {
         const cid = String(it.data.custom_id || '');
         if (cid.startsWith('m|')) return answer(it, 'noch-eins', async () => (await W.onComponent(it)).data, false);   // Bild holen kann dauern → ggf. aufschieben
         if (cid.startsWith('sr|')) return answer(it, 'reddit', async () => (await SO.onComponent(it)).data, false);
+        if (cid.startsWith('ly:')) return LY.onComponent(it).catch(e => log('Layout:', e.message));   // antwortet selbst (aufgeschoben)
         if (cid.startsWith('ck:')) { try { res = await CK.onComponent(it); } catch (e) { log('Check-in:', e.message); res = { type: 4, data: { content: '⚠ Check-in gerade nicht möglich.', flags: 64 } }; } return rest('POST', '/interactions/' + it.id + '/' + it.token + '/callback', res); }
         try { res = cid.startsWith('mu:') ? await M.onComponent(it) : cid.startsWith('gx:') ? await X.onComponent(it) : cid.startsWith('rp:') ? await W.onComponent(it) : cid.startsWith('ad:') ? await A.onComponent(it) : await F.onComponent(it); } catch (e) { log('Knopf:', e.message); res = { type: 4, data: { content: '⚠ ' + e.message.replace(/^Discord \S+ \S+: /, ''), flags: 64 } }; }
         return rest('POST', '/interactions/' + it.id + '/' + it.token + '/callback', res);
@@ -206,6 +219,7 @@ async function onInteraction(it) {
     let raw = it.data.options || [], subName = '';
     if (raw[0] && raw[0].type === 1) { subName = raw[0].name; raw = raw[0].options || []; }
     const opts = Object.fromEntries(raw.map(o => [o.name, o.value]));
+    if (name === 'layout') return LY.onCommand(it, subName, opts, it.data.resolved).catch(e => log('Layout:', e.message));   // antwortet selbst (Datei-Antwort, immer aufgeschoben + nur für dich sichtbar)
     if (name === 'reddit') return answer(it, name, () => SO.H.reddit(it, opts), false);   // auch in Direktnachrichten (nur Besitzerin)
     if (F.H[name]) {
         if (!it.guild_id) return rest('POST', '/interactions/' + it.id + '/' + it.token + '/callback', { type: 4, data: { content: 'Dieser Befehl geht nur auf Servern.', flags: 64 } });
@@ -346,7 +360,7 @@ async function start() {
 }
 
 if (process.env.BOT_NO_AUTOSTART !== '1') start();
-module.exports = { CFG, COMMANDS, HANDLERS, F, C, M, X, S, A, W, CK, SO, SITE_IN, registerGuild, store, botGuilds, Gateway, onInteraction, checkRelease, registerCommands, firstHeartRate, start };
+module.exports = { CFG, COMMANDS, HANDLERS, F, C, M, X, S, A, W, CK, SO, LY, SITE_IN, registerGuild, store, botGuilds, Gateway, onInteraction, checkRelease, registerCommands, firstHeartRate, start };
 
 /** HOST (optional): z. B. 127.0.0.1 hinter einem Reverse-Proxy (ghostnode-root.sh); ohne HOST wie bisher auf allen Adressen (Plesk/Passenger) */
 function listenArgs(port) { return process.env.HOST ? [port, process.env.HOST] : [port]; }

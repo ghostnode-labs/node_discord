@@ -210,7 +210,7 @@ async function openGuild(id, t) {
     render(); musicPoll();
 }
 /* Reiter in Gruppen: Server (Verwaltung über den Bot), Schutz, Community (Funktionen des Bots) */
-const NAV = [['Server', [['overview', '📊 Übersicht'], ['msgs', '💬 Nachrichten'], ['sched', '⏰ Geplant'], ['members', '👥 Mitglieder'], ['chans', '🗂 Kanäle & Rollen'], ['sevents', '📅 Events & Kalender'], ['emojis', '😀 Emojis']]],
+const NAV = [['Server', [['overview', '📊 Übersicht'], ['msgs', '💬 Nachrichten'], ['sched', '⏰ Geplant'], ['members', '👥 Mitglieder'], ['chans', '🗂 Kanäle & Rollen'], ['sevents', '📅 Events & Kalender'], ['emojis', '😀 Emojis'], ['layout', '🧱 Layout']]],
     ['Schutz', [['mod', '🛡 Moderation'], ['automod', '🤖 AutoMod']]],
     ['Community', [['welcome', '👋 Willkommen'], ['levels', '📈 Levels'], ['leader', '🏆 Rangliste'], ['roles', '🎭 Rollen & Tickets'], ['cmds', '⌨ Befehle'], ['wbot', '🌐 Website-Befehle'], ['autoposts', '📡 Auto-Posts'], ['events', '🎁 Giveaways & Umfragen'], ['extras', '✨ Extras'], ['music', '🎵 Musik'], ['checkin', '🛡️ Check-ins'], ['misc', '🎂 Sonstiges']]]];
 /* 2.8: Reiter „🔞 18+“ nur für Webseiten-Konten mit Verified 18+ und NSFW-Recht (Ticket-Recht nsfw18; der Bot prüft jede Änderung zusätzlich live) */
@@ -584,6 +584,73 @@ const amExtra = () => card('🛡 Discord-AutoMod-Regeln', '<p class="muted">Rege
         + '<div data-amf="1"><label class="f"><span>Wörter (eins pro Zeile oder mit Komma; * als Platzhalter)</span><textarea id="amKw" rows="3"></textarea></label></div><div data-amf="4" hidden>' + [[1, 'Beleidigungen'], [2, 'Sexuelle Inhalte'], [3, 'Hassrede']].map(([v, l]) => '<label class="sw"><input type="checkbox" data-amp="' + v + '" checked> ' + l + '</label>').join('') + '</div>'
         + '<div data-amf="5" hidden><label class="f"><span>Maximal erlaubte Erwähnungen pro Nachricht</span><input type="number" id="amMl" min="1" max="50" value="5"></label></div>'
         + '<label class="f"><span>Hinweis an die Person</span><input type="text" id="amMsg" maxlength="150" placeholder="Diese Nachricht wurde blockiert."></label><div class="row"><label class="f"><span>Meldung in Kanal</span><select id="amAlert"><option value="">— keine —</option></select></label><label class="f"><span>Timeout</span><select id="amTo"><option value="0">kein Timeout</option><option value="1">1 Minute</option><option value="10">10 Minuten</option><option value="60">1 Stunde</option><option value="1440">1 Tag</option></select></label></div><div class="ctl"><button class="btn" data-amcreate>＋ Regel erstellen</button></div>');
+
+/* ---------- 2.12 Server-Layouts (layout.js): Export, Vorschau, Anwenden mit Bestätigung, Rückgängig ---------- */
+const LYS = { builtins: [], last: null, plan: null };
+PANES.layout = () => card('🧱 Layout', '<p class="muted">Ein Layout ist eine JSON-Datei mit Kategorien, Kanälen und Rechten. Bestehende Kanäle werden über ihren Namen (oder frühere Namen) erkannt und nur umbenannt/verschoben – <b>es wird nie etwas gelöscht</b>. Vor dem Anwenden wird eine Sicherung gespeichert.</p>'
+    + '<div class="tools"><button class="btn sm" data-lyexport>⬇ Server exportieren</button></div><label class="f"><span>Layout-Datei laden (.json, höchstens 256 KB)</span><input type="file" id="lyFile" accept="application/json,.json"></label>'
+    + '<label class="f"><span>Layout (JSON einfügen oder Datei laden)</span><textarea id="lyJson" rows="9" spellcheck="false" placeholder="{ &quot;format&quot;: &quot;ghostnode-discord-layout&quot;, … }"></textarea></label>'
+    + '<div class="row"><label class="f"><span>Marktplatz-ID (optional)</span><input type="text" id="lyId" maxlength="64" placeholder="z. B. ghostnode-standard"></label>'
+    + '<label class="f"><span>Modus</span><select id="lyMode"><option value="normal">normal – übrige Kanäle bleiben</option><option value="aufraeumen">aufräumen – übrige Kanäle ins Archiv</option></select></label></div>'
+    + '<div class="ctl"><button class="btn sm" data-lyprev>👁 Vorschau</button><button class="btn sm gold" data-lyapply>✅ Anwenden …</button><button class="btn sm red" data-lyundo>↩ Rückgängig</button></div>'
+    + '<div id="lyOut" aria-live="polite"></div>', 'sz-l')
+    + card('Fertige Layouts', '<div id="lyBuiltin">' + loadingP + '</div>', 'sz-s')
+    + card('Letztes Anwenden', '<div id="lyLast">' + loadingP + '</div>', 'sz-s');
+const lyBody = () => {
+    const id = val('#lyId').trim(), json = val('#lyJson').trim(), b = { mode: val('#lyMode') };
+    if (LYS.builtinPick && !json && !id) b.builtin = LYS.builtinPick; else if (id) b.id = id; else if (json) b.json = json; else return null;
+    return b;
+};
+const lyRender = (p, extra) => {
+    LYS.plan = p;
+    fill('#lyOut', '<h3>' + (p.ok ? '👁 Vorschau „' + esc(p.name) + '“' : '⛔ „' + esc(p.name) + '“ kann so nicht angewendet werden') + '</h3>'
+        + (p.errors.length ? '<ul>' + p.errors.map(e => '<li>' + esc(e) + '</li>').join('') + '</ul>' : '')
+        + (p.ok ? '<p class="muted">' + (Object.entries(p.summary).map(([k, n]) => n + '× ' + ({ role_create: 'Rolle anlegen', category_create: 'Kategorie anlegen', category_update: 'Kategorie ändern', channel_create: 'Kanal anlegen', channel_update: 'Kanal ändern', reorder: 'Reihenfolge', archive_move: 'ins Archiv' }[k] || k)).join(' · ') || 'Keine Änderungen nötig.') + '</p>'
+            + (p.actions.length ? '<ul>' + p.actions.map(a => '<li>' + esc(a.text) + '</li>').join('') + '</ul>' + (p.more ? '<p class="hint">… und ' + p.more + ' weitere</p>' : '') : '') : '')
+        + (p.warnings.length ? '<ul>' + p.warnings.map(e => '<li>⚠ ' + esc(e) + '</li>').join('') + '</ul>' : '')
+        + (p.notes.length ? '<details><summary>Hinweise (' + p.notes.length + ')</summary><ul>' + p.notes.map(e => '<li>' + esc(e) + '</li>').join('') + '</ul></details>' : '')
+        + (extra || ''));
+};
+SV.layout = () => {
+    sapi('layout_info').then(r => {
+        LYS.builtins = r.builtins; LYS.last = r.last;
+        fill('#lyBuiltin', r.builtins.length ? '<div class="list">' + r.builtins.map(b => '<div class="item"><div><b>' + esc(b.name) + '</b>' + (b.adult ? ' <span class="pill">🔞</span>' : '') + '<div class="hint">' + esc(b.description) + '</div></div><button class="btn sm" data-lybuiltin="' + esc(b.id) + '">Auswählen</button></div>').join('') + '</div>' : '<p class="muted">Keine.</p>');
+        lyLast();
+    }).catch(e => { fill('#lyBuiltin', errHtml(e)); fill('#lyLast', errHtml(e)); });
+};
+const lyLast = () => fill('#lyLast', LYS.last ? '<p><b>' + esc(LYS.last.name) + '</b></p><p class="muted">' + esc(new Date(LYS.last.at).toLocaleString('de-DE')) + ' · ' + esc(LYS.last.by) + '<br>' + (LYS.last.status === 'done' ? '✅ angewendet' : '⚠ ' + esc(LYS.last.status) + (LYS.last.error ? ': ' + esc(LYS.last.error) : '')) + ' (' + LYS.last.steps + '/' + LYS.last.total + ' Schritte)<br>' + LYS.last.created + ' neue Kanäle/Kategorien, ' + LYS.last.roles + ' neue Rollen</p>' : '<p class="muted">Noch nichts angewendet (oder schon rückgängig gemacht).</p>');
+document.addEventListener('click', e => {
+    const q = s => e.target.closest(s);
+    if (q('[data-lyexport]')) return sapi('layout_export').then(r => {
+        const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([r.json], { type: 'application/json' })); a.download = r.filename; document.body.appendChild(a); a.click(); a.remove();
+        $('#lyJson').value = r.json; toast('✅ Exportiert' + (r.notes.length ? ' – ' + r.notes.length + ' Hinweis(e) in der Vorschau' : '')); fill('#lyOut', r.notes.length ? '<h3>Hinweise zum Export</h3><ul>' + r.notes.map(n => '<li>' + esc(n) + '</li>').join('') + '</ul>' : '');
+    }).catch(er => toast('⚠ ' + er.message, true));
+    if (q('[data-lybuiltin]')) { LYS.builtinPick = q('[data-lybuiltin]').dataset.lybuiltin; $('#lyJson').value = ''; $('#lyId').value = ''; return toast('Ausgewählt: ' + LYS.builtinPick + ' – jetzt „Vorschau“'); }
+    if (q('[data-lyprev]')) { const b = lyBody(); if (!b) return toast('Bitte ein Layout einfügen, laden oder auswählen', true); return sapi('layout_preview', b).then(r => lyRender(r.plan)).catch(er => toast('⚠ ' + er.message, true)); }
+    if (q('[data-lyapply]')) {
+        const b = lyBody(); if (!b) return toast('Bitte ein Layout einfügen, laden oder auswählen', true);
+        return sapi('layout_preview', b).then(r => {
+            lyRender(r.plan);
+            if (!r.plan.ok || !r.plan.actions.length) return;
+            if (!confirm('Layout „' + r.plan.name + '“ mit ' + r.plan.actions.length + ' Schritten anwenden?\nEs wird nichts gelöscht; eine Sicherung wird gespeichert und „Rückgängig“ stellt sie wieder her.')) return;
+            let dz = false;
+            if (r.plan.needs.confirmDangerous) { if (!confirm('⚠ Dieses Layout enthält gefährliche Rechte (' + r.plan.dangerous.join(', ') + '). Wirklich als Server-Inhaber anwenden?')) return; dz = true; }
+            return sapi('layout_apply', Object.assign({}, b, { confirm: true, confirm_dangerous: dz })).then(x => {
+                lyRender(x.plan, '<p><b>' + (x.applied ? '✅ ' : '⚠ ') + esc(x.msg || '') + '</b></p>'); toast((x.applied ? '✅ ' : '⚠ ') + (x.msg || ''), !x.applied);
+                return sapi('layout_info').then(i => { LYS.last = i.last; lyLast(); });
+            });
+        }).catch(er => toast('⚠ ' + er.message, true));
+    }
+    if (q('[data-lyundo]')) { if (!confirm('Das zuletzt angewendete Layout rückgängig machen?\nNamen, Orte und Rechte werden zurückgesetzt; neu angelegte Kanäle werden nur gelöscht, wenn sie noch leer sind.')) return;
+        return sapi('layout_undo').then(r => { toast('✅ ' + r.msg); const x = r.report; fill('#lyOut', '<h3>↩ Rückgängig</h3><p>' + esc(r.msg) + '</p>' + (x.kept.length ? '<p>Bleiben bestehen:</p><ul>' + x.kept.map(k => '<li>' + esc(k) + '</li>').join('') + '</ul>' : '') + (x.skipped.length ? '<p>Übersprungen:</p><ul>' + x.skipped.map(k => '<li>' + esc(k) + '</li>').join('') + '</ul>' : '') + (x.roles.length ? '<p class="hint">Neu angelegte Rollen bleiben bestehen: ' + x.roles.map(esc).join(', ') + '</p>' : ''));
+            return sapi('layout_info').then(i => { LYS.last = i.last; lyLast(); }); }).catch(er => toast('⚠ ' + er.message, true)); }
+});
+document.addEventListener('change', e => {
+    if (e.target && e.target.id === 'lyFile' && e.target.files && e.target.files[0]) {
+        const f = e.target.files[0]; if (f.size > 262144) return toast('Die Datei ist größer als 256 KB', true);
+        f.text().then(t => { $('#lyJson').value = t; LYS.builtinPick = ''; toast('Datei geladen – jetzt „Vorschau“'); });
+    }
+});
 
 /* ---------- 2.8 ein Bot: Website-Befehle, Rollen-Knöpfe, Auto-Posts, 🔞 18+ (früher Website-Bot der Webseite) ---------- */
 const roleOpts = (v, none) => (none !== undefined ? '<option value="">' + esc(none) + '</option>' : '') + (SC.roles || []).filter(r => !r.everyone && !r.managed).map(r => '<option value="' + r.id + '"' + (r.id === v ? ' selected' : '') + '>@ ' + esc(r.name) + '</option>').join('');

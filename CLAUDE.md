@@ -26,6 +26,7 @@
 - `website.js` – functions of the website's former own bot (2.8, one bot): `/countdown`, `/termine`, `/online`, `/wo`, `/rechne`, `/wetter`, `/waehrung`, `/bild`, 🔞 image command, own slash commands per server, role-button panels (merged with `/rollenmenue`), auto-posts (RSS + image sources via the website), the website's default channel, the website → bot API handlers and the idempotent one-time import of the website bot's settings.
 - `adult.js` – the 🔞 area and the ONE gate for everything 18+ in the bot (website panic switch, per-server switch off by default, age-restricted channel, Verified 18+ via the website, red light/safeword pause). Details only in `CHANGELOG-NSFW.md`; the README writes "🔞 ***". Configuring needs the ticket right `nsfw18` plus a live check with the website; switching off/purging only needs *Manage Server*.
 - `dashboard.js` + `dashboard.html` – web dashboard (Discord login) to configure everything per server, 4-column grid.
+- `layout.js` – server layouts (JSON, format in `docs/discord-layout-v1.md`, built-ins in `layouts/`): validate, export, dry-run plan, apply with snapshot, undo; `/layout` + dashboard tab "🧱 Layout". Never deletes on apply; dangerous permissions owner-only; 18+ only through `adult.js`; website marketplace via `siteapi` action `layouts.get`.
 - `store.js` – per-server JSON data in `data/<server-id>/`; `ghostnode-bot.service` / `pterodactyl/` – deployment; `test/` – mocked tests.
 
 ## Backup policy

@@ -263,7 +263,10 @@ function create(core) {
         store.save(gid); return c;
     }
 
-    return { COMMANDS, H, EPH, onComponent, tick, onReaction, onGuild, onVoiceState, settingsOf, saveSettings, _test: { parseIn, suggEmbed } };
+    /** wie viele Personen gerade in einem Sprachkanal sind (nach Gateway-Stand; für „Layout rückgängig“: nur leere Kanäle löschen) */
+    const voiceCount = (gid, cid) => { const m = VS.get(String(gid)); return m ? [...m.values()].filter(c => c === String(cid)).length : 0; };
+
+    return { COMMANDS, H, EPH, onComponent, tick, onReaction, onGuild, onVoiceState, voiceCount, settingsOf, saveSettings, _test: { parseIn, suggEmbed } };
 }
 
 module.exports = { create, parseIn };

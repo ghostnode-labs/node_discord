@@ -1,0 +1,65 @@
+{
+  "format": "ghostnode-discord-layout",
+  "version": 1,
+  "name": "GhostNode Labs",
+  "description": "Ruhige, klare Struktur: Info und Updates nur lesbar, Community und Sprache offen, 18+-Bereich versteckt. Alle bisherigen Kanäle werden erkannt und nur umbenannt, nicht neu angelegt.",
+  "author": "GhostNode Labs",
+  "adult": true,
+  "roles": [
+    { "key": "adult", "name": "18+", "hoist": false, "mentionable": false, "permissions": [] }
+  ],
+  "categories": [
+    {
+      "name": "📣・Nexus Development",
+      "aliases": ["Nexus Development", "NexusDevelopment"],
+      "overwrites": [
+        { "role": "@everyone", "allow": ["ViewChannel", "ReadMessageHistory", "AddReactions"], "deny": ["SendMessages", "SendMessagesInThreads", "CreatePublicThreads", "CreatePrivateThreads"] }
+      ],
+      "channels": [
+        { "name": "🔔・updates", "type": "text", "aliases": ["updates"], "topic": "Neue Versionen und Änderungen von VRC Nexus und den GhostNode-Diensten.", "sync": true },
+        { "name": "💡・feedback", "type": "text", "aliases": ["feedback"], "topic": "Ideen, Wünsche und Fehler – gern kurz und konkret.",
+          "overwrites": [ { "role": "@everyone", "allow": ["ViewChannel", "SendMessages", "ReadMessageHistory", "AddReactions", "EmbedLinks", "AttachFiles"] } ] }
+      ]
+    },
+    {
+      "name": "🏠・Willkommen & Community",
+      "aliases": ["Out of Context", "Out Of Context", "OutOfContext"],
+      "channels": [
+        { "name": "👋・welcome", "type": "text", "aliases": ["welcome", "willkommen"], "topic": "Willkommen bei GhostNode Labs!" },
+        { "name": "🤖・bot", "type": "text", "aliases": ["bot", "bots", "bot-commands"], "topic": "Bot-Befehle ausprobieren." }
+      ]
+    },
+    {
+      "name": "🔊・Sprache",
+      "aliases": ["Sprachkanäle", "Voice", "Voice Channels"],
+      "channels": [
+        { "name": "🗣・Allgemein", "type": "voice", "aliases": ["Allgemein", "General"] },
+        { "name": "🎵・Musik", "type": "voice", "aliases": ["Musik", "Music"] }
+      ]
+    },
+    {
+      "name": "🌐・HUB",
+      "aliases": ["HUB", "Hub"],
+      "channels": [
+        { "name": "➕・Create Channel", "type": "voice", "aliases": ["Create Channel", "Kanal erstellen"] }
+      ]
+    },
+    {
+      "name": "🔞・NexusAfterDark",
+      "aliases": ["NexusAfterDarkl", "NexusAfterDark", "Nexus After Dark"],
+      "overwrites": [
+        { "role": "@everyone", "deny": ["ViewChannel"] },
+        { "role": "adult", "allow": ["ViewChannel", "ReadMessageHistory", "SendMessages", "AddReactions", "EmbedLinks", "AttachFiles"] }
+      ],
+      "channels": [
+        { "name": "🔔・update", "type": "text", "aliases": ["update"], "nsfw": true, "topic": "Neuigkeiten aus dem 18+-Bereich." },
+        { "name": "🎛・toys", "type": "text", "aliases": ["toys"], "nsfw": true },
+        { "name": "📦・assets", "type": "text", "aliases": ["assets"], "nsfw": true }
+      ]
+    }
+  ],
+  "channels": [
+    { "name": "🔗・links", "type": "text", "aliases": ["links"], "topic": "Wichtige Links zu GhostNode Labs und VRC Nexus.",
+      "overwrites": [ { "role": "@everyone", "allow": ["ViewChannel", "ReadMessageHistory"], "deny": ["SendMessages", "SendMessagesInThreads"] } ] }
+  ]
+}
