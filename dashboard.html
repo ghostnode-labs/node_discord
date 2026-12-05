@@ -151,7 +151,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&a
 let me = null, G = null, gid = '', tab = 'overview', dirty = {};
 const toast = (m, bad) => { const t = document.createElement('div'); t.className = 'toast' + (bad ? ' bad' : ''); t.textContent = m; document.body.appendChild(t); setTimeout(() => t.remove(), 3200); };
 const api = (path, data) => fetch('/api' + path, data === undefined ? { credentials: 'same-origin' } : { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF': me.csrf }, body: JSON.stringify(data) })
-    .then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(new Error(j.error || 'Fehler ' + r.status), { status: r.status, login: j.login, via: j.via }); return j; });
+    .then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(new Error(r.status === 401 ? 'Anmeldung abgelaufen (z. B. nach einem Bot-Neustart) – bitte Seite neu laden und neu anmelden.' : (j.error || 'Fehler ' + r.status)), { status: r.status, login: j.login, via: j.via }); return j; });
 const icon = g => g.icon ? '<img src="https://cdn.discordapp.com/icons/' + esc(g.id) + '/' + esc(g.icon) + '.png?size=96" alt="">' : esc((g.name || '?').split(/\s+/).map(w => w[0]).join('').slice(0, 3));
 const chSel = (k, v, none = '— aus —') => '<select data-k="' + k + '"><option value="">' + none + '</option>' + G.channels.map(c => '<option value="' + c.id + '"' + (c.id === v ? ' selected' : '') + '># ' + esc(c.name) + '</option>').join('') + '</select>';
 const roleChips = (k, list) => '<div class="chips" data-roles="' + k + '">' + G.roles.map(r => '<span role="button" tabindex="0" aria-pressed="' + list.includes(r.id) + '" class="chip' + (list.includes(r.id) ? ' on' : '') + '" data-id="' + r.id + '"><i class="dot" style="background:' + (r.color ? '#' + r.color.toString(16).padStart(6, '0') : '#8a97aa') + '"></i>' + esc(r.name) + '</span>').join('') + '</div>';
@@ -347,7 +347,9 @@ const SC = { g: '', ch: null, roles: null, msgs: [], members: [], mAfter: '', mq
 const dtl = ms => ms ? new Date(ms).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' }) : '–';
 const avHtml = (url, name) => '<span class="av" aria-hidden="true">' + (url ? '<img src="' + esc(url) + '" alt="">' : esc(String(name || '?').slice(0, 1))) + '</span>';
 const fill = (sel, html) => { const el = $(sel); if (el) el.innerHTML = html; return el; };
-const errHtml = e => '<p class="muted">⚠ ' + esc(e.message) + '</p>';
+const errHtml = e => e && e.status === 401   // Sitzung weg (z. B. Bot nach Update neu gestartet) → klarer Hinweis statt „Bitte anmelden.“ in jeder Karte
+    ? '<p class="muted">⚠ Deine Anmeldung ist abgelaufen (der Bot wurde z. B. neu gestartet). <a href="/">Neu anmelden</a></p>'
+    : '<p class="muted">⚠ ' + esc(e.message) + '</p>';
 const loadingP = '<p class="muted">Lade …</p>';
 const card = (title, body, sz, idA) => '<div class="card' + (sz ? ' ' + sz : '') + '"' + (idA ? ' id="' + idA + '"' : '') + '><h2>' + title + '</h2>' + body + '</div>';
 const lsGet = (k, d) => { try { const v = localStorage.getItem('gn-' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } };
