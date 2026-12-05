@@ -146,6 +146,9 @@ The image is Node.js 22, and no npm packages are installed. The console shows `W
   - *no "Manage Server" right* → you need "Manage Server", "Administrator" or be the owner.
   After inviting the bot or changing roles, click **⟳ Server neu prüfen** – no new sign-in needed.
 
+### New in 2.12.3
+- Built-in layout **"GhostNode Dev"** restyled: decorated category names (`˚₊‧ 👻 COMMUNITY ‧₊˚`), channels as `✧💬┃allgemein` (voice: `✧ 🎧 ┃ Dev-Talk`), separator roles (`‧₊˚ ━━ TEAM ━━ ˚₊‧`). Earlier names stay as aliases, so applying it renames instead of duplicating.
+
 ### New in 2.12.2
 - Layouts on servers **without the Discord Community feature**: announcement, forum and stage channels are created as text/voice channels instead of failing with "Invalid Form Body"; the preview says which ones and how to enable Community.
 - Discord errors now name the rejected field (e.g. `type: …`), so a failed step is easier to understand.
