@@ -146,6 +146,9 @@ The image is Node.js 22, and no npm packages are installed. The console shows `W
   - *no "Manage Server" right* → you need "Manage Server", "Administrator" or be the owner.
   After inviting the bot or changing roles, click **⟳ Server neu prüfen** – no new sign-in needed.
 
+### New in 2.12.4
+- Applying a layout is **patient with Discord rate limits** (e.g. a channel may only be renamed twice per 10 minutes): the bot waits the time Discord asks for (up to ~11 min per step) instead of aborting. Long runs continue in the background; the dashboard shows "⏳ läuft …" / the waiting time under "Letztes Anwenden" and refreshes itself.
+
 ### New in 2.12.3
 - Built-in layout **"GhostNode Dev"** restyled: decorated category names (`˚₊‧ 👻 COMMUNITY ‧₊˚`), channels as `✧💬┃allgemein` (voice: `✧ 🎧 ┃ Dev-Talk`), separator roles (`‧₊˚ ━━ TEAM ━━ ˚₊‧`). Earlier names stay as aliases, so applying it renames instead of duplicating.
 

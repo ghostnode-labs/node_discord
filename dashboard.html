@@ -620,7 +620,7 @@ SV.layout = () => {
         lyLast();
     }).catch(e => { fill('#lyBuiltin', errHtml(e)); fill('#lyLast', errHtml(e)); });
 };
-const lyLast = () => fill('#lyLast', LYS.last ? '<p><b>' + esc(LYS.last.name) + '</b></p><p class="muted">' + esc(new Date(LYS.last.at).toLocaleString('de-DE')) + ' · ' + esc(LYS.last.by) + '<br>' + (LYS.last.status === 'done' ? '✅ angewendet' : '⚠ ' + esc(LYS.last.status) + (LYS.last.error ? ': ' + esc(LYS.last.error) : '')) + ' (' + LYS.last.steps + '/' + LYS.last.total + ' Schritte)<br>' + LYS.last.created + ' neue Kanäle/Kategorien, ' + LYS.last.roles + ' neue Rollen</p>' : '<p class="muted">Noch nichts angewendet (oder schon rückgängig gemacht).</p>');
+const lyLast = () => fill('#lyLast', LYS.last ? '<p><b>' + esc(LYS.last.name) + '</b></p><p class="muted">' + esc(new Date(LYS.last.at).toLocaleString('de-DE')) + ' · ' + esc(LYS.last.by) + '<br>' + (LYS.last.status === 'done' ? '✅ angewendet' : /^(running|wartet)/.test(String(LYS.last.status)) ? '⏳ ' + esc(LYS.last.status === 'running' ? 'läuft …' : LYS.last.status) : '⚠ ' + esc(LYS.last.status) + (LYS.last.error ? ': ' + esc(LYS.last.error) : '')) + ' (' + LYS.last.steps + '/' + LYS.last.total + ' Schritte)<br>' + LYS.last.created + ' neue Kanäle/Kategorien, ' + LYS.last.roles + ' neue Rollen</p>' : '<p class="muted">Noch nichts angewendet (oder schon rückgängig gemacht).</p>');
 document.addEventListener('click', e => {
     const q = s => e.target.closest(s);
     if (q('[data-lyexport]')) return sapi('layout_export').then(r => {
@@ -638,8 +638,10 @@ document.addEventListener('click', e => {
             let dz = false;
             if (r.plan.needs.confirmDangerous) { if (!confirm('⚠ Dieses Layout enthält gefährliche Rechte (' + r.plan.dangerous.join(', ') + '). Wirklich als Server-Inhaber anwenden?')) return; dz = true; }
             return sapi('layout_apply', Object.assign({}, b, { confirm: true, confirm_dangerous: dz })).then(x => {
-                lyRender(x.plan, '<p><b>' + (x.applied ? '✅ ' : '⚠ ') + esc(x.msg || '') + '</b></p>'); toast((x.applied ? '✅ ' : '⚠ ') + (x.msg || ''), !x.applied);
-                return sapi('layout_info').then(i => { LYS.last = i.last; lyLast(); });
+                lyRender(x.plan, '<p><b>' + (x.background ? '⏳ ' : x.applied ? '✅ ' : '⚠ ') + esc(x.msg || '') + '</b></p>'); toast((x.background ? '⏳ ' : x.applied ? '✅ ' : '⚠ ') + (x.msg || ''), !x.applied);
+                // läuft im Hintergrund weiter (Rate-Limit) → „Letztes Anwenden“ alle 10 s neu laden, bis fertig
+                const poll = () => sapi('layout_info').then(i => { LYS.last = i.last; lyLast(); if (i.last && /^(running|wartet)/.test(String(i.last.status))) setTimeout(poll, 10000); }).catch(() => {});
+                return poll();
             });
         }).catch(er => toast('⚠ ' + er.message, true));
     }

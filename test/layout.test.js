@@ -31,7 +31,9 @@ function mock(opts = {}) {
     const members = { [OWNER]: [], [MOD]: [R_MOD], [LOWM]: [R_LOWM], [BOT]: [R_BOT] };
     const chans = opts.channels || [];
     const msgs = {};   // channelId → [Nachrichten]
+    let limited = opts.rateLimitOnce ? 1 : 0;
     const rest = async (m, route, body, tries, extra) => {
+        if (limited && m === 'POST' && /\/channels$/.test(route.split('?')[0])) { limited--; throw Object.assign(new Error('Discord POST x: HTTP 429 – The resource is being rate limited.'), { status: 429, retryAfter: 42 }); }
         calls.push({ m, route, body, extra });
         const r = route.split('?')[0];
         let x;
@@ -545,4 +547,13 @@ test('Plan: ohne Community-Funktion werden Forum/Ankündigung/Bühne als normale
     plan = await m2.L.preview(G, await owner(m2), lay);
     assert.strictEqual((plan.actions.find(a => a.kind === 'channel_create' && a.body.name.includes('hilfe')) || {}).body.type, 15, 'Community: Forum bleibt Forum');
     assert.ok(!plan.warnings.some(w => /kein Community-Server/.test(w)));
+});
+
+test('Anwenden: Discord-Rate-Limit (429 mit Wartezeit) wird abgewartet statt abzubrechen', async () => {
+    const m = rig({ channels: [], adult: false, rateLimitOnce: true });
+    const w = await owner(m);
+    const r = await m.L.applyLayout(G, w, small(), { confirm: true, who: 'test' });
+    assert.strictEqual(r.ok, true, JSON.stringify(r.record));
+    assert.strictEqual(r.record.status, 'done');
+    assert.strictEqual(r.record.steps, r.record.total);
 });

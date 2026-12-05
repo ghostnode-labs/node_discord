@@ -559,7 +559,7 @@ function planText(plan, max = 1800) {
 
 // ---------------- Betrieb (Discord) ----------------
 function create(core) {
-    const { rest, store } = core;
+    const { rest, store } = core, rest0 = core.rest;   // rest0: für die geduldige Variante beim Anwenden
     const log = core.log || (() => {});
     const hp = core.server && core.server.helpers;
     const guard = core.roleGuard || (hp && hp.guard) || createRoleGuard({ rest, log, botId: core.botId });
@@ -647,6 +647,7 @@ function create(core) {
     async function applyLayout(gid, w, layout, b = {}) {
         if (running.has(gid)) bad('Auf diesem Server läuft gerade schon ein Layout-Vorgang.');
         running.add(gid);
+        let bgStarted = false;
         try {
             const st = await loadState(gid, w);
             const plan = planLayout(layout, st, { mode: b.mode });
@@ -664,49 +665,74 @@ function create(core) {
             const idOf = e => String(e.id || refs[e.ref] || '');
             const owOut = l => l.map(e => ({ id: idOf(e), type: e.type, allow: String(e.allow), deny: String(e.deny) })).filter(e => ID.test(e.id));
             const touch = id => { if (!rec.changed.includes(id)) rec.changed.push(id); };
-            const hdr = reason(b.who);
-            try {
-                for (const a of plan.actions) {
-                    if (rec.steps) await sleep(core.pause === undefined ? 250 : core.pause);
-                    if (a.kind === 'role_create') {
-                        const body = { name: a.name, hoist: a.hoist, mentionable: a.mentionable, permissions: a.permissions };
-                        if (a.color) body.color = parseInt(a.color.slice(1), 16);
-                        const r = await rest('POST', '/guilds/' + gid + '/roles', body, 0, hdr);
-                        refs['role:' + a.key] = String(r.id); rec.created.roles.push({ id: String(r.id), name: a.name });
-                    } else if (a.kind === 'category_create' || a.kind === 'channel_create') {
-                        const body = a.kind === 'category_create' ? { name: a.name, type: 4 } : Object.assign({}, a.body);
-                        if (a.kind === 'channel_create') { const pid = a.parentId || refs[a.parentRef]; if (pid) body.parent_id = pid; }
-                        if (a.overwrites) body.permission_overwrites = owOut(a.overwrites);
-                        const r = await rest('POST', '/guilds/' + gid + '/channels', body, 0, hdr);
-                        refs[a.ref] = String(r.id); rec.created.channels.push({ id: String(r.id), type: a.kind === 'category_create' ? 4 : a.body.type, name: body.name });
-                    } else if (a.kind === 'category_update' || a.kind === 'channel_update') {
-                        const c = a.changes, body = {};
-                        if (c.name) body.name = c.name; if (c.topic !== undefined) body.topic = c.topic;
-                        if (c.rate_limit_per_user !== undefined) body.rate_limit_per_user = c.rate_limit_per_user;
-                        if (c.nsfw) body.nsfw = true; if (c.user_limit !== undefined) body.user_limit = c.user_limit; if (c.bitrate !== undefined) body.bitrate = c.bitrate;
-                        if (c.unparent) body.parent_id = null; else if (c.parentId || c.parentRef) body.parent_id = c.parentId || refs[c.parentRef];
-                        if (c.overwrites) body.permission_overwrites = owOut(c.overwrites);
-                        touch(a.id);
-                        await rest('PATCH', '/channels/' + a.id, body, 0, hdr);
-                    } else if (a.kind === 'archive_move') {
-                        touch(a.id);
-                        await rest('PATCH', '/channels/' + a.id, { parent_id: a.parentId || refs[a.parentRef] }, 0, hdr);
-                    } else if (a.kind === 'reorder') {
-                        const body = a.order.map(o => ({ id: String(o.id || refs[o.ref] || ''), position: o.position })).filter(o => ID.test(o.id));
-                        if (body.length) await rest('PATCH', '/guilds/' + gid + '/channels', body, 0, hdr);
-                        rec.reordered = true;
+            // Läuft im Hintergrund weiter, falls es länger dauert (Rate-Limits): nach 20 s antwortet die Anfrage mit „läuft“,
+            // der Fortschritt steht in „Letztes Anwenden“ (rec.status / rec.steps).
+            bgStarted = true;
+            const job = (async () => {
+                try {
+                    const hdr = reason(b.who);
+                    // Geduldig bei Discord-Rate-Limits (z. B. Kanäle nur 2× je 10 min umbenennen): die verlangte Zeit abwarten (je Schritt höchstens 3×, je bis 11 min),
+                    // Stand im Protokoll zeigen statt abzubrechen.
+                    const rest = async (m, r, body, t, h) => {
+                        for (let i = 0; ; i++) {
+                            try { return await rest0(m, r, body, t, h); }
+                            catch (e) {
+                                if (e && e.status === 429 && i < 3 && Number(e.retryAfter) > 0 && Number(e.retryAfter) <= 660) {
+                                    rec.status = 'wartet auf Discord (Rate-Limit, ' + Math.ceil(Number(e.retryAfter)) + ' s)'; store.save(gid);
+                                    await sleep(Math.ceil(Number(e.retryAfter) * 1000) + 500);
+                                    rec.status = 'running'; store.save(gid);
+                                    continue;
+                                }
+                                throw e;
+                            }
+                        }
+                    };
+                    try {
+                        for (const a of plan.actions) {
+                            if (rec.steps) await sleep(core.pause === undefined ? 250 : core.pause);
+                            if (a.kind === 'role_create') {
+                                const body = { name: a.name, hoist: a.hoist, mentionable: a.mentionable, permissions: a.permissions };
+                                if (a.color) body.color = parseInt(a.color.slice(1), 16);
+                                const r = await rest('POST', '/guilds/' + gid + '/roles', body, 0, hdr);
+                                refs['role:' + a.key] = String(r.id); rec.created.roles.push({ id: String(r.id), name: a.name });
+                            } else if (a.kind === 'category_create' || a.kind === 'channel_create') {
+                                const body = a.kind === 'category_create' ? { name: a.name, type: 4 } : Object.assign({}, a.body);
+                                if (a.kind === 'channel_create') { const pid = a.parentId || refs[a.parentRef]; if (pid) body.parent_id = pid; }
+                                if (a.overwrites) body.permission_overwrites = owOut(a.overwrites);
+                                const r = await rest('POST', '/guilds/' + gid + '/channels', body, 0, hdr);
+                                refs[a.ref] = String(r.id); rec.created.channels.push({ id: String(r.id), type: a.kind === 'category_create' ? 4 : a.body.type, name: body.name });
+                            } else if (a.kind === 'category_update' || a.kind === 'channel_update') {
+                                const c = a.changes, body = {};
+                                if (c.name) body.name = c.name; if (c.topic !== undefined) body.topic = c.topic;
+                                if (c.rate_limit_per_user !== undefined) body.rate_limit_per_user = c.rate_limit_per_user;
+                                if (c.nsfw) body.nsfw = true; if (c.user_limit !== undefined) body.user_limit = c.user_limit; if (c.bitrate !== undefined) body.bitrate = c.bitrate;
+                                if (c.unparent) body.parent_id = null; else if (c.parentId || c.parentRef) body.parent_id = c.parentId || refs[c.parentRef];
+                                if (c.overwrites) body.permission_overwrites = owOut(c.overwrites);
+                                touch(a.id);
+                                await rest('PATCH', '/channels/' + a.id, body, 0, hdr);
+                            } else if (a.kind === 'archive_move') {
+                                touch(a.id);
+                                await rest('PATCH', '/channels/' + a.id, { parent_id: a.parentId || refs[a.parentRef] }, 0, hdr);
+                            } else if (a.kind === 'reorder') {
+                                const body = a.order.map(o => ({ id: String(o.id || refs[o.ref] || ''), position: o.position })).filter(o => ID.test(o.id));
+                                if (body.length) await rest('PATCH', '/guilds/' + gid + '/channels', body, 0, hdr);
+                                rec.reordered = true;
+                            }
+                            rec.steps++; store.save(gid);
+                        }
+                        rec.status = 'done';
+                    } catch (e) {
+                        rec.status = 'failed'; rec.error = String(e.message || e).replace(/^Discord \S+ \S+: /, '').slice(0, 300);
+                        log('Layout anwenden:', gid, rec.error);
                     }
-                    rec.steps++; store.save(gid);
-                }
-                rec.status = 'done';
-            } catch (e) {
-                rec.status = 'failed'; rec.error = String(e.message || e).replace(/^Discord \S+ \S+: /, '').slice(0, 300);
-                log('Layout anwenden:', gid, rec.error);
-            }
-            store.save(gid); store.flush(gid);
-            if (hp && hp.channels) await hp.channels(gid, true).catch(() => {});
+                    store.save(gid); store.flush(gid);
+                    if (hp && hp.channels) await hp.channels(gid, true).catch(() => {});
+                } finally { running.delete(gid); }
+            })();
+            const finished = await Promise.race([job.then(() => true), new Promise(r => { const t = setTimeout(() => r(false), 20000); if (t.unref) t.unref(); })]);
+            if (!finished) return { ok: true, background: true, plan, record: { id: rec.id, status: 'running', steps: rec.steps, total: rec.total, error: '' } };
             return { ok: rec.status === 'done', plan, record: { id: rec.id, status: rec.status, steps: rec.steps, total: rec.total, error: rec.error } };
-        } finally { running.delete(gid); }
+        } finally { if (!bgStarted) running.delete(gid); }
     }
 
     // ----- Rückgängig -----
@@ -814,7 +840,7 @@ function create(core) {
                 if (!r.ok && r.plan.errors.length) return { applied: false, plan: planView(r.plan) };
                 log('Dashboard', who, w.gid, 'Layout angewendet:', r.plan.name, r.record ? r.record.status : 'nichts zu tun');
                 const rr = r.record;
-                return { applied: r.ok, plan: planView(r.plan), record: rr, msg: !rr ? 'Der Server entspricht dem Layout bereits.' : rr.status === 'done' ? 'Layout angewendet (' + rr.steps + ' Schritte). „Rückgängig“ stellt den alten Zustand wieder her.' : 'Abgebrochen nach ' + rr.steps + ' von ' + rr.total + ' Schritten: ' + rr.error + ' – „Rückgängig“ setzt zurück.' };
+                return { applied: r.ok, background: !!r.background, plan: planView(r.plan), record: rr, msg: !rr ? 'Der Server entspricht dem Layout bereits.' : rr.status === 'running' ? 'Läuft im Hintergrund weiter (Discord bremst gerade, z. B. beim Umbenennen) – Stand unter „Letztes Anwenden“, aktualisiert sich selbst.' : rr.status === 'done' ? 'Layout angewendet (' + rr.steps + ' Schritte). „Rückgängig“ stellt den alten Zustand wieder her.' : 'Abgebrochen nach ' + rr.steps + ' von ' + rr.total + ' Schritten: ' + rr.error + ' – „Rückgängig“ setzt zurück.' };
             },
             async layout_undo({ w, who }) {
                 const r = await undoLast(w.gid, w, { who });
@@ -894,6 +920,7 @@ function create(core) {
             const r = await applyLayout(p.gid, w, p.layout, { mode: p.mode, confirm: true, confirmDangerous: p.dangerous, who: it.member.user.username || uid, adultAllowed: false });
             if (!r.ok && r.plan.errors.length) text = '⛔ Nicht angewendet:\n' + r.plan.errors.slice(0, 8).map(e => '• ' + e).join('\n');
             else if (!r.record) text = 'Der Server entspricht dem Layout bereits.';
+            else if (r.record.status === 'running') text = '⏳ **Läuft im Hintergrund weiter** (Discord bremst gerade). Stand: `/layout` im Dashboard unter „Letztes Anwenden“.';
             else text = r.record.status === 'done' ? '✅ **Layout angewendet** (' + r.record.steps + ' Schritte). Mit `/layout rueckgaengig` stellst du den alten Zustand wieder her.' : '⚠ Abgebrochen nach ' + r.record.steps + ' von ' + r.record.total + ' Schritten: ' + r.record.error + '\n`/layout rueckgaengig` setzt zurück.';
         } catch (e) { text = '⚠ ' + clean(e); }
         return patchOriginal(it, { content: text.slice(0, 1990), components: [], allowed_mentions: { parse: [] } });

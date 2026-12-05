@@ -50,14 +50,14 @@ function discordErrDetail(j) {
 async function rest(method, route, body, tries = 0, extra) {
     const r = await fetch(CFG.api + route, { method, headers: Object.assign({ Authorization: 'Bot ' + CFG.token, 'Content-Type': 'application/json', 'User-Agent': 'DiscordBot (ghostnode, 1.0)' }, extra || {}),
         body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(15000) });
-    if (r.status === 429 && tries < 3) {   // Rate-Limit: warten und erneut
+    if (r.status === 429) {   // Rate-Limit: kurze Wartezeiten hier abwarten; lange (z. B. Kanal-Umbenennen: 2× je 10 min) gibt der Fehler mit retryAfter an den Aufrufer
         let wait = 1; try { wait = Number((await r.json()).retry_after) || 1; } catch (e) { /* egal */ }
-        await new Promise(res => setTimeout(res, Math.min(30, wait) * 1000));
-        return rest(method, route, body, tries + 1, extra);
+        if (tries < 3 && wait <= 30) { await new Promise(res => setTimeout(res, wait * 1000 + 250)); return rest(method, route, body, tries + 1, extra); }
+        throw Object.assign(new Error('Discord ' + method + ' ' + route.split('?')[0] + ': HTTP 429 – The resource is being rate limited.'), { status: 429, retryAfter: wait });
     }
     if (r.status === 204) return null;
     const j = await r.json().catch(() => null);
-    if (!r.ok) throw new Error('Discord ' + method + ' ' + route.split('?')[0] + ': HTTP ' + r.status + (j && j.message ? ' – ' + j.message : '') + discordErrDetail(j));
+    if (!r.ok) throw Object.assign(new Error('Discord ' + method + ' ' + route.split('?')[0] + ': HTTP ' + r.status + (j && j.message ? ' – ' + j.message : '') + discordErrDetail(j)), { status: r.status });
     return j;
 }
 
