@@ -422,6 +422,19 @@ function planLayout(layout, st, opts = {}) {
     const topSpecs = L.channels.map((s, j) => ({ spec: s, ref: 'ch:top:' + j, parentKey: 'top', cat: null, catSpec: null }));
     const catSpecs = lc.flatMap(c => c.spec.channels.map((s, j) => ({ spec: s, ref: 'ch:' + c.ref.slice(4) + ':' + j, parentKey: c.ref, cat: c, catSpec: c.spec })));
     for (const it of topSpecs.concat(catSpecs)) items.push(it);
+    // Ankündigungs-, Forum- und Bühnenkanäle gibt es nur auf Community-Servern – sonst lehnt Discord sie mit „Invalid Form Body“ ab.
+    // Dann als Text- bzw. Sprachkanal anlegen und in der Vorschau sagen (Server-Einstellungen → Community aktivieren, danach erneut anwenden).
+    if (st.community === false) {
+        const down = { announcement: 'text', forum: 'text', stage: 'voice' }, changed = [];
+        for (const it of items) {
+            const to = down[it.spec.type]; if (!to) continue;
+            const ns = Object.assign({}, it.spec, { type: to });
+            if (to === 'voice') delete ns.topic;
+            changed.push('„' + it.spec.name + '“ (' + it.spec.type + ' → ' + to + ')');
+            it.spec = ns;
+        }
+        if (changed.length) plan.warnings.push('Dieser Server ist kein Community-Server – Ankündigungs-, Forum- und Bühnenkanäle werden als normale Kanäle angelegt: ' + changed.slice(0, 8).join(', ') + (changed.length > 8 ? ' …' : '') + '. Tipp: Server-Einstellungen → Community aktivieren und das Layout erneut anwenden.');
+    }
     for (const anywhere of [false, true]) {
         for (const it of items) {
             if (it.ex) continue;
@@ -576,7 +589,8 @@ function create(core) {
         if (d.extras && d.extras.tempHub) protect.add(String(d.extras.tempHub));
         let adultOk = false, adultRoleId = '';
         if (core.adult) { try { adultOk = (await core.adult.check(gid, {})) === ''; adultRoleId = String(core.adult.cfg(gid).role || ''); } catch (e) { adultOk = false; } }
-        return { gid, roles: [...g.roles.values()], channels, botId, botTop, botPerm, adultOk, adultRoleId, protect, w, chPerm, guildName: (g.raw && g.raw.name) || '' };
+        const feats = g.raw && Array.isArray(g.raw.features) ? g.raw.features : null;
+        return { gid, roles: [...g.roles.values()], channels, botId, botTop, botPerm, adultOk, adultRoleId, protect, w, chPerm, guildName: (g.raw && g.raw.name) || '', community: feats ? feats.includes('COMMUNITY') : null };
     }
 
     async function exportGuild(gid, w) {

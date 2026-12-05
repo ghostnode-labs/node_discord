@@ -36,7 +36,7 @@ function mock(opts = {}) {
         const r = route.split('?')[0];
         let x;
         if (r === '/users/@me') return { id: BOT, bot: true };
-        if (r === '/guilds/' + G) return { id: G, name: 'Test-Server', owner_id: OWNER, roles };
+        if (r === '/guilds/' + G) return Object.assign({ id: G, name: 'Test-Server', owner_id: OWNER, roles }, opts.features ? { features: opts.features } : {});
         if ((x = /^\/guilds\/\d+\/members\/(\d+)$/.exec(r)) && m === 'GET') return members[x[1]] ? { user: { id: x[1] }, roles: members[x[1]] } : Promise.reject(new Error('Discord GET x: HTTP 404 – Unknown Member'));
         if (r === '/guilds/' + G + '/channels' && m === 'GET') return chans.map(c => JSON.parse(JSON.stringify(c)));
         if (r === '/guilds/' + G + '/channels' && m === 'POST') {
@@ -530,4 +530,19 @@ test('Export (Sicherheit): Nicht-Inhaber sehen versteckte Kanäle (z. B. 18+) ni
     assert.ok(!names(modExp.layout).some(n => /NexusAfterDark|^toys$|^assets$/.test(n)), 'Moderator ohne Zugriff sieht den 18+-Bereich nicht');
     assert.ok(modExp.notes.some(n => /nicht sehen kannst/.test(n)));
     assert.strictEqual(modExp.layout.adult, false);
+});
+
+test('Plan: ohne Community-Funktion werden Forum/Ankündigung/Bühne als normale Kanäle angelegt (sonst „Invalid Form Body“)', async () => {
+    const lay = small(); lay.categories[0].channels.push({ name: '🙋・hilfe', type: 'forum', topic: 'Fragen' }, { name: '📣・news', type: 'announcement' });
+    lay.categories[1].channels.push({ name: '📺・Bühne', type: 'stage' });
+    const m = rig({ channels: [], adult: false, features: [] });
+    let plan = await m.L.preview(G, await owner(m), lay);
+    assert.strictEqual(plan.ok, true, plan.errors.join('|'));
+    const body = n => (plan.actions.find(a => a.kind === 'channel_create' && a.body.name.includes(n)) || {}).body || {};
+    assert.strictEqual(body('hilfe').type, 0); assert.strictEqual(body('hilfe').topic, 'Fragen'); assert.strictEqual(body('news').type, 0); assert.strictEqual(body('Bühne').type, 2);
+    assert.ok(plan.warnings.some(w => /kein Community-Server/.test(w)), plan.warnings.join('|'));
+    const m2 = rig({ channels: [], adult: false, features: ['COMMUNITY'] });
+    plan = await m2.L.preview(G, await owner(m2), lay);
+    assert.strictEqual((plan.actions.find(a => a.kind === 'channel_create' && a.body.name.includes('hilfe')) || {}).body.type, 15, 'Community: Forum bleibt Forum');
+    assert.ok(!plan.warnings.some(w => /kein Community-Server/.test(w)));
 });

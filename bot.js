@@ -36,6 +36,17 @@ let BOT_ID = '';
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 
 // ---------------- REST ----------------
+// Discord meldet bei 400 die betroffenen Felder unter „errors“ (verschachtelt, Blätter mit „_errors“) – das erste Feld kurz anhängen
+function discordErrDetail(j) {
+    const walk = (o, path) => {
+        if (!o || typeof o !== 'object') return '';
+        if (Array.isArray(o._errors) && o._errors[0]) return path + ': ' + String(o._errors[0].message || o._errors[0].code || '').slice(0, 160);
+        for (const k of Object.keys(o)) { const r = walk(o[k], path ? path + '.' + k : k); if (r) return r; }
+        return '';
+    };
+    const d = j && j.errors ? walk(j.errors, '') : '';
+    return d ? ' (' + d + ')' : '';
+}
 async function rest(method, route, body, tries = 0, extra) {
     const r = await fetch(CFG.api + route, { method, headers: Object.assign({ Authorization: 'Bot ' + CFG.token, 'Content-Type': 'application/json', 'User-Agent': 'DiscordBot (ghostnode, 1.0)' }, extra || {}),
         body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(15000) });
@@ -46,7 +57,7 @@ async function rest(method, route, body, tries = 0, extra) {
     }
     if (r.status === 204) return null;
     const j = await r.json().catch(() => null);
-    if (!r.ok) throw new Error('Discord ' + method + ' ' + route.split('?')[0] + ': HTTP ' + r.status + (j && j.message ? ' – ' + j.message : ''));
+    if (!r.ok) throw new Error('Discord ' + method + ' ' + route.split('?')[0] + ': HTTP ' + r.status + (j && j.message ? ' – ' + j.message : '') + discordErrDetail(j));
     return j;
 }
 
@@ -104,7 +115,7 @@ async function restForm(method, route, payload, files) {   // Antwort mit Dateia
     (files || []).forEach((f, i) => fd.append('files[' + i + ']', new Blob([f.data], { type: f.type || 'application/octet-stream' }), f.name));
     const r = await fetch(CFG.api + route, { method, headers: { Authorization: 'Bot ' + CFG.token, 'User-Agent': 'DiscordBot (ghostnode, 1.0)' }, body: fd, signal: AbortSignal.timeout(20000) });
     const j = await r.json().catch(() => null);
-    if (!r.ok) throw new Error('Discord ' + method + ' ' + route.split('?')[0] + ': HTTP ' + r.status + (j && j.message ? ' – ' + j.message : ''));
+    if (!r.ok) throw new Error('Discord ' + method + ' ' + route.split('?')[0] + ': HTTP ' + r.status + (j && j.message ? ' – ' + j.message : '') + discordErrDetail(j));
     return j;
 }
 const LY = require('./layout').create({ rest: (...a) => rest(...a), form: restForm, log: (...a) => log(...a), store, site: SITE, adult: A, roleGuard: RG, server: S, botId: () => BOT_ID, app: CFG.app, voiceCount: (g, c) => X.voiceCount(g, c) });
