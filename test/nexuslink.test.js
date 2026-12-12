@@ -28,6 +28,11 @@ function setup(o = {}) {
     const rest = async (method, route, body) => {
         calls.push([method, route, body]);
         let m;
+        if (method === 'GET' && /^\/guilds\/\d+\/members\?limit=1000&after=/.test(route)) {
+            if (o.noList) throw Object.assign(new Error('HTTP 403'), { status: 403 });
+            const after = route.split('after=')[1];
+            return after === '0' ? Object.values(members).map(x => JSON.parse(JSON.stringify(x))).concat([{ user: { id: BOT, bot: true }, roles: [] }]) : [];
+        }
         if (method === 'GET' && (m = /^\/guilds\/\d+\/members\/(\d+)$/.exec(route))) { if (!members[m[1]]) throw Object.assign(new Error('Discord GET: HTTP 404'), { status: 404 }); return JSON.parse(JSON.stringify(members[m[1]])); }
         if ((m = /^\/guilds\/\d+\/members\/(\d+)\/roles\/(\d+)$/.exec(route))) {
             if (o.rate && method === 'PUT') throw Object.assign(new Error('HTTP 429'), { status: 429, retryAfter: 120 });
@@ -36,17 +41,17 @@ function setup(o = {}) {
         if (method === 'POST' && /\/channels\/\d+\/messages$/.test(route)) return { id: '1' };
         throw new Error('unerwartet ' + method + ' ' + route);
     };
-    const S = { state: null, calls: [], members: [], warn: [], online: [], world: { items: [] }, fail: false };
+    const S = { state: null, calls: [], sup: {}, allowed: true, warn: [], online: [], world: { items: [] }, fail: false };
     const site = { call: async (a, d) => {
         S.calls.push([a, d]);
         if (S.fail) throw new Error('Webseite nicht erreichbar.');
-        if (a === 'dcsync.state') return S.state;
+        if (a === 'dcsync.state') { if (!S.state || S.state.paused) return S.state; const ids = new Set(d.ids || []); return Object.assign({}, S.state, { members: S.state.members.filter(m => ids.has(m.d)) }); }
         if (a === 'dcsync.report') return { ok: true, queued: 1 };
         if (a === 'dcsync.dry') return { ok: true, write: true, vrchat: [{ d: U1, role: V_EVT, role_name: 'Event-Team', op: 'add' }] };
         if (a === 'dcsync.save') return { ok: true, msg: 'Gespeichert.' };
         if (a === 'dcsync.off') return { ok: true, msg: 'Aus.' };
-        if (a === 'dcsync.get') return { can: true };
-        if (a === 'dc_members') return { members: S.members };
+        if (a === 'dcsync.get') return { can: true, link: S.link || null };
+        if (a === 'dc_members') return S.allowed ? { allowed: true, members: (d.ids || []).map(id => ({ d: id, sup: S.sup[id] === true })) } : { allowed: false, members: [] };
         if (a === 'dc_warn') return { hits: S.warn };
         if (a === 'dc_online') return { online: S.online };
         if (a === 'svc_world') return S.world;
@@ -101,19 +106,19 @@ test('Abgleich läuft: vergibt, meldet, protokolliert, Mod-Kanal; Pause/Webseite
     assert.ok(nl.cfg(G).vs.log.some(l => /vergeben/.test(l.what)) && nl.cfg(G).vs.log.some(l => /nicht vergeben/.test(l.what)), 'Protokoll inkl. verweigerter Rolle');
     // Person verlässt die Gruppe → nur die vergebenen Rollen weg
     S.state.members = [{ d: U1, in: false, roles: [] }, { d: U2, in: false, roles: [] }];
-    nl._test.mcache.clear();
+    nl._test.reset();
     await nl.tick(adv(4 * 60000));
     assert.ok(!members[U1].roles.includes(R_MEM) && !members[U1].roles.includes(R_EVT), 'beim Verlassen entfernt');
     // Pause (Not-Aus der Webseite) → keine Änderung
     members[U1].roles = [];
     S.state = { paused: 'Not-Aus (Panik) der Webseite ist an' };
-    const n0 = calls.length;
+    const n0 = calls.length, writes = () => calls.slice(n0).filter(c => c[0] !== 'GET').length;
     await nl.tick(adv(4 * 60000));
-    assert.strictEqual(calls.length, n0, 'pausiert: kein Discord-Aufruf');
+    assert.strictEqual(writes(), 0, 'pausiert: keine Änderung auf Discord');
     assert.match(nl.cfg(G).vs.last_err, /Not-Aus/);
     S.fail = true;
     await nl.tick(adv(4 * 60000));
-    assert.strictEqual(calls.length, n0, 'Webseite weg: nichts ändern');
+    assert.strictEqual(writes(), 0, 'Webseite weg: nichts ändern');
     // Person schaltet ab (nicht mehr im Stand) → Vermerke vergessen, nichts entfernen
     S.fail = false;
     nl.cfg(G).vs.granted = { [U2]: { [R_EVT]: 1 } };
@@ -139,27 +144,27 @@ test('Abgleich: höchstens 10 Änderungen je Lauf, Discord-Bremse (429) → Paus
     assert.ok(r.nl.cfg(G).vs.backoff > r.now());
 });
 
-test('Supporter-Rolle: vergibt an Supporter, nimmt nur selbst Vergebenes, Webseite weg → nichts', async () => {
+test('Supporter-Rolle: nur mit Einwilligung/Allowlist (Webseite), nimmt nur bei bestätigtem „nein“ und nur selbst Vergebenes', async () => {
     const { nl, S, members, adv, calls } = setup();
     nl.cfg(G).supporter_role = R_SUP;
-    S.members = [{ d: U1, sup: true }, { d: U2, sup: false }, { d: U4, sup: true }];
+    S.sup = { [U1]: true };
     members[U2].roles.push(R_SUP);   // von Hand
     await nl.tick(adv(1));
-    assert.ok(members[U1].roles.includes(R_SUP), 'Supporter bekommt die Rolle');
-    assert.ok(members[U2].roles.includes(R_SUP), 'von Hand vergebene Rolle bleibt');
-    S.members = [{ d: U1, sup: false }];
-    nl._test.reset();
-    await nl.tick(adv(11 * 60000));
-    assert.ok(!members[U1].roles.includes(R_SUP), 'kein Supporter mehr → weg');
-    nl.cfg(G).sup_granted[U3] = 1; members[U3].roles.push(R_SUP);
-    S.fail = true; nl._test.reset();
+    assert.ok(members[U1].roles.includes(R_SUP), 'Supporter mit Einwilligung bekommt die Rolle');
+    assert.ok(members[U2].roles.includes(R_SUP), 'von Hand vergebene Rolle bleibt (auch bei sup:false)');
+    const dm = S.calls.find(c => c[0] === 'dc_members');
+    assert.strictEqual(dm[1].guild, G); assert.deepStrictEqual(dm[1].ids.sort(), [U1, U2, U3].sort(), 'nur IDs der Server-Mitglieder (ohne Bots) mitgeschickt');
+    S.fail = true; S.sup = {};
     const n0 = calls.length;
     await nl.tick(adv(11 * 60000));
-    assert.ok(members[U3].roles.includes(R_SUP) && calls.slice(n0).every(c => c[0] !== 'DELETE'), 'Webseite weg → nie entfernen');
-    S.fail = false; S.members = []; nl._test.reset();
+    assert.ok(members[U1].roles.includes(R_SUP) && calls.slice(n0).every(c => c[0] !== 'DELETE'), 'Webseite weg → nie entfernen');
+    S.fail = false; S.allowed = false;
     await nl.tick(adv(11 * 60000));
-    assert.ok(!members[U3].roles.includes(R_SUP), 'Verknüpfung weg / abgeschaltet → vom Bot vergebene Rolle zurück');
-    nl.cfg(G).supporter_role = R_ADMIN; S.members = [{ d: U1, sup: true }]; nl._test.reset(); nl.cfg(G).sup_at = 0;
+    assert.ok(members[U1].roles.includes(R_SUP), 'Server nicht (mehr) auf der Allowlist → nichts ändern');
+    S.allowed = true;
+    await nl.tick(adv(11 * 60000));
+    assert.ok(!members[U1].roles.includes(R_SUP), 'bestätigt kein Supporter / Einwilligung zurück → vom Bot vergebene Rolle weg');
+    nl.cfg(G).supporter_role = R_ADMIN; S.sup = { [U1]: true }; nl.cfg(G).sup_at = 0;
     await nl.tick(adv(11 * 60000));
     assert.ok(!members[U1].roles.includes(R_ADMIN), 'gefährliche Rolle nie als Supporter-Rolle');
 });
@@ -180,15 +185,18 @@ test('/melden, /welt, /wer-online, Warnliste beim Beitritt', async () => {
 
     S.world = { items: [{ id: 'wrld_1', name: 'Ghost Café', author: 'Ghosty', capacity: 32, thumb: 'https://x/y.png', url: 'https://vrchat.com/home/world/wrld_1' }] };
     r = await nl.H.welt(it, { welt: 'Ghost' });
+    assert.strictEqual(S.calls.find(c => c[0] === 'svc_world')[1].guild, G, '/welt schickt den Server mit (Zähler je Server)');
     assert.strictEqual(r.embeds[0].title, '🌍 Ghost Café'); assert.strictEqual(r.embeds[0].url, 'https://vrchat.com/home/world/wrld_1');
     S.world = { items: [], notice: '🔞 ***' };
     assert.match((await nl.H.welt(it, { welt: 'x' })).content, /🔞/);
 
-    S.members = [{ d: U1, sup: false }, { d: U2, sup: false }, { d: U4, sup: false }];
     S.online = [U2];
     r = await nl.H['wer-online'](it);
     assert.match(r.embeds[0].description, /zwei/); assert.doesNotMatch(r.embeds[0].description, /eins/);
-    assert.deepStrictEqual(S.calls.find(c => c[0] === 'dc_online')[1].ids.sort(), [U1, U2].sort(), 'nur Mitglieder dieses Servers werden gefragt');
+    assert.deepStrictEqual(S.calls.find(c => c[0] === 'dc_online')[1].ids.sort(), [U1, U2, U3].sort(), 'nur Mitglieder dieses Servers werden gefragt');
+    const nOn = S.calls.filter(c => c[0] === 'dc_online').length;
+    await nl.H['wer-online'](it);
+    assert.strictEqual(S.calls.filter(c => c[0] === 'dc_online').length, nOn, 'Abklingzeit je Server: keine neue Abfrage');
 
     const n0 = calls.length;
     await nl.onMemberAdd({ guild_id: G, user: { id: U3 } });
@@ -198,6 +206,10 @@ test('/melden, /welt, /wer-online, Warnliste beim Beitritt', async () => {
     await nl.onMemberAdd({ guild_id: G, user: { id: U3 } });
     const w = calls.slice(n0).find(c => c[0] === 'POST');
     assert.ok(w && /Warnliste/.test(w[2].embeds[0].title) && /2 unabhängige/.test(w[2].embeds[0].description), 'Hinweis im Mod-Kanal');
+    assert.strictEqual(S.calls.filter(c => c[0] === 'dc_warn').pop()[1].guild, G, 'Server wird mitgeschickt (Allowlist prüft die Webseite)');
+    const nW = S.calls.filter(c => c[0] === 'dc_warn').length;
+    await nl.onMemberAdd({ guild_id: G, user: { id: U3 } });
+    assert.strictEqual(S.calls.filter(c => c[0] === 'dc_warn').length, nW, 'Abklingzeit je Server und Person');
     assert.ok(!calls.slice(n0).some(c => /bans|DELETE/.test(c[0] + c[1])), 'nur ein Hinweis – keine Aktion');
 });
 
@@ -219,13 +231,24 @@ test('Dashboard: Rechte, Discord-Seite der Zuordnung, Probelauf', async () => {
     assert.ok(nl.cfg(G).vs.linked);
     S.state = { ok: true, write: true, conf: conf([{ vrc: V_EVT, dc: R_EVT, dir: 'both' }]), members: [{ d: U1, in: true, roles: [V_EVT] }, { d: U4, in: true, roles: [] }] };
     const d = await A.vrcsync_dry({ w });
-    assert.strictEqual(d.linked, 2); assert.strictEqual(d.here, 1);
+    assert.strictEqual(d.linked, 1, 'nur Server-Mitglieder (U4 ist nicht auf dem Server)'); assert.strictEqual(d.here, 1);
+    assert.deepStrictEqual(S.calls.filter(c => c[0] === 'dcsync.state').pop()[1].ids.sort(), [U1, U2, U3].sort());
     assert.deepStrictEqual(d.discord.map(x => x.role).sort(), ['Event-Team', 'Gruppenmitglied']);
     assert.strictEqual(d.vrchat[0].who, 'eins');
     assert.ok(S.calls.some(c => c[0] === 'dcsync.state' && c[1].dry === true) && S.calls.some(c => c[0] === 'dcsync.dry'), 'Probelauf fragt die Webseite (merkt sich dort den Probelauf)');
     await assert.rejects(A.nexus_cfg({ w, b: { supporter_role: R_ADMIN } }), /Verwaltungs/);
     await A.nexus_cfg({ w, b: { supporter_role: R_SUP, warn_join: true } });
     assert.strictEqual(nl.cfg(G).supporter_role, R_SUP); assert.strictEqual(nl.cfg(G).warn_join, true);
+    roles.set('300000000000000088', { id: '300000000000000088', name: 'Ankündiger', position: 2, permissions: B(17) });
+    roles.set('300000000000000089', { id: '300000000000000089', name: 'Prüfer', position: 2, permissions: B(7) });
+    await assert.rejects(A.vrcsync_save({ w, b: { conf: conf([{ vrc: V_EVT, dc: '300000000000000088', dir: 'v2d' }]) }, who: 'x' }), /everyone/, '@everyone erwähnen gilt als gefährlich');
+    assert.match(await nl.grantProblem(G, '300000000000000089'), /Audit/, 'Audit-Log ansehen gilt als gefährlich');
+    S.link = { conf: conf([{ vrc: V_EVT, dc: R_ADMIN, dir: 'v2d' }]) };
+    await assert.rejects(A.vrcsync_save({ w, b: { enabled: true }, who: 'x' }), /Verwaltungs/, 'Einschalten prüft die gespeicherte Zuordnung erneut');
+    const nSave = S.calls.filter(c => c[0] === 'dcsync.save').length;
+    await A.vrcsync_save({ w, b: { refresh_roles: true }, who: 'x' });
+    const last = S.calls.filter(c => c[0] === 'dcsync.save');
+    assert.strictEqual(last.length, nSave + 1); assert.ok(!('enabled' in last[last.length - 1][1]), '„Rollen neu laden“ schickt keinen Schalter mit');
     const off = await A.vrcsync_off({ w, who: 'x' });
     assert.strictEqual(off.msg, 'Aus.'); assert.strictEqual(nl.cfg(G).vs.linked, false);
 });

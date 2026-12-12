@@ -1088,7 +1088,7 @@ function nxRow(m) {
 }
 function nxSup(n) {
     NX.n = n;
-    fill('#nxSup', '<p class="muted">Wer auf der GhostNode-Webseite Supporter ist (Ko-fi bzw. Supporter-Rolle) und sein Discord-Konto dort verknüpft hat, bekommt diese Rolle automatisch. Der Bot nimmt nur Rollen weg, die er selbst vergeben hat.</p>'
+    fill('#nxSup', '<p class="muted">Wer auf der GhostNode-Webseite Supporter ist (Ko-fi bzw. Supporter-Rolle), sein Discord-Konto dort verknüpft und im Datenschutz-Center „Supporter-Rolle auf Discord zeigen“ eingeschaltet hat, bekommt diese Rolle automatisch – nur auf Servern, die die Besitzerin freigegeben hat. Der Bot nimmt nur Rollen weg, die er selbst vergeben hat.</p>'
         + '<label class="f"><span>Supporter-Rolle</span>' + nxRoleSel('nxSupRole', n.supporter_role, '— keine (aus) —', 'Supporter-Rolle') + '</label>'
         + '<p class="hint">Nie mit Verwaltungsrechten, nie 18+ (18+ nur über /verifizieren). Mitglieder können den Abgleich auf der Webseite abschalten. Zurzeit vom Bot vergeben: ' + (n.supporter_count || 0) + '.</p>'
         + '<button class="btn gold" data-nxsave>💾 Speichern</button>');
@@ -1105,6 +1105,7 @@ function nxVs(v) {
             + '<p>' + (l && l.enabled ? '<span class="pill on">● an</span>' : '<span class="pill">aus</span>') + (s.pause ? ' <span class="pill bad">⏸ ' + esc(s.pause) + '</span>' : '') + (s.write ? ' <span class="pill on">Discord → VRChat freigegeben</span>' : ' <span class="pill">Discord → VRChat auf der Webseite nicht freigegeben</span>')
             + (l && l.stale ? ' <span class="pill bad">Gruppe geändert – neu einrichten</span>' : '') + (loc.last_err ? ' <span class="pill bad">' + esc(loc.last_err) + '</span>' : '') + '</p>';
         if (!s.group) fill('#nxVs', head + '<p class="hint">Auf der Webseite ist keine VRChat-Gruppe eingestellt (Zentrale → VRChat-Gruppenkonto).</p>');
+        else if (s.allowed === false) fill('#nxVs', head + '<p class="hint">Dieser Server steht nicht auf der Liste der Besitzerin (Zentrale der Webseite → VRChat-Gruppenkonto → „Erlaubte Discord-Server“). Gruppen-Abgleich, Supporter-Rolle und Warnlisten-Hinweis laufen nur dort.</p>' + (l && l.enabled ? '<button class="btn red" data-nxvoff>⏹ Abgleich aus</button>' : ''));
         else if (!s.can) fill('#nxVs', head + '<p class="hint">Einrichten braucht zusätzlich auf der GhostNode-Webseite das Recht „VRChat-Gruppe moderieren“ (vrcgroup.moderate). Abschalten geht immer.</p>' + (l && l.enabled ? '<button class="btn red" data-nxvoff>⏹ Abgleich aus</button>' : ''));
         else {
             const c = (l && l.conf) || { member_role: '', map: [], notify: true };
