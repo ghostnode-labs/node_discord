@@ -212,7 +212,7 @@ async function openGuild(id, t) {
 /* Reiter in Gruppen: Server (Verwaltung über den Bot), Schutz, Community (Funktionen des Bots) */
 const NAV = [['Server', [['overview', '📊 Übersicht'], ['msgs', '💬 Nachrichten'], ['sched', '⏰ Geplant'], ['members', '👥 Mitglieder'], ['chans', '🗂 Kanäle & Rollen'], ['sevents', '📅 Events & Kalender'], ['emojis', '😀 Emojis'], ['layout', '🧱 Layout'], ['devfeed', '🤖 Automatik']]],
     ['Schutz', [['mod', '🛡 Moderation'], ['automod', '🤖 AutoMod']]],
-    ['Community', [['welcome', '👋 Willkommen'], ['levels', '📈 Levels'], ['leader', '🏆 Rangliste'], ['roles', '🎭 Rollen & Tickets'], ['cmds', '⌨ Befehle'], ['wbot', '🌐 Website-Befehle'], ['autoposts', '📡 Auto-Posts'], ['events', '🎁 Giveaways & Umfragen'], ['extras', '✨ Extras'], ['music', '🎵 Musik'], ['checkin', '🛡️ Check-ins'], ['misc', '🎂 Sonstiges']]]];
+    ['Community', [['welcome', '👋 Willkommen'], ['levels', '📈 Levels'], ['leader', '🏆 Rangliste'], ['roles', '🎭 Rollen & Tickets'], ['cmds', '⌨ Befehle'], ['wbot', '🌐 Website-Befehle'], ['autoposts', '📡 Auto-Posts'], ['events', '🎁 Giveaways & Umfragen'], ['extras', '✨ Extras'], ['music', '🎵 Musik'], ['checkin', '🛡️ Check-ins'], ['nexus', '🥽 Nexus & VRChat'], ['misc', '🎂 Sonstiges']]]];
 /* 2.8: Reiter „🔞 18+“ nur für Webseiten-Konten mit Verified 18+ und NSFW-Recht (Ticket-Recht nsfw18; der Bot prüft jede Änderung zusätzlich live) */
 const n18 = () => !!(me && me.site && (me.site.perms || []).includes('nsfw18'));
 const navList = () => n18() ? NAV.concat([['18+', [['adult', '🔞 18+']]]]) : NAV;
@@ -1068,6 +1068,83 @@ document.addEventListener('keydown', e => {
 window.addEventListener('hashchange', () => { const h = location.hash.slice(1).split('/'); if (h[0] && h[0] !== gid && me) openGuild(h[0], h[1]); });
 boot();
 })();
+
+/* ---------- 2.14 Discord ↔ Nexus: Supporter-Rolle, Warnliste beim Beitritt, /melden, DC × VRChat Sync (nexuslink.js) ---------- */
+const NX = { v: null, n: null };
+Object.assign(PANES, {
+    nexus: () => card('💖 Supporter-Rolle', '<div id="nxSup">' + loadingP + '</div>') + card('🚩 Mod-Kanal', '<div id="nxMod">' + loadingP + '</div>')
+        + card('🔁 Discord × VRChat-Gruppe', '<div id="nxVs">' + loadingP + '</div>', 'sz-xl')
+        + card('🧪 Probelauf', '<div id="nxDry"><p class="muted">Zeigt, was sich auf Discord und in VRChat ändern würde – ändert nichts. Nötig vor dem Einschalten (gilt 30 Minuten).</p></div>', 'sz-xl')
+        + card('📜 Protokoll des Abgleichs', '<div id="nxLog">' + loadingP + '</div>', 'sz-xl'),
+});
+const nxChName = id => { const c = (SC.ch || []).find(x => x.id === id); return c ? '#' + c.name : id; };
+const nxRoleSel = (id, v, none, lbl) => '<select id="' + id + '" aria-label="' + esc(lbl) + '">' + roleOpts(v, none) + '</select>';
+function nxRow(m) {
+    m = m || {}; const v = NX.v && NX.v.site || {};
+    const vr = (v.roles || []).map(r => '<option value="' + esc(r.id) + '"' + (r.id === m.vrc ? ' selected' : '') + (r.adult ? ' disabled' : '') + '>' + esc(r.name) + (r.mod ? ' (⚠ Moderation – nur VRChat → Discord)' : '') + (r.adult ? ' (🔞 nie)' : '') + '</option>').join('');
+    const dirs = Object.entries((NX.v && NX.v.dirs) || {}).map(([k, l]) => '<option value="' + k + '"' + (k === (m.dir || 'v2d') ? ' selected' : '') + '>' + esc(l) + '</option>').join('');
+    return '<div class="frow" data-nxrow><select aria-label="VRChat-Gruppenrolle"><option value="">— VRChat-Rolle —</option>' + vr + '</select><select aria-label="Discord-Rolle">' + roleOpts(m.dc || '', '— Discord-Rolle —') + '</select>'
+        + '<select aria-label="Richtung">' + dirs + '</select><button class="btn sm red" data-nxrowdel aria-label="Zuordnung entfernen">✕</button></div>';
+}
+function nxSup(n) {
+    NX.n = n;
+    fill('#nxSup', '<p class="muted">Wer auf der GhostNode-Webseite Supporter ist (Ko-fi bzw. Supporter-Rolle) und sein Discord-Konto dort verknüpft hat, bekommt diese Rolle automatisch. Der Bot nimmt nur Rollen weg, die er selbst vergeben hat.</p>'
+        + '<label class="f"><span>Supporter-Rolle</span>' + nxRoleSel('nxSupRole', n.supporter_role, '— keine (aus) —', 'Supporter-Rolle') + '</label>'
+        + '<p class="hint">Nie mit Verwaltungsrechten, nie 18+ (18+ nur über /verifizieren). Mitglieder können den Abgleich auf der Webseite abschalten. Zurzeit vom Bot vergeben: ' + (n.supporter_count || 0) + '.</p>'
+        + '<button class="btn gold" data-nxsave>💾 Speichern</button>');
+    fill('#nxMod', '<p class="muted">Mod-Kanal: ' + (n.modlog ? '<b>' + esc(nxChName(n.modlog)) + '</b>' : '<span class="pill bad">keiner</span> – im Reiter <button class="btn sm" data-tab="mod">🛡 Moderation</button> einstellen') + '</p>'
+        + '<p class="hint"><b>/melden</b> schickt Meldungen von Mitgliedern still in diesen Kanal (höchstens 3 je 10 Minuten und Person). Warnlisten-Ereignisse der Webseite kommen über das Protokoll der Webseite (Bereich „🚩 Warnliste & Mod-Meldungen“ → Kanal).</p>'
+        + '<label class="sw"><input type="checkbox" id="nxWarn"' + (n.warn_join ? ' checked' : '') + '> Hinweis, wenn jemand beitritt, dessen verknüpftes VRChat-Konto auf der Nexus-Warnliste sichtbar ist</label>'
+        + '<p class="hint">Nur ein Hinweis ohne Melder und ohne Beweis – der Bot unternimmt nichts.</p><button class="btn gold" data-nxsave>💾 Speichern</button>');
+}
+function nxVs(v) {
+    NX.v = v; const s = v.site || {}, l = s.link, loc = v.local || {};
+    if (s.error) { fill('#nxVs', '<p class="pill bad">⚠ ' + esc(s.error) + '</p><p class="hint">Der Abgleich braucht ein GhostNode-Konto mit verknüpftem Discord (Anmeldung über die Webseite).</p>' + (loc.linked ? '<button class="btn red" data-nxvoff>⏹ Abgleich aus</button>' : '')); }
+    else {
+        const head = '<p class="muted">Verknüpft diesen Server mit der VRChat-Gruppe der GhostNode-Webseite' + (s.group ? ' (<b>' + esc(s.group.name || s.group.id) + '</b>)' : '') + '. Abgeglichen werden <b>nur</b> Mitglieder, die auf der Webseite Discord <b>und</b> VRChat verknüpft und den Abgleich nicht abgeschaltet haben – alle anderen nie. Nur Rollen: nie Kicken, nie Bannen.</p>'
+            + '<p>' + (l && l.enabled ? '<span class="pill on">● an</span>' : '<span class="pill">aus</span>') + (s.pause ? ' <span class="pill bad">⏸ ' + esc(s.pause) + '</span>' : '') + (s.write ? ' <span class="pill on">Discord → VRChat freigegeben</span>' : ' <span class="pill">Discord → VRChat auf der Webseite nicht freigegeben</span>')
+            + (l && l.stale ? ' <span class="pill bad">Gruppe geändert – neu einrichten</span>' : '') + (loc.last_err ? ' <span class="pill bad">' + esc(loc.last_err) + '</span>' : '') + '</p>';
+        if (!s.group) fill('#nxVs', head + '<p class="hint">Auf der Webseite ist keine VRChat-Gruppe eingestellt (Zentrale → VRChat-Gruppenkonto).</p>');
+        else if (!s.can) fill('#nxVs', head + '<p class="hint">Einrichten braucht zusätzlich auf der GhostNode-Webseite das Recht „VRChat-Gruppe moderieren“ (vrcgroup.moderate). Abschalten geht immer.</p>' + (l && l.enabled ? '<button class="btn red" data-nxvoff>⏹ Abgleich aus</button>' : ''));
+        else {
+            const c = (l && l.conf) || { member_role: '', map: [], notify: true };
+            fill('#nxVs', head + '<label class="f"><span>Rolle „Gruppenmitglied“ (wer in der VRChat-Gruppe ist; beim Verlassen entfernt)</span>' + nxRoleSel('nxMem', c.member_role, '— keine —', 'Rolle Gruppenmitglied') + '</label>'
+                + '<h3>Zuordnung Gruppenrolle ↔ Discord-Rolle</h3><div id="nxRows">' + (c.map.length ? c.map.map(nxRow).join('') : nxRow()) + '</div><p><button class="btn sm" data-nxrowadd>＋ Zuordnung</button> <button class="btn sm" data-nxvroles>⟳ VRChat-Rollen neu laden</button></p>'
+                + '<label class="sw"><input type="checkbox" id="nxNotify"' + (c.notify !== false ? ' checked' : '') + '> Änderungen zusätzlich in den Mod-Kanal melden</label>'
+                + '<p class="hint">Standard: nur VRChat → Discord. Discord-Rollen mit Verwaltungsrechten (Admin, „… verwalten“, Bannen …) und VRChat-Rollen mit Moderationsrechten vergibt der Abgleich nie – nur von Hand. 18+-Rollen nie (nur /verifizieren). Entfernt wird nur, was der Abgleich selbst vergeben hat. Höchstens 10 Änderungen je Minute; der Not-Aus der Webseite stoppt alles.</p>'
+                + '<div class="ctl"><button class="btn gold" data-nxvsave>💾 Speichern (aus)</button><button class="btn" data-nxvdry>🧪 Probelauf</button>'
+                + '<button class="btn gold" data-nxvon' + (l && l.dry_ok && !s.pause ? '' : ' disabled title="Erst speichern und Probelauf"') + '>▶ Einschalten</button>' + (l && l.enabled ? '<button class="btn red" data-nxvoff>⏹ Abgleich aus</button>' : '') + '</div>');
+        }
+    }
+    fill('#nxLog', '<p class="hint">Vom Abgleich vergebene Discord-Rollen: ' + (loc.granted || 0) + '</p>' + ((loc.log || []).length ? '<div class="tw"><table><tr><th>Wann</th><th>Was</th></tr>' + loc.log.map(x => '<tr><td>' + esc(dtl(x.at)) + '</td><td>' + esc(x.what) + '</td></tr>').join('') + '</table></div>' : '<p class="muted">Noch keine Einträge.</p>'));
+}
+function nxConf() {
+    return { member_role: val('#nxMem'), notify: chk('#nxNotify'), map: [...document.querySelectorAll('[data-nxrow]')].map(r => { const x = r.querySelectorAll('select'); return { vrc: x[0].value, dc: x[1].value, dir: x[2].value }; }).filter(m => m.vrc || m.dc) };
+}
+const nxReload = () => sapi('vrcsync').then(nxVs).catch(e => fill('#nxVs', errHtml(e)));
+const nxDryHtml = r => {
+    const tbl = (rows, title) => '<h3>' + title + '</h3>' + (rows.length ? '<div class="tw"><table><tr><th>Wer</th><th>Rolle</th><th></th></tr>' + rows.map(x => '<tr><td>' + esc(x.who) + '</td><td>' + esc(x.role) + '</td><td>' + (x.op === 'add' ? '➕ hinzufügen' : '➖ entfernen') + '</td></tr>').join('') + '</table></div>' : '<p class="muted">Keine Änderung.</p>');
+    return '<p>' + r.linked + ' verknüpfte Personen, davon ' + r.here + ' auf diesem Server' + (r.unknown ? ', bei ' + r.unknown + ' ist der VRChat-Stand noch nicht geladen (dort ändert sich erst einmal nichts)' : '') + '.</p>'
+        + (r.blocked.length ? '<p class="pill bad">⚠ ' + r.blocked.map(esc).join(' · ') + '</p>' : '') + tbl(r.discord, 'Discord') + tbl(r.vrchat, 'VRChat' + (r.write ? '' : ' (auf der Webseite nicht freigegeben)'));
+};
+Object.assign(SV, { nexus() { Promise.all([loadCh(), loadRoles(), sapi('nexus'), sapi('vrcsync')]).then(([, , n, v]) => { nxSup(n); nxVs(v); }).catch(e => fill('#nxSup', errHtml(e))); } });
+document.addEventListener('click', e => {
+    const q = s2 => e.target.closest(s2);
+    if (q('[data-nxsave]')) return act('nexus_cfg', { supporter_role: val('#nxSupRole'), warn_join: chk('#nxWarn') }, () => sapi('nexus').then(nxSup)).catch(() => {});
+    if (q('[data-nxrowadd]')) { if (document.querySelectorAll('[data-nxrow]').length >= 25) return toast('Höchstens 25 Zuordnungen', true); return $('#nxRows').insertAdjacentHTML('beforeend', nxRow()); }
+    if (q('[data-nxrowdel]')) return q('[data-nxrow]').remove();
+    if (q('[data-nxvsave]')) return act('vrcsync_save', { conf: nxConf() }, nxReload).catch(() => {});
+    if (q('[data-nxvroles]')) return act('vrcsync_save', { refresh_roles: true }, nxReload).catch(() => {});
+    if (q('[data-nxvon]')) { if (!confirm('Abgleich jetzt einschalten? Er ändert ab sofort Rollen wie im Probelauf gezeigt.')) return; return act('vrcsync_save', { conf: nxConf(), enabled: true }, nxReload).catch(() => {}); }
+    if (q('[data-nxvoff]')) return act('vrcsync_off', {}, nxReload).catch(() => {});
+    if (q('[data-nxvdry]')) {   // geänderte Zuordnung erst speichern (schaltet bis zum Einschalten aus), dann Probelauf mit genau diesem Stand
+        const l = NX.v && NX.v.site && NX.v.site.link, norm = c => JSON.stringify([c.member_role || '', c.notify !== false, (c.map || []).map(x => [x.vrc, x.dc, x.dir])]);
+        const changed = !l || norm(l.conf) !== norm(nxConf());
+        if (changed && l && l.enabled && !confirm('Die Zuordnung wurde geändert. Speichern schaltet den Abgleich aus, bis du nach dem Probelauf wieder einschaltest. Weiter?')) return;
+        fill('#nxDry', loadingP);
+        return (changed ? sapi('vrcsync_save', { conf: nxConf() }) : Promise.resolve()).then(() => sapi('vrcsync_dry')).then(r => { fill('#nxDry', nxDryHtml(r)); nxReload(); }).catch(er => fill('#nxDry', errHtml(er)));
+    }
+});
 </script>
 <script>
 // Mauerwerk-Raster (Masonry) für die Karten im Reiter-Inhalt

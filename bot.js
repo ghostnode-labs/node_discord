@@ -2,7 +2,7 @@
 /*
  * GhostNode-Discord-Bot für VRC Nexus – ohne Pakete (Node ≥ 22: eingebauter WebSocket-Client und fetch).
  *  - Gateway (WebSocket) mit Heartbeat, Wiederaufnahme (RESUME) und Neuverbindung mit Wartezeit
- *  - Slash-Befehle: /status, /release, /poster, /marktplatz, /puls, /hilfe (+ Module: features, extras, clubs, music, website, adult)
+ *  - Slash-Befehle: /status, /release, /poster, /marktplatz, /puls, /hilfe (+ Module: features, extras, clubs, music, website, adult, nexuslink: /welt, /wer-online, /melden)
  *  - 2.8: einziger GhostNode-Bot – die Funktionen des früheren Website-Bots laufen hier über das Gateway (website.js)
  *  - Neue VRC-Nexus-Releases automatisch in einen Kanal posten
  * Das Token steht nur in der Umgebungsvariable DISCORD_TOKEN (nie im Repo). Siehe README.md.
@@ -122,6 +122,9 @@ const DF = require('./devfeed').create({ rest: (...a) => rest(...a), log: (...a)
 S.extend(DF.actions(S.helpers));
 const LY = require('./layout').create({ rest: (...a) => rest(...a), form: restForm, log: (...a) => log(...a), store, site: SITE, adult: A, roleGuard: RG, server: S, botId: () => BOT_ID, app: CFG.app, voiceCount: (g, c) => X.voiceCount(g, c) });
 COMMANDS.push(...LY.COMMANDS); S.extend(LY.actions(S.helpers));
+// 2.14: Discord ↔ Nexus – Supporter-Rolle, DC × VRChat Sync (Gruppe ↔ Server), /welt, /wer-online, /melden (nexuslink.js); 18+ bleibt allein bei adult.js
+const NL = require('./nexuslink').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, site: SITE, roleGuard: RG, adult: A, botId: () => BOT_ID });
+COMMANDS.push(...NL.COMMANDS); Object.assign(F.H, NL.H); for (const n of NL.EPH) F.EPH.add(n); S.extend(NL.actions(S.helpers));
 const SITE_IN = require('./siteapi').createSiteListener({ secret: env('BOT_SSO_SECRET'), handle: (a, b) => W.siteHandle(a, b), log: (...a) => log(...a) });
 const getJson = async (url, ms = 8000) => { const r = await fetch(url, { signal: AbortSignal.timeout(ms), headers: { 'User-Agent': 'ghostnode-bot' } }); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); };
 /** Versionsnummer aus dem Tag – ab VRC Nexus „10“ als Datum angezeigt (intern 2026.1127.1 → v2026.11.27.1) */
@@ -304,7 +307,7 @@ class Gateway {
                 else if (m.t === 'RESUMED') { this.ready = true; this.backoff = 1000; log('Verbindung wieder aufgenommen'); }
                 else if (m.t === 'INTERACTION_CREATE') await onInteraction(m.d);
                 else if (m.t === 'MESSAGE_CREATE') await F.onMessage(m.d);
-                else if (m.t === 'GUILD_MEMBER_ADD') await F.onMemberAdd(m.d);
+                else if (m.t === 'GUILD_MEMBER_ADD') { await F.onMemberAdd(m.d); await NL.onMemberAdd(m.d).catch(e => log('Warnliste:', e.message)); }
                 else if (m.t === 'GUILD_MEMBER_REMOVE') await F.onMemberRemove(m.d);
                 else if (m.t === 'GUILD_CREATE') { F.onGuild(m.d); M.onGuild(m.d); X.onGuild(m.d); }
                 else if (m.t === 'VOICE_STATE_UPDATE') { M.onVoiceState(m.d); await X.onVoiceState(m.d); }
@@ -354,6 +357,7 @@ async function start() {
     setInterval(() => S.tick().catch(e => log('Geplante Nachrichten:', e.message)), 30000);
     setInterval(() => W.tick().catch(e => log('Auto-Posts:', e.message)), 60000);
     setInterval(() => A.tick().catch(e => log('18+-Prüfung:', e.message)), 60000);
+    setInterval(() => NL.tick().catch(e => log('Nexus-Abgleich:', e.message)), 60000);
     setTimeout(() => DF.tick().catch(e => log('Automatik-Kanäle:', e.message)), 45000); setInterval(() => DF.tick().catch(e => log('Automatik-Kanäle:', e.message)), 60000);
     // Plesk/Passenger beendet Apps ohne Besuch nach einigen Minuten – sich selbst über die öffentliche Adresse wach halten
     const selfUrl = env('KEEPALIVE_URL', env('DASHBOARD_URL') ? env('DASHBOARD_URL').replace(/\/+$/, '') + '/health?keepalive=1' : '');
@@ -374,7 +378,7 @@ async function start() {
 }
 
 if (process.env.BOT_NO_AUTOSTART !== '1') start();
-module.exports = { CFG, COMMANDS, HANDLERS, F, C, M, X, S, A, W, CK, SO, LY, SITE_IN, registerGuild, store, botGuilds, Gateway, onInteraction, checkRelease, registerCommands, firstHeartRate, start };
+module.exports = { CFG, COMMANDS, HANDLERS, F, C, M, X, S, A, W, CK, SO, LY, NL, SITE_IN, registerGuild, store, botGuilds, Gateway, onInteraction, checkRelease, registerCommands, firstHeartRate, start };
 
 /** HOST (optional): z. B. 127.0.0.1 hinter einem Reverse-Proxy (ghostnode-root.sh); ohne HOST wie bisher auf allen Adressen (Plesk/Passenger) */
 function listenArgs(port) { return process.env.HOST ? [port, process.env.HOST] : [port]; }
