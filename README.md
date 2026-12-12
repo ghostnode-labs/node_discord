@@ -146,6 +146,14 @@ The image is Node.js 22, and no npm packages are installed. The console shows `W
   - *no "Manage Server" right* → you need "Manage Server", "Administrator" or be the owner.
   After inviting the bot or changing roles, click **⟳ Server neu prüfen** – no new sign-in needed.
 
+### New in 2.14.0 – 🔗 Discord × Nexus (VRC Nexus 9.9)
+- **DC × VRChat Sync** (`nexuslink.js`): a Discord server can be linked with the VRChat group of the GhostNode group account. Only people whose GhostNode account has linked **both** Discord and VRChat take part (matched by the website, never by names), and everyone can opt out. The bot sets Discord roles only (VRChat → Discord by default); VRChat roles are written only by the website. Dry run before switching on, a log of every change, at most 10 role changes per server and minute, never kicks or bans. Dangerous and 🔞 *** roles are never synced.
+- **Supporter role**: GhostNode supporters (Ko-fi / website role) get the configured role automatically – only with their consent on the website; the bot removes only roles it gave itself.
+- **Only for approved servers**: group sync, supporter role and the warn-list notice run only on servers the GhostNode owner has allowed on the website; the bot only ever asks about members of its own server.
+- New commands: **`/wer-online`** (who of this server is in VRChat right now – only people who allowed it), **`/welt`** (VRChat world by ID, link or name), **`/melden`** (report someone quietly to the mod channel).
+- Optional notice in the mod channel when someone joins whose linked VRChat account is on the Nexus warn list (no reporter, no evidence shown).
+- Needs **Server Members Intent** in the Discord Developer Portal.
+
 ### New in 2.13.0 – 🤖 Automatik channels
 - New dashboard tab **"🤖 Automatik"** (`devfeed.js`): per server, four automatic feeds, each with its own channel and on/off switch:
   - **🚀 Releases** of the configured GitHub repos (release notes shortened, never 18+ lines),
