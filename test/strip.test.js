@@ -139,3 +139,31 @@ test('createStripApi: eigener Schlüssel, Signatur über „gn-strip-v1|“ + Te
     const bad = createStripApi({ base: BASE, key: KEY, fetchFn: async () => ({ ok: false, status: 403, json: async () => ({ error: 'Signatur falsch.' }) }) });
     await assert.rejects(bad.call('feed', {}), /Signatur falsch/);
 });
+
+test('/ghoststrip (Review): ohne Kanal nie; gezeigte Antworten nimmt der Bot bei Ampel rot, Safeword und Not-Aus zurück', async () => {
+    const deleted = [];
+    const mk = () => {
+        const w = world();
+        const rest0 = async (m, route) => { if (m === 'DELETE') { deleted.push(route); return {}; } const x = /^\/channels\/(\d+)$/.exec(route); return x ? { id: x[1], type: 0, nsfw: x[1] === C_NSFW } : {}; };
+        const A = adultMod.create({ rest: rest0, log: () => {}, store: w.store, site: w.site, strip: { base: BASE, call: async (a) => (a === 'feed' ? { on: true, allowed: true, preview: false, posts: [w.web.posts[0]] } : {}) }, appId: () => 'APP', botId: () => 'BOT' });
+        return { w, A };
+    };
+    let { w, A } = mk();
+    const noCh = { guild_id: G, member: { user: { id: V18 } }, token: 'T0' };
+    assert.match((await A.strip(noCh)).data.content, /altersbeschränkten/);
+    const it = tok => Object.assign(w.it(V18), { token: tok });
+    assert.strictEqual((await A.strip(it('T1'))).data.embeds.length, 1);
+    await A.H.ampel(Object.assign(w.it(V18), { token: 'X' }), { farbe: 'rot' });
+    assert.deepStrictEqual(deleted, ['/webhooks/APP/T1/messages/@original'], 'Ampel rot → Antwort zurückgenommen');
+    delete A.cfg(G).lights[V18];
+    await A.strip(it('T2')); await A.H.safeword(Object.assign(w.it(V18), { token: 'Y' }), {});
+    assert.ok(deleted.includes('/webhooks/APP/T2/messages/@original'), 'Safeword → zurückgenommen');
+    ({ w, A } = mk()); deleted.length = 0;
+    await A.strip(it('T3')); await A.sitePanic();
+    assert.deepStrictEqual(deleted, ['/webhooks/APP/T3/messages/@original'], 'Not-Aus der Webseite → zurückgenommen');
+    ({ w, A } = mk()); deleted.length = 0;
+    await A.strip(it('T4')); A._test.stripShown[0].at = Date.now() - 20 * 60000; await A.sitePanic();
+    assert.deepStrictEqual(deleted, [], 'nach 15 min ist der Token ungültig – kein Versuch');
+    const src = fs.readFileSync(path.join(__dirname, '..', 'bot.js'), 'utf8');
+    assert.match(src, /appId: \(\) => CFG\.app/, 'bot.js gibt die App-ID weiter');
+});

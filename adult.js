@@ -48,6 +48,23 @@ function create(core) {
     const cfg = gid => { const d = store.get(gid); d.adult = Object.assign(DEF(), d.adult || {}); return d.adult; };
     const vcache = new Map(), chcache = new Map();
     const stripApi = () => core.strip || null;   // 🔞 *** geschlossene Schnittstelle der Webseite (siteapi.js createStripApi, Schlüssel GN_STRIP_KEY)
+    /**
+     * Review 2026-12-13: gezeigte /ghoststrip-Antworten (nur für die Person sichtbar) – solange Discord den Interaktions-Token annimmt (15 min), nimmt
+     * der Bot sie bei Not-Aus (Webseite/Dashboard), 18+ auf dem Server aus, Ampel rot und Safeword zurück (DELETE @original). Nur im Speicher.
+     */
+    const STRIP_RECALL_MS = 14 * 60000, stripShown = [];
+    async function stripRecall(match) {
+        const app = typeof core.appId === 'function' ? String(core.appId() || '') : '';
+        const keep = [], drop = [];
+        for (const m of stripShown) (now() - m.at < STRIP_RECALL_MS && !match(m) ? keep : drop).push(m);
+        stripShown.splice(0, stripShown.length, ...keep);
+        let n = 0;
+        for (const m of drop) {
+            if (now() - m.at >= STRIP_RECALL_MS || !app) continue;
+            try { await rest('DELETE', '/webhooks/' + app + '/' + m.token + '/messages/@original'); n++; } catch (e) { /* schon weg oder Token abgelaufen */ }
+        }
+        return n;
+    }
     let state = { at: 0, on: false, why: 'noch nicht geprüft' };
 
     // ---------- Webseite: Not-Aus und Verified 18+ ----------
@@ -125,6 +142,7 @@ function create(core) {
     }
     /** alle vom Bot vergebenen 18+-Rollen entfernen (Not-Aus / Server aus) */
     async function stripAll(gid, why) {
+        await stripRecall(m => m.gid === String(gid)).catch(() => {});   // 🔞 *** gezeigte Antworten zurücknehmen
         const a = cfg(gid), ids = Object.keys(a.granted);
         for (const uid of ids) await revoke(gid, uid, why);
         return ids.length;
@@ -169,7 +187,7 @@ function create(core) {
         async ampel(it, o) {
             const gid = it.guild_id, uid = uidOf(it), a = cfg(gid), f = String(o.farbe || '');
             if (f === 'rot' || f === 'aus') {   // rot/aus geht immer (Schutz), sobald 18+ auf dem Server an ist
-                if (f === 'rot') { a.lights[uid] = 'rot'; await dropPings(gid, uid); } else delete a.lights[uid];
+                if (f === 'rot') { a.lights[uid] = 'rot'; await dropPings(gid, uid); await stripRecall(m => m.gid === String(gid) && m.uid === String(uid)).catch(() => {}); } else delete a.lights[uid];
                 store.save(gid); updateBoard(gid).catch(e => log('Ampel:', e.message));
                 return eph(f === 'rot' ? '🔴 Ampel auf rot – alle 18+-Funktionen des Bots sind für dich pausiert. Ping-Rollen wurden entfernt.' : 'Ampel ausgeblendet.');
             }
@@ -186,6 +204,7 @@ function create(core) {
             const gid = it.guild_id, uid = uidOf(it), a = cfg(gid);
             a.safe[uid] = now() + Math.max(5, Math.min(1440, a.safe_min || 60)) * 60000; store.save(gid);
             await dropPings(gid, uid);
+            await stripRecall(m => m.uid === String(uid)).catch(() => {});   // 🔞 *** gezeigte Antworten dieser Person zurücknehmen (alle Server)
             audit(gid, uid, 'Safeword genutzt');
             if (a.modch) {
                 const note = String(o.hinweis || '').trim().slice(0, 300);
@@ -233,6 +252,7 @@ function create(core) {
     async function strip(it, o = {}) {
         const gid = it.guild_id, uid = uidOf(it);
         if (!gid || !uid) return { data: eph('Dieser Befehl geht nur auf Servern.') };
+        if (!it.channel_id) return { data: eph('🔞 Das geht nur in **altersbeschränkten Kanälen**.') };   // ohne Kanal nie (check() prüft den Kanal nur, wenn er da ist)
         const why = await check(gid, { channel: it.channel_id, chHint: it.channel, user: uid });
         if (why) return { data: eph(why) };
         const api = stripApi();
@@ -265,6 +285,8 @@ function create(core) {
             }
             embeds.push(e);
         }
+        if (paused(a, uid) || !a.on) return { data: eph('⏸ ' + (paused(a, uid) || '18+ ist auf diesem Server gerade aus.')) };   // während der Bild-Abfragen geändert
+        if (it.token) { stripShown.push({ gid: String(gid), uid: String(uid), token: String(it.token), at: now() }); if (stripShown.length > 500) stripShown.shift(); }
         return { data: { content: preview ? '' : '🔗 Nur Links – Bilder siehst du auf der Webseite.', embeds, flags: 64, allowed_mentions: { parse: [] } }, files };
     }
 
@@ -297,7 +319,7 @@ function create(core) {
             const a = cfg(gid);
             for (const [u, until] of Object.entries(a.safe)) if (until < t) delete a.safe[u];
             for (const [k, e] of Object.entries(a.events)) if ((e.start || e.at) < t - 7 * 86400000) delete a.events[k];
-            if (!st.on || !a.on) { if (Object.keys(a.granted).length) await stripAll(gid, !st.on ? 'Not-Aus der Webseite' : '18+ auf dem Server aus'); continue; }
+            if (!st.on || !a.on) { if (Object.keys(a.granted).length) await stripAll(gid, !st.on ? 'Not-Aus der Webseite' : '18+ auf dem Server aus'); else await stripRecall(m => m.gid === String(gid)).catch(() => {}); continue; }
             if (t - (a.checked || 0) < RECHECK_MS) continue;
             a.checked = t; store.save(gid);
             for (const uid of Object.keys(a.granted)) if (!(await verified(uid, true))) await revoke(gid, uid, 'Verifizierung abgelaufen oder widerrufen');
@@ -379,7 +401,7 @@ function create(core) {
         };
     }
 
-    return { COMMANDS, H, EPH, strip, onComponent, tick, check, verified, siteState, sitePanic, channelNsfw, mayConfigure, actions, audit, remember, stripAll, cfg, _test: { vcache, chcache, reset: () => { state = { at: 0, on: false, why: '' }; vcache.clear(); chcache.clear(); } } };
+    return { COMMANDS, H, EPH, strip, stripRecall, onComponent, tick, check, verified, siteState, sitePanic, channelNsfw, mayConfigure, actions, audit, remember, stripAll, cfg, _test: { vcache, chcache, stripShown, reset: () => { state = { at: 0, on: false, why: '' }; vcache.clear(); chcache.clear(); } } };
 }
 
 module.exports = { create, COMMANDS, LIGHTS };

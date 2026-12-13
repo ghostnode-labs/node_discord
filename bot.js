@@ -98,7 +98,7 @@ const S = require('./server').create({ rest: (...a) => rest(...a), log: (...a) =
 let W = null;
 // 🔞 *** (CHANGELOG-NSFW.md): eigener Schlüssel GN_STRIP_KEY, nur über adult.js (ein Tor für alles 18+)
 const STRIP = require('./siteapi').createStripApi({ base: CFG.nexus, key: env('GN_STRIP_KEY'), log: (...a) => log(...a) });
-const A = require('./adult').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, site: SITE, strip: STRIP, roleGuard: RG, botId: () => BOT_ID, onPanic: gid => W && W.pauseAdult(gid) });
+const A = require('./adult').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, site: SITE, strip: STRIP, appId: () => CFG.app, roleGuard: RG, botId: () => BOT_ID, onPanic: gid => W && W.pauseAdult(gid) });
 // 2.11: Social-API (/reddit, Feed-Auto-Posts) – Tor für 18+ bleibt adult.js
 const SO = require('./social').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, adult: A });
 W = require('./website').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, site: SITE, adult: A, social: SO, roleGuard: RG, botId: () => BOT_ID,
