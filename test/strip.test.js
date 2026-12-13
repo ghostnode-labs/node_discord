@@ -135,6 +135,7 @@ test('createStripApi: eigener Schlüssel, Signatur über „gn-strip-v1|“ + Te
     assert.ok(!o.body.includes(KEY) && !JSON.stringify(o.headers).includes(KEY), 'Schlüssel nie im Text/Kopf');
     const sso = crypto.createHmac('sha256', 'S'.repeat(40)).update('botapi-v1').digest();
     assert.notStrictEqual(crypto.createHmac('sha256', sso).update(o.body).digest('base64url'), want, 'anderer Schlüssel als botapi');
+    assert.strictEqual(crypto.createHmac('sha256', KEY).update('gn-strip-v1|{"a":"feed"}').digest('base64url'), 'HC13Um9Ap_t1LJE7aoMFwLni6hYPSFjFY1tjXJbJU7c', 'fester Prüfwert = Webseite (tools/tests/strip_test.php)');
     const bad = createStripApi({ base: BASE, key: KEY, fetchFn: async () => ({ ok: false, status: 403, json: async () => ({ error: 'Signatur falsch.' }) }) });
     await assert.rejects(bad.call('feed', {}), /Signatur falsch/);
 });
