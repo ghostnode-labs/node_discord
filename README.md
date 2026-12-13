@@ -146,7 +146,7 @@ The image is Node.js 22, and no npm packages are installed. The console shows `W
   - *no "Manage Server" right* → you need "Manage Server", "Administrator" or be the owner.
   After inviting the bot or changing roles, click **⟳ Server neu prüfen** – no new sign-in needed.
 
-### Unreleased
+### New in 2.15.0
 - 🔞 *** (details only for 18+ in `CHANGELOG-NSFW.md`). New optional environment variable `GN_STRIP_KEY` (🔞 ***; on the GhostNode server set automatically from `/etc/ghostnode/strip-bot.env`).
 
 ### New in 2.14.0 – 🔗 Discord × Nexus (VRC Nexus 9.9)

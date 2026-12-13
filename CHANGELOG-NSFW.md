@@ -3,7 +3,7 @@
 This file holds the details of the 18+ area. The public README only says "🔞 ***".
 The bot never generates sexual content itself. Images only come from the image sources the website already offered (the website keeps its filters, forced blacklist and API keys). Minors are never involved: every member without website "Verified 18+" is excluded everywhere.
 
-### Unreleased – 🔞 GhostStrip (closed website API)
+### 2.15.0 – 🔞 GhostStrip (closed website API)
 
 - **`/ghoststrip [anzahl]`** (`adult.js`, registered with Discord's `nsfw` flag): shows up to 5 newest GhostStrip posts (18+ Darkroom / Pixelfed) whose authors opted in on the website. Only through the one 18+ gate: website panic off, 18+ switched on for the server, age-restricted channel, Verified 18+, not paused by red light or safeword. The website checks the same member again (linked account, `nsfw.browse`, Verified 18+, Darkroom gate, 2FA on the account) and returns nothing during panic, maintenance or when GhostStrip is off.
 - **Visible only to the asking member** (deferred ephemeral reply). No channel feed on purpose: in a feed every member of the channel would see the posts without their own check. (Open question for the owner if a feed is wanted.)
