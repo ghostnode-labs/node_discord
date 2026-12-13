@@ -96,7 +96,9 @@ const SITE = require('./siteapi').createSiteApi({ base: CFG.nexus, secret: env('
 const S = require('./server').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, site: SITE, roleGuard: RG });
 // 2.8: ein Bot für alles – Funktionen des früheren Website-Bots (website.js) und der 🔞-Bereich (adult.js, ein Tor für alles 18+)
 let W = null;
-const A = require('./adult').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, site: SITE, roleGuard: RG, botId: () => BOT_ID, onPanic: gid => W && W.pauseAdult(gid) });
+// 🔞 *** (CHANGELOG-NSFW.md): eigener Schlüssel GN_STRIP_KEY, nur über adult.js (ein Tor für alles 18+)
+const STRIP = require('./siteapi').createStripApi({ base: CFG.nexus, key: env('GN_STRIP_KEY'), log: (...a) => log(...a) });
+const A = require('./adult').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, site: SITE, strip: STRIP, roleGuard: RG, botId: () => BOT_ID, onPanic: gid => W && W.pauseAdult(gid) });
 // 2.11: Social-API (/reddit, Feed-Auto-Posts) – Tor für 18+ bleibt adult.js
 const SO = require('./social').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, adult: A });
 W = require('./website').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, site: SITE, adult: A, social: SO, roleGuard: RG, botId: () => BOT_ID,
@@ -210,6 +212,18 @@ async function answer(it, name, run, eph) {
     return rest('PATCH', '/webhooks/' + CFG.app + '/' + it.token + '/messages/@original', d);
 }
 
+/** Antwort mit möglichem Dateianhang: sofort aufschieben (nur für dich sichtbar), dann nachreichen – run() liefert { data, files } */
+async function answerFiles(it, name, run) {
+    await rest('POST', '/interactions/' + it.id + '/' + it.token + '/callback', { type: 5, data: { flags: 64 } });
+    let d;
+    try { d = await run(); } catch (e) { d = { data: errData(name, e) }; }
+    const data = Object.assign({ allowed_mentions: { parse: [] } }, d && d.data); delete data.flags;
+    const route = '/webhooks/' + CFG.app + '/' + it.token + '/messages/@original';
+    const files = (d && Array.isArray(d.files)) ? d.files : [];
+    if (files.length) return restForm('PATCH', route, Object.assign(data, { attachments: files.map((f, i) => ({ id: i, filename: f.name })) }), files);
+    return rest('PATCH', route, data);
+}
+
 async function onInteraction(it) {
     if (it.type === 4 && it.data) {   // 2.8: Tag-Vorschläge (/bild, /nsfw)
         const choices = await (it.data.name === 'reddit' ? SO : W).autocomplete(it).catch(() => []);
@@ -237,6 +251,7 @@ async function onInteraction(it) {
     const opts = Object.fromEntries(raw.map(o => [o.name, o.value]));
     if (name === 'layout') return LY.onCommand(it, subName, opts, it.data.resolved).catch(e => log('Layout:', e.message));   // antwortet selbst (Datei-Antwort, immer aufgeschoben + nur für dich sichtbar)
     if (name === 'reddit') return answer(it, name, () => SO.H.reddit(it, opts), false);   // auch in Direktnachrichten (nur Besitzerin)
+    if (name === 'ghoststrip') return answerFiles(it, name, () => A.strip(it, opts));   // 🔞 *** immer aufgeschoben + nur für dich sichtbar (ggf. mit Bild)
     if (F.H[name]) {
         if (!it.guild_id) return rest('POST', '/interactions/' + it.id + '/' + it.token + '/callback', { type: 4, data: { content: 'Dieser Befehl geht nur auf Servern.', flags: 64 } });
         return answer(it, name, () => F.H[name](it, opts, it.data.resolved, subName), F.EPH.has(name));

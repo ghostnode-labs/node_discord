@@ -56,4 +56,27 @@ function createSiteListener({ secret, handle, log }) {
     return { verify, serve };
 }
 
-module.exports = { createSiteApi, createSiteListener };
+/**
+ * 🔞 *** (Details: CHANGELOG-NSFW.md) – geschlossene Schnittstelle stripapi.php der Webseite. Eigener Schlüssel GN_STRIP_KEY (nicht aus
+ * BOT_SSO_SECRET abgeleitet, nur für diesen einen Weg; liegt nur in der Umgebung, nie im Code/Git/Protokoll). Signatur HMAC-SHA256 über
+ * „gn-strip-v1|“ + rohen JSON-Text (Kopfzeile X-GN-Strip, base64url), Zeitstempel, Einmal-Nummer. Ohne gültigen Schlüssel: null (aus).
+ */
+function createStripApi({ base, key, fetchFn, log }) {
+    base = String(base || '').replace(/\/+$/, '');
+    key = String(key || '');
+    if (!/^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(base) || !/^[A-Za-z0-9]{48,256}$/.test(key)) return null;
+    const f = fetchFn || ((u, o) => fetch(u, o));
+    async function call(action, data = {}) {
+        const body = JSON.stringify(Object.assign({}, data, { a: action, ts: Math.floor(Date.now() / 1000), n: crypto.randomBytes(16).toString('hex') }));
+        const sig = crypto.createHmac('sha256', key).update('gn-strip-v1|' + body).digest('base64url');
+        let r;
+        try { r = await f(base + '/stripapi.php', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-GN-Strip': sig, 'User-Agent': 'ghostnode-bot' }, body, signal: AbortSignal.timeout(15000) }); }
+        catch (e) { throw new Error('Webseite nicht erreichbar.'); }
+        const j = await r.json().catch(() => null);
+        if (!r.ok || !j || j.error) { const msg = (j && j.error) || 'Webseite antwortet mit HTTP ' + r.status; if (log) log('Webseite (🔞):', action, msg); throw new Error(msg); }
+        return j;
+    }
+    return { call, base };
+}
+
+module.exports = { createSiteApi, createSiteListener, createStripApi };

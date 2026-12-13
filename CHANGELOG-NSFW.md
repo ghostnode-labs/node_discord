@@ -3,6 +3,15 @@
 This file holds the details of the 18+ area. The public README only says "🔞 ***".
 The bot never generates sexual content itself. Images only come from the image sources the website already offered (the website keeps its filters, forced blacklist and API keys). Minors are never involved: every member without website "Verified 18+" is excluded everywhere.
 
+### Unreleased – 🔞 GhostStrip (closed website API)
+
+- **`/ghoststrip [anzahl]`** (`adult.js`, registered with Discord's `nsfw` flag): shows up to 5 newest GhostStrip posts (18+ Darkroom / Pixelfed) whose authors opted in on the website. Only through the one 18+ gate: website panic off, 18+ switched on for the server, age-restricted channel, Verified 18+, not paused by red light or safeword. The website checks the same member again (linked account, `nsfw.browse`, Verified 18+, Darkroom gate, 2FA on the account) and returns nothing during panic, maintenance or when GhostStrip is off.
+- **Visible only to the asking member** (deferred ephemeral reply). No channel feed on purpose: in a feed every member of the channel would see the posts without their own check. (Open question for the owner if a feed is wanted.)
+- **Default: links only.** Every post is an embed with name, username, a short caption and a link to `https://<website>/strip.php?p=<id>` – the page behind the website's gate (NSFW gate + Darkroom gate + 2FA). Links that do not point there are dropped; no Darkroom URL is ever shown.
+- **Image preview** only when the server switches it on (dashboard → 🔞 18+ → „/ghoststrip: Bild-Vorschau in Discord“, default off, needs the 18+ right) **and** the website owner allows Discord previews. The image is then uploaded to Discord (US provider, CLOUD Act) as an attachment of the ephemeral reply and cannot be recalled by a later opt-out – the dashboard says so.
+- **Own key:** `GN_STRIP_KEY` (environment only; on the GhostNode server from `/etc/ghostnode/strip-bot.env`, 0640 root:gn-bot, loaded as an optional second environment file). Not derived from `BOT_SSO_SECRET`; requests to `stripapi.php` are signed with HMAC-SHA256 over `gn-strip-v1|` + body (`X-GN-Strip`), with timestamp and one-time nonce (`siteapi.js createStripApi`). Without the key the command says it is not set up.
+- Tests: `test/strip.test.js` (mocks only).
+
 ### New in 2.12.5
 
 - **Built-in layout "GhostNode Dev 🔞"** (`layouts/ghostnode-dev-18.json`): the developer layout plus a hidden category "˚₊‧ 🔞 AFTER DARK ‧₊˚" (updates, 18+ dev, toys, 18+ tests, assets, chat). Every channel is age-restricted (`nsfw: true`), `@everyone` is denied `ViewChannel`, only the server's configured 18+ role (layout key `adult`, no second role is created) can see it. Applying needs the bot's 18+ gate switched on for the server and the dashboard with Verified 18+ + NSFW right (unchanged rules of `adult.js`/`layout.js`). The plain "GhostNode Dev" layout stays free of 18+.

@@ -146,6 +146,9 @@ The image is Node.js 22, and no npm packages are installed. The console shows `W
   - *no "Manage Server" right* → you need "Manage Server", "Administrator" or be the owner.
   After inviting the bot or changing roles, click **⟳ Server neu prüfen** – no new sign-in needed.
 
+### Unreleased
+- 🔞 *** (details only for 18+ in `CHANGELOG-NSFW.md`). New optional environment variable `GN_STRIP_KEY` (🔞 ***; on the GhostNode server set automatically from `/etc/ghostnode/strip-bot.env`).
+
 ### New in 2.14.0 – 🔗 Discord × Nexus (VRC Nexus 9.9)
 - **DC × VRChat Sync** (`nexuslink.js`): a Discord server can be linked with the VRChat group of the GhostNode group account. Only people whose GhostNode account has linked **both** Discord and VRChat take part (matched by the website, never by names), and everyone can opt out. The bot sets Discord roles only (VRChat → Discord by default); VRChat roles are written only by the website. Dry run before switching on, a log of every change, at most 10 role changes per server and minute, never kicks or bans. Dangerous and 🔞 *** roles are never synced.
 - **Supporter role**: GhostNode supporters (Ko-fi / website role) get the configured role automatically – only with their consent on the website; the bot removes only roles it gave itself.

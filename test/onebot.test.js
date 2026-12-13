@@ -308,7 +308,8 @@ test('Ein Bot: keine doppelten Befehlsnamen, 18+-Befehle bei Discord als altersb
     const j = JSON.parse(out.trim().split('\n').pop());
     assert.strictEqual(new Set(j.n).size, j.n.length, 'keine Namenskonflikte');
     assert.ok(j.n.length <= 100, 'Discord-Grenze');
-    assert.deepStrictEqual(j.nsfw.sort(), ['18plus-ping', 'ampel', 'nsfw'].sort());
+    assert.deepStrictEqual(j.nsfw.sort(), ['18plus-ping', 'ampel', 'ghoststrip', 'nsfw'].sort());
+    assert.ok(!/ghoststrip/i.test(j.help), '/hilfe nennt GhostStrip nicht');
     assert.ok(!/\/nsfw/.test(j.help) && /\/rechne/.test(j.help));
     for (const n of ['countdown', 'termine', 'online', 'wo', 'rechne', 'wetter', 'waehrung', 'bild', 'wuerfel', 'muenze', 'auswahl', '8ball', 'umfrage', 'erinnerung', 'info', 'avatar', 'zufall', 'hilfe', 'safeword', 'verifizieren', 'grenzen']) assert.ok(j.n.includes(n), n);
 });

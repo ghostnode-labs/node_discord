@@ -34,10 +34,11 @@ const COMMANDS = [
         sub('setzen', 'Karte schreiben', [opt(O.STR, 'text', 'Grenzen und Vorlieben (max. 1000 Zeichen)', true, { max_length: 1000 })]),
         sub('loeschen', 'Karte löschen')] },
     { name: '18plus-ping', description: '🔞 Ping-Rolle für 18+-Ankündigungen an/aus', nsfw: true, options: [opt(O.ROLE, 'rolle', 'Ping-Rolle', true)] },
+    { name: 'ghoststrip', description: '🔞 GhostStrip: freigegebene Beiträge (nur für dich sichtbar)', nsfw: true, options: [opt(O.INT, 'anzahl', 'Wie viele (1–5)', false, { min_value: 1, max_value: 5 })] },
 ];
 const EPH = new Set(['verifizieren', 'safeword', 'grenzen', '18plus-ping', 'ampel']);
 
-const DEF = () => ({ on: false, role: '', board: '', board_msg: '', modch: '', care_role: '', safe_min: 60, pings: [], lights: {}, safe: {}, cards: {}, granted: {}, posts: [], audit: [], events: {}, checked: 0 });
+const DEF = () => ({ on: false, role: '', board: '', board_msg: '', modch: '', care_role: '', safe_min: 60, pings: [], lights: {}, safe: {}, cards: {}, granted: {}, posts: [], audit: [], events: {}, checked: 0, strip_preview: false });
 
 function create(core) {
     const { rest, log, store } = core;
@@ -46,6 +47,7 @@ function create(core) {
     const now = () => Date.now();
     const cfg = gid => { const d = store.get(gid); d.adult = Object.assign(DEF(), d.adult || {}); return d.adult; };
     const vcache = new Map(), chcache = new Map();
+    const stripApi = () => core.strip || null;   // 🔞 *** geschlossene Schnittstelle der Webseite (siteapi.js createStripApi, Schlüssel GN_STRIP_KEY)
     let state = { at: 0, on: false, why: 'noch nicht geprüft' };
 
     // ---------- Webseite: Not-Aus und Verified 18+ ----------
@@ -220,6 +222,52 @@ function create(core) {
         },
     };
 
+    // ---------- 🔞 GhostStrip (Details: CHANGELOG-NSFW.md) ----------
+    /**
+     * /ghoststrip – nur für die fragende Person sichtbar (ephemeral): jede Person, die etwas sieht, ist einzeln geprüft (kein Kanal-Feed).
+     * Tor: check() (Not-Aus der Webseite, 18+ auf dem Server an, altersbeschränkter Kanal, Ampel/Safeword, Verified 18+) UND die Webseite prüft
+     * dieselbe Person noch einmal (Verified 18+, NSFW-Recht, Darkroom-Tor, Zwei-Faktor). Standard: nur Links auf die Seite mit Tor der Webseite.
+     * Bild-Vorschau nur, wenn der Server sie einschaltet (strip_preview) UND die Besitzerin sie auf der Webseite erlaubt – das Bild liegt dann
+     * bei Discord (US-Anbieter, CLOUD Act) und lässt sich nicht zurückholen. → { data, files }
+     */
+    async function strip(it, o = {}) {
+        const gid = it.guild_id, uid = uidOf(it);
+        if (!gid || !uid) return { data: eph('Dieser Befehl geht nur auf Servern.') };
+        const why = await check(gid, { channel: it.channel_id, chHint: it.channel, user: uid });
+        if (why) return { data: eph(why) };
+        const api = stripApi();
+        if (!api) return { data: eph('🔞 GhostStrip ist für diesen Bot nicht eingerichtet.') };
+        let r;
+        try { r = await api.call('feed', { discord: uid, limit: Math.max(1, Math.min(5, Math.round(Number(o.anzahl)) || 3)) }); }
+        catch (e) { return { data: eph('🔞 GhostStrip ist gerade nicht erreichbar.') }; }
+        if (!r || r.on !== true) return { data: eph('🔞 GhostStrip ist gerade geschlossen.') };
+        if (r.allowed !== true) return { data: eph('🔞 ' + String(r.text || 'Kein Zugang.').slice(0, 300)) };
+        const a = cfg(gid);
+        if (paused(a, uid)) return { data: eph('⏸ ' + paused(a, uid)) };   // Ampel/Safeword während der Abfrage gesetzt
+        const okUrl = new RegExp('^' + api.base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/strip\\.php\\?p=[0-9a-f]{24}$');
+        const posts = (Array.isArray(r.posts) ? r.posts : []).filter(p => p && /^[0-9a-f]{24}$/.test(String(p.id)) && okUrl.test(String(p.url || ''))).slice(0, 5);
+        if (!posts.length) return { data: eph('🔞 Noch keine freigegebenen Beiträge.') };
+        const preview = a.strip_preview === true && r.preview === true;
+        const files = [], embeds = [];
+        for (const p of posts) {
+            const at = Number(p.at) > 0 ? new Date(Number(p.at) * 1000).toISOString() : undefined;
+            const cap = String(p.caption || '').trim();
+            const e = { title: (String(p.name || p.user || 'Beitrag').slice(0, 80) + ' (@' + String(p.user || '').slice(0, 64) + ')').slice(0, 256), url: String(p.url), color: COLOR,
+                description: ((cap.length > 300 ? cap.slice(0, 299) + '…' : cap) + '\n\n🔒 Ansehen nur auf der GhostNode-Webseite (Verified 18+, Zwei-Faktor).').trim().slice(0, 4000),
+                footer: { text: 'GhostStrip · ' + Math.max(1, Number(p.n) || 1) + ' Bild(er)' }, timestamp: at };
+            if (preview) {
+                try {
+                    const m = await api.call('media', { discord: uid, id: String(p.id), i: 0 });
+                    const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp' }[m && m.mime];
+                    const data = ext && typeof m.b64 === 'string' ? Buffer.from(m.b64, 'base64') : null;
+                    if (data && data.length > 0 && data.length <= 8388608) { const name = 'ghoststrip-' + files.length + '.' + ext; files.push({ name, data, type: m.mime }); e.image = { url: 'attachment://' + name }; }
+                } catch (err) { /* ohne Bild – der Link bleibt */ }
+            }
+            embeds.push(e);
+        }
+        return { data: { content: preview ? '' : '🔗 Nur Links – Bilder siehst du auf der Webseite.', embeds, flags: 64, allowed_mentions: { parse: [] } }, files };
+    }
+
     // ---------- Knöpfe: Zusagen zu 18+-Ankündigungen ----------
     function eventPayload(gid, id) {
         const a = cfg(gid), e = a.events[id];
@@ -275,7 +323,7 @@ function create(core) {
             async adult_get({ w, s }) {
                 const a = cfg(w.gid), st = await siteState();
                 if (!(await mayConfigure(s))) return { allowed: false, on: a.on, site: st.on };
-                return { allowed: true, site: st.on, site_why: st.why, cfg: { on: a.on, role: a.role, board: a.board, modch: a.modch, care_role: a.care_role, safe_min: a.safe_min, pings: a.pings },
+                return { allowed: true, site: st.on, site_why: st.why, cfg: { on: a.on, role: a.role, board: a.board, modch: a.modch, care_role: a.care_role, safe_min: a.safe_min, pings: a.pings, strip_preview: a.strip_preview === true },
                     granted: Object.keys(a.granted).length, lights: Object.keys(a.lights).length, cards: Object.keys(a.cards).length, posts: a.posts.length, audit: a.audit.slice(0, 60),
                     events: Object.entries(a.events).map(([id, e]) => ({ id, title: e.title, start: e.start, yes: Object.values(e.rsvp).filter(v => v === 'y').length })) };
             },
@@ -288,6 +336,7 @@ function create(core) {
                 if (b.pings !== undefined) { const l = [...new Set((Array.isArray(b.pings) ? b.pings : []).map(String).filter(idOk))].slice(0, 10); if (l.length) need(w, P.ROLES); for (const r of l) await assignable(w, r); a.pings = l; ch.push('Ping-Rollen'); }
                 if (b.board !== undefined) { if (b.board) { await needCh(w, b.board, P.SEND | P.EMBED); if (!(await channelNsfw(String(b.board)))) bad('Die Ampel-Tafel muss in einem altersbeschränkten Kanal stehen.'); } if (a.board !== String(b.board || '')) { a.board_msg = ''; ch.push('Ampel-Kanal'); } a.board = idOk(b.board) ? String(b.board) : ''; }
                 if (b.modch !== undefined) { if (b.modch) await needCh(w, b.modch, P.SEND); a.modch = idOk(b.modch) ? String(b.modch) : ''; ch.push('Team-Kanal'); }
+                if (b.strip_preview !== undefined) { if (a.strip_preview !== (b.strip_preview === true)) ch.push(b.strip_preview === true ? 'GhostStrip-Vorschau an (Bilder bei Discord)' : 'GhostStrip nur Links'); a.strip_preview = b.strip_preview === true; }
                 if (b.safe_min !== undefined) a.safe_min = Math.max(5, Math.min(1440, Math.round(Number(b.safe_min)) || 60));
                 if (b.on !== undefined) { if (a.on !== !!b.on) ch.push(b.on ? 'eingeschaltet' : 'ausgeschaltet'); a.on = !!b.on; }
                 store.save(w.gid); audit(w.gid, who, 'Einstellungen: ' + (ch.join(', ') || 'gespeichert'));
@@ -330,7 +379,7 @@ function create(core) {
         };
     }
 
-    return { COMMANDS, H, EPH, onComponent, tick, check, verified, siteState, sitePanic, channelNsfw, mayConfigure, actions, audit, remember, stripAll, cfg, _test: { vcache, chcache, reset: () => { state = { at: 0, on: false, why: '' }; vcache.clear(); chcache.clear(); } } };
+    return { COMMANDS, H, EPH, strip, onComponent, tick, check, verified, siteState, sitePanic, channelNsfw, mayConfigure, actions, audit, remember, stripAll, cfg, _test: { vcache, chcache, reset: () => { state = { at: 0, on: false, why: '' }; vcache.clear(); chcache.clear(); } } };
 }
 
 module.exports = { create, COMMANDS, LIGHTS };
