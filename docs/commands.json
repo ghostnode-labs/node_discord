@@ -1,0 +1,1383 @@
+[
+  {
+    "name": "status",
+    "description": "Status von VRC Nexus und den GhostNode-Diensten",
+    "options": []
+  },
+  {
+    "name": "release",
+    "description": "Neueste VRC-Nexus-Version mit Download",
+    "options": []
+  },
+  {
+    "name": "poster",
+    "description": "Aktuelles Bild eines VRChat-Posters",
+    "options": [
+      {
+        "type": 3,
+        "name": "name",
+        "description": "Poster-Adresse (Slug), z. B. club-banner",
+        "required": true,
+        "max_length": 64
+      }
+    ]
+  },
+  {
+    "name": "marktplatz",
+    "description": "Plugins aus dem VRC-Nexus-Marktplatz",
+    "options": [
+      {
+        "type": 3,
+        "name": "suche",
+        "description": "Suchbegriff (optional)",
+        "required": false,
+        "max_length": 60
+      }
+    ]
+  },
+  {
+    "name": "puls",
+    "description": "Live-Puls über HypeRate (Device-ID aus der HypeRate-App)",
+    "options": [
+      {
+        "type": 3,
+        "name": "id",
+        "description": "HypeRate-Device-ID",
+        "required": true,
+        "max_length": 40
+      }
+    ]
+  },
+  {
+    "name": "hilfe",
+    "description": "Was GhostBot kann",
+    "options": []
+  },
+  {
+    "name": "rang",
+    "description": "Level und XP anzeigen",
+    "options": [
+      {
+        "type": 6,
+        "name": "nutzer",
+        "description": "Wessen Rang?",
+        "required": false
+      }
+    ]
+  },
+  {
+    "name": "rangliste",
+    "description": "Die aktivsten Mitglieder",
+    "options": []
+  },
+  {
+    "name": "warn",
+    "description": "Mitglied verwarnen",
+    "options": [
+      {
+        "type": 6,
+        "name": "nutzer",
+        "description": "Wer?",
+        "required": true
+      },
+      {
+        "type": 3,
+        "name": "grund",
+        "description": "Warum?",
+        "required": true,
+        "max_length": 300
+      }
+    ]
+  },
+  {
+    "name": "verwarnungen",
+    "description": "Verwarnungen eines Mitglieds",
+    "options": [
+      {
+        "type": 6,
+        "name": "nutzer",
+        "description": "Wer?",
+        "required": true
+      },
+      {
+        "type": 5,
+        "name": "loeschen",
+        "description": "Alle Verwarnungen löschen",
+        "required": false
+      }
+    ]
+  },
+  {
+    "name": "timeout",
+    "description": "Mitglied stummschalten",
+    "options": [
+      {
+        "type": 6,
+        "name": "nutzer",
+        "description": "Wer?",
+        "required": true
+      },
+      {
+        "type": 4,
+        "name": "minuten",
+        "description": "Dauer (1–40320)",
+        "required": true,
+        "min_value": 1,
+        "max_value": 40320
+      },
+      {
+        "type": 3,
+        "name": "grund",
+        "description": "Warum?",
+        "required": false,
+        "max_length": 300
+      }
+    ]
+  },
+  {
+    "name": "kick",
+    "description": "Mitglied entfernen",
+    "options": [
+      {
+        "type": 6,
+        "name": "nutzer",
+        "description": "Wer?",
+        "required": true
+      },
+      {
+        "type": 3,
+        "name": "grund",
+        "description": "Warum?",
+        "required": false,
+        "max_length": 300
+      }
+    ]
+  },
+  {
+    "name": "ban",
+    "description": "Mitglied bannen",
+    "options": [
+      {
+        "type": 6,
+        "name": "nutzer",
+        "description": "Wer?",
+        "required": true
+      },
+      {
+        "type": 3,
+        "name": "grund",
+        "description": "Warum?",
+        "required": false,
+        "max_length": 300
+      },
+      {
+        "type": 4,
+        "name": "tage",
+        "description": "Nachrichten der letzten Tage löschen (0–7)",
+        "required": false,
+        "min_value": 0,
+        "max_value": 7
+      }
+    ]
+  },
+  {
+    "name": "unban",
+    "description": "Bann aufheben",
+    "options": [
+      {
+        "type": 3,
+        "name": "id",
+        "description": "Nutzer-ID",
+        "required": true,
+        "max_length": 22
+      }
+    ]
+  },
+  {
+    "name": "loeschen",
+    "description": "Letzte Nachrichten im Kanal löschen",
+    "options": [
+      {
+        "type": 4,
+        "name": "anzahl",
+        "description": "2–100",
+        "required": true,
+        "min_value": 2,
+        "max_value": 100
+      },
+      {
+        "type": 6,
+        "name": "nutzer",
+        "description": "Nur von diesem Mitglied",
+        "required": false
+      }
+    ]
+  },
+  {
+    "name": "rollenmenue",
+    "description": "Knöpfe zum Selbst-Vergeben von Rollen",
+    "options": [
+      {
+        "type": 3,
+        "name": "titel",
+        "description": "Überschrift",
+        "required": true,
+        "max_length": 100
+      },
+      {
+        "type": 8,
+        "name": "rolle1",
+        "description": "Rolle 1",
+        "required": true
+      },
+      {
+        "type": 8,
+        "name": "rolle2",
+        "description": "Rolle 2",
+        "required": false
+      },
+      {
+        "type": 8,
+        "name": "rolle3",
+        "description": "Rolle 3",
+        "required": false
+      },
+      {
+        "type": 8,
+        "name": "rolle4",
+        "description": "Rolle 4",
+        "required": false
+      },
+      {
+        "type": 8,
+        "name": "rolle5",
+        "description": "Rolle 5",
+        "required": false
+      }
+    ]
+  },
+  {
+    "name": "umfrage",
+    "description": "Umfrage mit Knöpfen (oder Discord-Umfrage mit Laufzeit)",
+    "options": [
+      {
+        "type": 3,
+        "name": "frage",
+        "description": "Die Frage",
+        "required": true,
+        "max_length": 300
+      },
+      {
+        "type": 3,
+        "name": "optionen",
+        "description": "Antworten mit ; getrennt (2–10), leer = Ja;Nein",
+        "required": false,
+        "max_length": 600
+      },
+      {
+        "type": 4,
+        "name": "stunden",
+        "description": "Als Discord-Umfrage: Laufzeit in Stunden (1–768)",
+        "required": false,
+        "min_value": 1,
+        "max_value": 768
+      },
+      {
+        "type": 5,
+        "name": "mehrfach",
+        "description": "Als Discord-Umfrage: mehrere Antworten erlauben",
+        "required": false
+      }
+    ]
+  },
+  {
+    "name": "giveaway",
+    "description": "Gewinnspiel starten",
+    "options": [
+      {
+        "type": 3,
+        "name": "preis",
+        "description": "Was gibt es zu gewinnen?",
+        "required": true,
+        "max_length": 150
+      },
+      {
+        "type": 4,
+        "name": "minuten",
+        "description": "Laufzeit (1–43200)",
+        "required": true,
+        "min_value": 1,
+        "max_value": 43200
+      },
+      {
+        "type": 4,
+        "name": "gewinner",
+        "description": "Anzahl Gewinner (1–20)",
+        "required": false,
+        "min_value": 1,
+        "max_value": 20
+      }
+    ]
+  },
+  {
+    "name": "befehl",
+    "description": "Eigene !Befehle verwalten",
+    "options": [
+      {
+        "type": 1,
+        "name": "hinzufuegen",
+        "description": "Befehl anlegen oder ändern",
+        "options": [
+          {
+            "type": 3,
+            "name": "name",
+            "description": "z. B. regeln (ohne !)",
+            "required": true,
+            "max_length": 30
+          },
+          {
+            "type": 3,
+            "name": "antwort",
+            "description": "Antworttext ({user} {server} erlaubt)",
+            "required": true,
+            "max_length": 1800
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "entfernen",
+        "description": "Befehl löschen",
+        "options": [
+          {
+            "type": 3,
+            "name": "name",
+            "description": "Name",
+            "required": true,
+            "max_length": 30
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "liste",
+        "description": "Alle eigenen Befehle",
+        "options": []
+      }
+    ]
+  },
+  {
+    "name": "geburtstag",
+    "description": "Deinen Geburtstag eintragen (TT.MM)",
+    "options": [
+      {
+        "type": 3,
+        "name": "datum",
+        "description": "z. B. 24.12 – leer zum Entfernen",
+        "required": false,
+        "max_length": 5
+      }
+    ]
+  },
+  {
+    "name": "ticket-panel",
+    "description": "Knopf „Ticket öffnen“ in diesen Kanal setzen",
+    "options": []
+  },
+  {
+    "name": "wuerfel",
+    "description": "Würfeln",
+    "options": [
+      {
+        "type": 4,
+        "name": "seiten",
+        "description": "Seiten (2–1000)",
+        "required": false,
+        "min_value": 2,
+        "max_value": 1000
+      },
+      {
+        "type": 4,
+        "name": "anzahl",
+        "description": "Wie viele Würfel (1–20)",
+        "required": false,
+        "min_value": 1,
+        "max_value": 20
+      }
+    ]
+  },
+  {
+    "name": "muenze",
+    "description": "Kopf oder Zahl",
+    "options": []
+  },
+  {
+    "name": "einstellungen",
+    "description": "Bot einrichten",
+    "options": [
+      {
+        "type": 1,
+        "name": "anzeigen",
+        "description": "Aktuelle Einstellungen",
+        "options": []
+      },
+      {
+        "type": 1,
+        "name": "willkommen",
+        "description": "Begrüßung neuer Mitglieder",
+        "options": [
+          {
+            "type": 7,
+            "name": "kanal",
+            "description": "Kanal (leer = aus)",
+            "required": false
+          },
+          {
+            "type": 3,
+            "name": "text",
+            "description": "{user} {name} {server} {count}",
+            "required": false,
+            "max_length": 1000
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "abschied",
+        "description": "Nachricht beim Verlassen",
+        "options": [
+          {
+            "type": 7,
+            "name": "kanal",
+            "description": "Kanal (leer = aus)",
+            "required": false
+          },
+          {
+            "type": 3,
+            "name": "text",
+            "description": "{name} {server} {count}",
+            "required": false,
+            "max_length": 1000
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "autorolle",
+        "description": "Rolle für neue Mitglieder an/aus",
+        "options": [
+          {
+            "type": 8,
+            "name": "rolle",
+            "description": "Rolle",
+            "required": true
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "levels",
+        "description": "Level-System",
+        "options": [
+          {
+            "type": 5,
+            "name": "an",
+            "description": "Levels an?",
+            "required": false
+          },
+          {
+            "type": 7,
+            "name": "kanal",
+            "description": "Kanal für Level-Up (leer = gleicher Kanal)",
+            "required": false
+          },
+          {
+            "type": 3,
+            "name": "text",
+            "description": "{user} {level}",
+            "required": false,
+            "max_length": 500
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "belohnung",
+        "description": "Rolle ab einem Level (Level 0 = entfernen)",
+        "options": [
+          {
+            "type": 4,
+            "name": "level",
+            "description": "Level",
+            "required": true,
+            "min_value": 0,
+            "max_value": 500
+          },
+          {
+            "type": 8,
+            "name": "rolle",
+            "description": "Rolle",
+            "required": true
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "modlog",
+        "description": "Kanal für Moderations-Protokoll",
+        "options": [
+          {
+            "type": 7,
+            "name": "kanal",
+            "description": "Kanal (leer = aus)",
+            "required": false
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "logs",
+        "description": "Kanal für gelöschte/bearbeitete Nachrichten und Beitritte",
+        "options": [
+          {
+            "type": 7,
+            "name": "kanal",
+            "description": "Kanal (leer = aus)",
+            "required": false
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "automod",
+        "description": "Automatische Moderation",
+        "options": [
+          {
+            "type": 5,
+            "name": "einladungen",
+            "description": "Discord-Einladungen löschen",
+            "required": false
+          },
+          {
+            "type": 5,
+            "name": "links",
+            "description": "Alle Links löschen",
+            "required": false
+          },
+          {
+            "type": 5,
+            "name": "spam",
+            "description": "Spam (viele Nachrichten) bremsen",
+            "required": false
+          },
+          {
+            "type": 5,
+            "name": "caps",
+            "description": "Nur-Großbuchstaben löschen",
+            "required": false
+          },
+          {
+            "type": 3,
+            "name": "woerter",
+            "description": "Verbotene Wörter, mit Komma getrennt („-“ = leeren)",
+            "required": false,
+            "max_length": 1000
+          },
+          {
+            "type": 8,
+            "name": "ausnahme",
+            "description": "Rolle ausnehmen (an/aus)",
+            "required": false
+          },
+          {
+            "type": 4,
+            "name": "timeout",
+            "description": "Timeout-Minuten bei Verstoß (0 = nur löschen)",
+            "required": false,
+            "min_value": 0,
+            "max_value": 1440
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "geburtstage",
+        "description": "Kanal für Geburtstagsgrüße",
+        "options": [
+          {
+            "type": 7,
+            "name": "kanal",
+            "description": "Kanal (leer = aus)",
+            "required": false
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "tickets",
+        "description": "Team-Rolle für Tickets (an/aus)",
+        "options": [
+          {
+            "type": 8,
+            "name": "rolle",
+            "description": "Rolle, die Tickets sieht",
+            "required": true
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "club",
+    "description": "VRC-Nexus-Club mit einem Kanal verbinden (Events & Erinnerungen)",
+    "options": [
+      {
+        "type": 1,
+        "name": "verbinden",
+        "description": "Club-Events in einen Kanal posten",
+        "options": [
+          {
+            "type": 3,
+            "name": "club",
+            "description": "Club-Kürzel aus der Adresse (nexus.php?club=…)",
+            "required": true,
+            "max_length": 40
+          },
+          {
+            "type": 7,
+            "name": "kanal",
+            "description": "Kanal für Events",
+            "required": true
+          },
+          {
+            "type": 8,
+            "name": "rolle",
+            "description": "Rolle bei neuen Events/Erinnerungen erwähnen",
+            "required": false
+          },
+          {
+            "type": 4,
+            "name": "erinnerung",
+            "description": "Minuten vor dem Start erinnern",
+            "required": false,
+            "choices": [
+              {
+                "name": "5 min",
+                "value": 5
+              },
+              {
+                "name": "15 min",
+                "value": 15
+              },
+              {
+                "name": "30 min",
+                "value": 30
+              },
+              {
+                "name": "1 Std.",
+                "value": 60
+              },
+              {
+                "name": "2 Std.",
+                "value": 120
+              },
+              {
+                "name": "24 Std.",
+                "value": 1440
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "trennen",
+        "description": "Club-Verbindung entfernen",
+        "options": [
+          {
+            "type": 3,
+            "name": "club",
+            "description": "Club-Kürzel",
+            "required": true,
+            "max_length": 40
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "liste",
+        "description": "Verbundene Clubs anzeigen"
+      },
+      {
+        "type": 1,
+        "name": "jetzt",
+        "description": "Sofort abgleichen"
+      }
+    ]
+  },
+  {
+    "name": "play",
+    "description": "🎵 Musik abspielen – Titel, Suchbegriff oder Link (YouTube, SoundCloud, Bandcamp, Twitch, Radio …)",
+    "options": [
+      {
+        "type": 3,
+        "name": "suche",
+        "description": "Titel, Suchbegriff oder Link",
+        "required": true,
+        "max_length": 300
+      },
+      {
+        "type": 5,
+        "name": "vorne",
+        "description": "Als Nächstes spielen statt hinten anstellen",
+        "required": false
+      }
+    ]
+  },
+  {
+    "name": "musik",
+    "description": "🎵 Musik steuern",
+    "options": [
+      {
+        "type": 1,
+        "name": "jetzt",
+        "description": "Was gerade läuft",
+        "options": []
+      },
+      {
+        "type": 1,
+        "name": "warteschlange",
+        "description": "Die nächsten Titel",
+        "options": [
+          {
+            "type": 4,
+            "name": "seite",
+            "description": "Seite",
+            "required": false,
+            "min_value": 1,
+            "max_value": 50
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "pause",
+        "description": "Pause / weiter",
+        "options": []
+      },
+      {
+        "type": 1,
+        "name": "skip",
+        "description": "Titel überspringen",
+        "options": [
+          {
+            "type": 4,
+            "name": "bis",
+            "description": "Bis zu diesem Platz in der Warteschlange springen",
+            "required": false,
+            "min_value": 1,
+            "max_value": 500
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "stopp",
+        "description": "Stoppen und Warteschlange leeren",
+        "options": []
+      },
+      {
+        "type": 1,
+        "name": "lautstaerke",
+        "description": "Lautstärke 1–150",
+        "options": [
+          {
+            "type": 4,
+            "name": "wert",
+            "description": "Prozent",
+            "required": true,
+            "min_value": 1,
+            "max_value": 150
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "wiederholen",
+        "description": "Wiederholen: aus, Titel, Warteschlange",
+        "options": [
+          {
+            "type": 3,
+            "name": "modus",
+            "description": "Modus",
+            "required": true,
+            "choices": [
+              {
+                "name": "aus",
+                "value": "off"
+              },
+              {
+                "name": "Titel",
+                "value": "track"
+              },
+              {
+                "name": "Warteschlange",
+                "value": "queue"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "mischen",
+        "description": "Warteschlange mischen",
+        "options": []
+      },
+      {
+        "type": 1,
+        "name": "entfernen",
+        "description": "Titel aus der Warteschlange nehmen",
+        "options": [
+          {
+            "type": 4,
+            "name": "platz",
+            "description": "Platz in der Warteschlange",
+            "required": true,
+            "min_value": 1,
+            "max_value": 500
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "springen",
+        "description": "Im Titel springen (z. B. 1:30)",
+        "options": [
+          {
+            "type": 3,
+            "name": "zeit",
+            "description": "mm:ss oder Sekunden",
+            "required": true,
+            "max_length": 10
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "effekt",
+        "description": "Klang-Effekt",
+        "options": [
+          {
+            "type": 3,
+            "name": "name",
+            "description": "Effekt",
+            "required": true,
+            "choices": [
+              {
+                "name": "Aus",
+                "value": "aus"
+              },
+              {
+                "name": "Bass-Boost",
+                "value": "bass"
+              },
+              {
+                "name": "Nightcore",
+                "value": "nightcore"
+              },
+              {
+                "name": "Vaporwave",
+                "value": "vaporwave"
+              },
+              {
+                "name": "8D",
+                "value": "8d"
+              },
+              {
+                "name": "Karaoke",
+                "value": "karaoke"
+              },
+              {
+                "name": "Langsam",
+                "value": "langsam"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "verlassen",
+        "description": "Bot verlässt den Sprachkanal",
+        "options": []
+      }
+    ]
+  },
+  {
+    "name": "info",
+    "description": "Infos über den Server oder ein Mitglied",
+    "options": [
+      {
+        "type": 1,
+        "name": "server",
+        "description": "Infos über diesen Server",
+        "options": []
+      },
+      {
+        "type": 1,
+        "name": "nutzer",
+        "description": "Infos über ein Mitglied",
+        "options": [
+          {
+            "type": 6,
+            "name": "nutzer",
+            "description": "Wer? (leer = du)",
+            "required": false
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "avatar",
+    "description": "Profilbild groß anzeigen",
+    "options": [
+      {
+        "type": 6,
+        "name": "nutzer",
+        "description": "Wer? (leer = du)",
+        "required": false
+      }
+    ]
+  },
+  {
+    "name": "erinnerung",
+    "description": "⏰ Erinnerungen",
+    "options": [
+      {
+        "type": 1,
+        "name": "neu",
+        "description": "Erinnere mich …",
+        "options": [
+          {
+            "type": 3,
+            "name": "in",
+            "description": "Wann? z. B. 10m, 2h, 1d12h, 18:30, 24.12. 18:00",
+            "required": true,
+            "max_length": 30
+          },
+          {
+            "type": 3,
+            "name": "text",
+            "description": "Woran?",
+            "required": true,
+            "max_length": 400
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "liste",
+        "description": "Meine Erinnerungen",
+        "options": []
+      }
+    ]
+  },
+  {
+    "name": "vorschlag",
+    "description": "💡 Vorschlag einreichen – alle stimmen ab",
+    "options": [
+      {
+        "type": 3,
+        "name": "text",
+        "description": "Dein Vorschlag",
+        "required": true,
+        "max_length": 1000
+      }
+    ]
+  },
+  {
+    "name": "8ball",
+    "description": "🎱 Die magische Kugel antwortet",
+    "options": [
+      {
+        "type": 3,
+        "name": "frage",
+        "description": "Deine Frage",
+        "required": true,
+        "max_length": 200
+      }
+    ]
+  },
+  {
+    "name": "auswahl",
+    "description": "🎯 Der Bot entscheidet",
+    "options": [
+      {
+        "type": 3,
+        "name": "optionen",
+        "description": "Mit Komma getrennt, z. B. Pizza, Burger, Sushi",
+        "required": true,
+        "max_length": 400
+      }
+    ]
+  },
+  {
+    "name": "zufall",
+    "description": "🔢 Zufallszahl",
+    "options": [
+      {
+        "type": 4,
+        "name": "von",
+        "description": "ab (Standard 1)",
+        "required": false
+      },
+      {
+        "type": 4,
+        "name": "bis",
+        "description": "bis (Standard 100)",
+        "required": false
+      }
+    ]
+  },
+  {
+    "name": "countdown",
+    "description": "Die nächsten Countdowns (Cons, Urlaub, Geburtstage …)",
+    "options": []
+  },
+  {
+    "name": "termine",
+    "description": "Die nächsten Termine aus dem Kalender der Webseite",
+    "options": [
+      {
+        "type": 4,
+        "name": "anzahl",
+        "description": "Wie viele (1–10)",
+        "required": false,
+        "min_value": 1,
+        "max_value": 10
+      }
+    ]
+  },
+  {
+    "name": "online",
+    "description": "Welche (freigegebenen) VRChat-Freunde gerade im Spiel sind",
+    "options": []
+  },
+  {
+    "name": "wo",
+    "description": "Wo ist ein (freigegebener) VRChat-Freund gerade?",
+    "options": [
+      {
+        "type": 3,
+        "name": "name",
+        "description": "Name oder Teil davon",
+        "required": true,
+        "max_length": 64
+      }
+    ]
+  },
+  {
+    "name": "rechne",
+    "description": "Taschenrechner, z. B. (12+8)*1,19 oder 2^10",
+    "options": [
+      {
+        "type": 3,
+        "name": "ausdruck",
+        "description": "Rechenausdruck",
+        "required": true,
+        "max_length": 200
+      }
+    ]
+  },
+  {
+    "name": "wetter",
+    "description": "Aktuelles Wetter und Vorhersage für einen Ort",
+    "options": [
+      {
+        "type": 3,
+        "name": "ort",
+        "description": "z. B. Hamburg",
+        "required": true,
+        "max_length": 80
+      }
+    ]
+  },
+  {
+    "name": "waehrung",
+    "description": "Währung umrechnen (Tageskurse der EZB)",
+    "options": [
+      {
+        "type": 10,
+        "name": "betrag",
+        "description": "Betrag",
+        "required": true
+      },
+      {
+        "type": 3,
+        "name": "von",
+        "description": "z. B. EUR",
+        "required": true,
+        "max_length": 3
+      },
+      {
+        "type": 3,
+        "name": "nach",
+        "description": "z. B. USD",
+        "required": true,
+        "max_length": 3
+      }
+    ]
+  },
+  {
+    "name": "bild",
+    "description": "Zufälliges jugendfreies Bild (e926, Danbooru, waifu.pics …)",
+    "options": [
+      {
+        "type": 3,
+        "name": "tags",
+        "description": "Tags bzw. Kategorie",
+        "required": false,
+        "autocomplete": true
+      },
+      {
+        "type": 3,
+        "name": "quelle",
+        "description": "Bilder-Seite",
+        "required": false,
+        "choices": [
+          {
+            "name": "e926 (jugendfrei)",
+            "value": "e926"
+          },
+          {
+            "name": "Danbooru",
+            "value": "danbooru"
+          },
+          {
+            "name": "Yande.re",
+            "value": "yandere"
+          },
+          {
+            "name": "Konachan",
+            "value": "konachan"
+          },
+          {
+            "name": "waifu.pics",
+            "value": "waifupics"
+          },
+          {
+            "name": "waifu.im",
+            "value": "waifuim"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "checkin",
+    "description": "🛡️ Check-in für ein Event erstellen (Team meldet sich per Knopf)",
+    "options": []
+  },
+  {
+    "name": "reddit",
+    "description": "Zufälliger Beitrag aus einem Subreddit",
+    "options": [
+      {
+        "type": 3,
+        "name": "subreddit",
+        "description": "Name des Subreddits (z. B. VRChat)",
+        "required": true,
+        "autocomplete": true,
+        "max_length": 40
+      },
+      {
+        "type": 3,
+        "name": "sortierung",
+        "description": "Reihenfolge (Standard: hot)",
+        "required": false,
+        "choices": [
+          {
+            "name": "neu",
+            "value": "neu"
+          },
+          {
+            "name": "hot",
+            "value": "hot"
+          },
+          {
+            "name": "top",
+            "value": "top"
+          }
+        ]
+      },
+      {
+        "type": 3,
+        "name": "zeitraum",
+        "description": "Nur bei „top“ (Standard: Woche)",
+        "required": false,
+        "choices": [
+          {
+            "name": "Stunde",
+            "value": "stunde"
+          },
+          {
+            "name": "Tag",
+            "value": "tag"
+          },
+          {
+            "name": "Woche",
+            "value": "woche"
+          },
+          {
+            "name": "Monat",
+            "value": "monat"
+          },
+          {
+            "name": "Jahr",
+            "value": "jahr"
+          },
+          {
+            "name": "Alle Zeit",
+            "value": "alle"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "layout",
+    "description": "🧱 Server-Layout: exportieren, Vorschau, anwenden, rückgängig",
+    "options": [
+      {
+        "type": 1,
+        "name": "export",
+        "description": "Aktuellen Server als Layout-Datei (JSON) exportieren",
+        "options": []
+      },
+      {
+        "type": 1,
+        "name": "vorschau",
+        "description": "Zeigt, was ein Layout ändern würde (ändert nichts)",
+        "options": [
+          {
+            "type": 11,
+            "name": "datei",
+            "description": "Layout-Datei (.json, höchstens 256 KB)",
+            "required": false
+          },
+          {
+            "type": 3,
+            "name": "markt_id",
+            "description": "Layout-ID aus dem GhostNode-Marktplatz",
+            "required": false,
+            "max_length": 64
+          },
+          {
+            "type": 3,
+            "name": "modus",
+            "description": "normal (nichts verschieben) oder aufräumen (Übriges ins Archiv)",
+            "required": false,
+            "choices": [
+              {
+                "name": "normal",
+                "value": "normal"
+              },
+              {
+                "name": "aufräumen (Übriges ins Archiv)",
+                "value": "aufraeumen"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "anwenden",
+        "description": "Layout anwenden (mit Sicherung und Bestätigung, nichts wird gelöscht)",
+        "options": [
+          {
+            "type": 11,
+            "name": "datei",
+            "description": "Layout-Datei (.json, höchstens 256 KB)",
+            "required": false
+          },
+          {
+            "type": 3,
+            "name": "markt_id",
+            "description": "Layout-ID aus dem GhostNode-Marktplatz",
+            "required": false,
+            "max_length": 64
+          },
+          {
+            "type": 3,
+            "name": "modus",
+            "description": "normal (nichts verschieben) oder aufräumen (Übriges ins Archiv)",
+            "required": false,
+            "choices": [
+              {
+                "name": "normal",
+                "value": "normal"
+              },
+              {
+                "name": "aufräumen (Übriges ins Archiv)",
+                "value": "aufraeumen"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "rueckgaengig",
+        "description": "Das zuletzt angewendete Layout rückgängig machen",
+        "options": []
+      }
+    ]
+  },
+  {
+    "name": "welt",
+    "description": "VRChat-Welt anzeigen (Welt-ID, vrchat.com-Link oder Name)",
+    "options": [
+      {
+        "type": 3,
+        "name": "welt",
+        "description": "wrld_…, Link oder Name",
+        "required": true,
+        "max_length": 200
+      }
+    ]
+  },
+  {
+    "name": "wer-online",
+    "description": "Wer von diesem Server ist gerade in VRChat? (nur mit Freigabe auf der GhostNode-Webseite)",
+    "options": []
+  },
+  {
+    "name": "melden",
+    "description": "Jemanden still beim Team melden (geht in den Mod-Kanal)",
+    "options": [
+      {
+        "type": 6,
+        "name": "nutzer",
+        "description": "Wen meldest du?",
+        "required": true
+      },
+      {
+        "type": 3,
+        "name": "grund",
+        "description": "Was ist passiert? (nur das Team sieht es)",
+        "required": true,
+        "max_length": 500
+      },
+      {
+        "type": 3,
+        "name": "link",
+        "description": "Link zur Nachricht (optional)",
+        "required": false,
+        "max_length": 200
+      }
+    ]
+  }
+]
