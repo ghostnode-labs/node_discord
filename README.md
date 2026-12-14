@@ -1,6 +1,16 @@
-# GhostNode Discord bot
+# GhostBot
 
-Community bot for the GhostNode Discord (Node.js ≥ 22, **no npm packages**) with a **web dashboard**. Talks to the Discord gateway and REST API itself; data is stored per server in `data/<server-id>.json`.
+GhostBot is the community bot for the GhostNode Discord server (Node.js ≥ 22, **no npm packages**) with a **web dashboard**. It connects directly to the Discord gateway and REST API and stores data per server in `data/<server-id>.json`.
+
+## The meaning of GhostNode
+
+- **Ghost** stands for privacy, digital self-determination and independence from big tech companies.
+- **Node** stands for networking, decentralised infrastructure and independent digital nodes.
+- **Labs** stands for development, research, open source and innovation.
+
+Your **GhostID** is your permanent account number across GhostNode services.
+
+## GhostBot features
 
 Files: `bot.js` (gateway, REST, VRC Nexus commands), `features.js` (community features), `server.js` (server management in the dashboard), `siteapi.js` (signed calls to and from the website), `website.js` (functions of the former website bot), `adult.js` (🔞 ***), `music.js` (music via Lavalink), `extras.js` (info, reminders, suggestions, starboard, temp voice, fun), `clubs.js` (VRC Nexus club sync), `store.js` (storage), `dashboard.js` + `dashboard.html` (web dashboard), `test/` (`npm test`, no dependencies).
 
@@ -118,9 +128,9 @@ On the website, open **Bot-Dashboard** (`botdash.php`). An admin sets two things
 - the bot address, e.g. `https://discord.ghostnode-labs.dev`, or for now `http://IP:port`
 - a shared key, which goes into `BOT_SSO_SECRET` on the bot
 
-After that, anyone with a GhostNode account and a linked Discord account can open **Discord** on the website (`discord.php`, it forwards to `botdash.php`). The website hands over a signed one-time ticket, valid for 60 s. The bot then checks with its own token which servers the person may manage (owner, administrator or "Manage Server"). No redirect has to be registered in the Discord developer portal.
+After that, anyone with a Discord account linked to their GhostID can open **Discord** on the website (`discord.php`, it forwards to `botdash.php`). The website hands over a signed one-time ticket, valid for 60 s. The bot then checks with its own token which servers the person may manage (owner, administrator or "Manage Server"). No redirect has to be registered in the Discord developer portal.
 
-**Website API** (`siteapi.js` → `botapi.php`): calendar, countdowns and the one-time takeover of the old Discord-Zentrale's scheduled messages stay on the website. The bot signs every call with a key derived from `BOT_SSO_SECRET` (HMAC-SHA256 of `botapi-v1`, so a sign-in ticket is never a valid API call), plus timestamp and nonce. The website maps the Discord ID to the linked GhostNode account and checks that account's rights itself (*calendar.edit* / *calendar.private* for the calendar, *discord.manage* for countdowns and the takeover). No new secret is needed.
+**Website API** (`siteapi.js` → `botapi.php`): calendar, countdowns and the one-time takeover of the old Discord-Zentrale's scheduled messages stay on the website. The bot signs every call with a key derived from `BOT_SSO_SECRET` (HMAC-SHA256 of `botapi-v1`, so a sign-in ticket is never a valid API call), plus timestamp and nonce. The website maps the Discord ID to the linked GhostID and checks that account's rights itself (*calendar.edit* / *calendar.private* for the calendar, *discord.manage* for countdowns and the takeover). No new secret is needed.
 
 ## Run in Pterodactyl
 
@@ -150,7 +160,7 @@ The image is Node.js 22, and no npm packages are installed. The console shows `W
 - 🔞 *** (details only for 18+ in `CHANGELOG-NSFW.md`). New optional environment variable `GN_STRIP_KEY` (🔞 ***; on the GhostNode server set automatically from `/etc/ghostnode/strip-bot.env`).
 
 ### New in 2.14.0 – 🔗 Discord × Nexus (VRC Nexus 9.9)
-- **DC × VRChat Sync** (`nexuslink.js`): a Discord server can be linked with the VRChat group of the GhostNode group account. Only people whose GhostNode account has linked **both** Discord and VRChat take part (matched by the website, never by names), and everyone can opt out. The bot sets Discord roles only (VRChat → Discord by default); VRChat roles are written only by the website. Dry run before switching on, a log of every change, at most 10 role changes per server and minute, never kicks or bans. Dangerous and 🔞 *** roles are never synced.
+- **DC × VRChat Sync** (`nexuslink.js`): a Discord server can be linked with the VRChat group of the GhostNode group account. Only people who have linked **both** Discord and VRChat to their GhostID take part (matched by the website, never by names), and everyone can opt out. The bot sets Discord roles only (VRChat → Discord by default); VRChat roles are written only by the website. Dry run before switching on, a log of every change, at most 10 role changes per server and minute, never kicks or bans. Dangerous and 🔞 *** roles are never synced.
 - **Supporter role**: GhostNode supporters (Ko-fi / website role) get the configured role automatically – only with their consent on the website; the bot removes only roles it gave itself.
 - **Only for approved servers**: group sync, supporter role and the warn-list notice run only on servers the GhostNode owner has allowed on the website; the bot only ever asks about members of its own server.
 - New commands: **`/wer-online`** (who of this server is in VRChat right now – only people who allowed it), **`/welt`** (VRChat world by ID, link or name), **`/melden`** (report someone quietly to the mod channel).

@@ -68,7 +68,7 @@ const COMMANDS = [
     { name: 'poster', description: 'Aktuelles Bild eines VRChat-Posters', options: [{ type: 3, name: 'name', description: 'Poster-Adresse (Slug), z. B. club-banner', required: true, max_length: 64 }] },
     { name: 'marktplatz', description: 'Plugins aus dem VRC-Nexus-Marktplatz', options: [{ type: 3, name: 'suche', description: 'Suchbegriff (optional)', required: false, max_length: 60 }] },
     { name: 'puls', description: 'Live-Puls über HypeRate (Device-ID aus der HypeRate-App)', options: [{ type: 3, name: 'id', description: 'HypeRate-Device-ID', required: true, max_length: 40 }] },
-    { name: 'hilfe', description: 'Was der Bot kann' },
+    { name: 'hilfe', description: 'Was GhostBot kann' },
 ];
 const COLOR = 0x38d5e6;
 const { Store } = require('./store');
@@ -180,7 +180,7 @@ const HANDLERS = {
         return hr ? { content: '💓 **' + hr + ' bpm**' } : { content: 'Kein aktueller Puls – läuft die Messung in der HypeRate-App?', flags: 64 };
     },
     async hilfe() {
-        return { embeds: [{ title: '🤖 GhostNode-Bot', color: COLOR, description: COMMANDS.filter(c => !c.nsfw).map(c => '`/' + c.name + '` – ' + c.description).join('\n').slice(0, 4000) }], flags: 64 };
+        return { embeds: [{ title: '🤖 GhostBot', color: COLOR, description: COMMANDS.filter(c => !c.nsfw).map(c => '`/' + c.name + '` – ' + c.description).join('\n').slice(0, 4000) }], flags: 64 };
     },
 };
 /** erster Pulswert aus der HypeRate-Weiterleitung (Server-Sent Events) */

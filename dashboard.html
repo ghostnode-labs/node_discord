@@ -2,7 +2,7 @@
 <html lang="de">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>GhostNode Bot · Dashboard</title>
+<title>GhostBot · Dashboard</title>
 <script>try{if(localStorage.getItem("gn-theme")==="warm")document.documentElement.setAttribute("data-theme","warm")}catch(e){}</script>
 <style>
 :root{--bg:#040609;--bg-rgb:4,6,9;--panel:rgba(10,16,24,.88);--panel2:rgba(18,28,42,.95);--line:rgba(var(--acc-rgb),.28);--cyan:#38d5e6;--gold:#f3c262;--text:#e2e8f0;--muted:#7d8ba0;--red:#ff5c6c;--green:#50fa7b;--purple:#bd93f9;--glow:rgba(var(--acc-rgb),.32);--acc-rgb:56,213,230;--gold-rgb:243,194,98;--red-rgb:255,92,108;--green-rgb:80,250,123;--acc:var(--cyan);--field:var(--line);--font:-apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI",system-ui,Roboto,"Helvetica Neue",sans-serif;--font-head:var(--font);--mono:ui-monospace,"SF Mono","Cascadia Mono","Cascadia Code",Consolas,"Liberation Mono",monospace;--hit:28px;color-scheme:dark;
@@ -163,7 +163,7 @@ const saveBtn = '<div class="save"><button class="btn gold" data-save>💾 Speic
 async function boot() {
     try { me = await api('/me'); } catch (e) {
         $('#who').innerHTML = '';
-        app.innerHTML = '<section class="hero"><div class="muted">GHOSTNODE · DISCORD</div><h1>GHOSTNODE BOT</h1><p>Levels, Begrüßung, Moderation, AutoMod, Rollen-Knöpfe, Umfragen, Giveaways, Tickets und mehr – hier stellst du alles für deinen Server ein.</p>'
+        app.innerHTML = '<section class="hero"><div class="muted">GHOSTNODE · DISCORD</div><h1>GhostBot</h1><p>Levels, Begrüßung, Moderation, AutoMod, Rollen-Knöpfe, Umfragen, Giveaways, Tickets und mehr – hier stellst du alles für deinen Server ein.</p>'
             + (e.login === false ? '<p class="muted">Das Dashboard ist noch nicht eingerichtet (BOT_SSO_SECRET oder DISCORD_CLIENT_SECRET + DASHBOARD_URL fehlen).</p>' : '<a class="btn gold" href="/login">' + (e.via === 'ghostnode' ? 'Mit GhostNode anmelden' : 'Mit Discord anmelden') + '</a>') + '</section>';
         return;
     }
@@ -197,7 +197,7 @@ function emptyHelp() {
     const d = me.diag;
     let why = '';
     if (d && me.via === 'ghostnode') {
-        if (!d.bot) why = 'Der GhostNode Bot ist gerade auf <b>keinem</b> Server (oder die Server-Liste war bei Discord nicht abrufbar).';
+        if (!d.bot) why = 'GhostBot ist gerade auf <b>keinem</b> Server (oder die Server-Liste war bei Discord nicht abrufbar).';
         else if (!d.member) why = 'Der Bot ist auf ' + d.bot + ' Server' + (d.bot === 1 ? '' : 'n') + ', aber dein verknüpftes Discord-Konto ist auf keinem davon Mitglied. Ist auf der Website das richtige Discord-Konto verknüpft?';
         else why = 'Du bist auf ' + d.member + ' Server' + (d.member === 1 ? '' : 'n') + ' mit dem Bot, hast dort aber weder „Server verwalten“ noch „Administrator“ (und bist nicht Inhaber).';
     } else why = 'Discord hat keinen Server gemeldet, auf dem du „Server verwalten“ hast.';
@@ -380,8 +380,8 @@ function svOverview() {
     const sp = me.site && me.site.perms || [];
     return '<div class="card sz-xl" id="svInfo"><h2>Server</h2>' + loadingP + '</div>'
         + '<div class="card sz-s"><h2>Bot einladen</h2><p class="muted">Den Bot auf einem weiteren Server hinzufügen.</p><p><a class="btn" href="' + esc(me.invite) + '" target="_blank" rel="noopener">➕ Auf weiterem Server einladen</a></p></div>'
-        + (me.site ? '<div class="card sz-s"><h2>Webseite</h2><p class="muted">Kalender, Countdowns und der Website-Bot bleiben auf der GhostNode-Webseite.</p><p><a class="btn sm" href="' + esc(me.site.url) + '/calendar.php" target="_blank" rel="noopener">📅 Kalender ↗</a></p>'
-            + '<p class="hint">Der frühere Website-Bot ist in diesen Bot umgezogen: Befehle unter „🌐 Website-Befehle“, Rollen-Knöpfe unter „🎭 Rollen &amp; Tickets“, Auto-Posts unter „📡 Auto-Posts“.</p></div>' : '');
+        + (me.site ? '<div class="card sz-s"><h2>Webseite</h2><p class="muted">Kalender und Countdowns bleiben auf der GhostNode-Webseite.</p><p><a class="btn sm" href="' + esc(me.site.url) + '/calendar.php" target="_blank" rel="noopener">📅 Kalender ↗</a></p>'
+            + '<p class="hint">Die Funktionen des früheren Website-Bots findest du jetzt in GhostBot: Befehle unter „🌐 Website-Befehle“, Rollen-Knöpfe unter „🎭 Rollen &amp; Tickets“, Auto-Posts unter „📡 Auto-Posts“.</p></div>' : '');
 }
 function msgsPane() {
     return '<div class="card" id="svComposer"><h2>✍ Nachricht verfassen</h2>' + loadingP + '</div>'
@@ -954,7 +954,7 @@ document.addEventListener('click', e => {
     if (q('[data-noedit]')) return cReset();
     if (q('[data-mthread]')) { const n = prompt('Name des Threads:'); if (!n) return; return act('thread_create', { channel: ch(), message: mid(), name: n }).catch(() => {}); }
     if (q('[data-thnew]')) { if (!ch()) return toast('Erst einen Kanal wählen', true); const n = prompt('Name des neuen Threads:'); if (!n) return; return act('thread_create', { channel: ch(), name: n }).catch(() => {}); }
-    if (q('[data-purge]')) { if (!ch()) return toast('Erst einen Kanal wählen', true); return dlg('🧹 Nachrichten aufräumen in ' + esc(chLabel(ch())), '<div class="row"><label class="f"><span>Höchstens</span><input type="number" id="puN" min="1" max="100" value="20"></label><label class="f"><span>Welche</span><select id="puF"><option value="all">alle</option><option value="bots">von Bots</option><option value="mine">vom GhostNode-Bot</option><option value="user">von einer Person (ID)</option><option value="text">mit Text …</option><option value="links">mit Links</option><option value="files">mit Dateien</option></select></label><label class="f"><span>Text oder Nutzer-ID</span><input type="text" id="puT" maxlength="100"></label></div><label class="f"><span>Grund (Audit-Log)</span><input type="text" id="puR" maxlength="300"></label><p class="hint">Discord löscht so nur Nachrichten der letzten 14 Tage; angepinnte bleiben stehen.</p><div class="ctl"><button class="btn red" data-purgego>🧹 Löschen</button></div>'); }
+    if (q('[data-purge]')) { if (!ch()) return toast('Erst einen Kanal wählen', true); return dlg('🧹 Nachrichten aufräumen in ' + esc(chLabel(ch())), '<div class="row"><label class="f"><span>Höchstens</span><input type="number" id="puN" min="1" max="100" value="20"></label><label class="f"><span>Welche</span><select id="puF"><option value="all">alle</option><option value="bots">von Bots</option><option value="mine">von GhostBot</option><option value="user">von einer Person (ID)</option><option value="text">mit Text …</option><option value="links">mit Links</option><option value="files">mit Dateien</option></select></label><label class="f"><span>Text oder Nutzer-ID</span><input type="text" id="puT" maxlength="100"></label></div><label class="f"><span>Grund (Audit-Log)</span><input type="text" id="puR" maxlength="300"></label><p class="hint">Discord löscht so nur Nachrichten der letzten 14 Tage; angepinnte bleiben stehen.</p><div class="ctl"><button class="btn red" data-purgego>🧹 Löschen</button></div>'); }
     if (q('[data-purgego]')) { const f = val('#puF'), tx = val('#puT'); if (!confirm('Wirklich bis zu ' + val('#puN') + ' Nachrichten löschen?')) return; return act('purge', { channel: ch(), count: Number(val('#puN')), filter: f, text: tx, user: tx, reason: val('#puR') }, () => { dlgClose(); loadMsgs(false); }).catch(() => {}); }
     if (q('[data-sch]')) { const b = q('[data-sch]'); if (b.dataset.sch === 'delete' && !confirm('Geplante Nachricht löschen?')) return; return act('schedule_do', { id: b.dataset.id, op: b.dataset.sch }, () => SV.sched()).catch(() => {}); }
     if (q('[data-msearch]')) { SC.mq = val('#mQ').trim(); return loadMembers(false); }
@@ -1101,7 +1101,7 @@ function nxSup(n) {
 }
 function nxVs(v) {
     NX.v = v; const s = v.site || {}, l = s.link, loc = v.local || {};
-    if (s.error) { fill('#nxVs', '<p class="pill bad">⚠ ' + esc(s.error) + '</p><p class="hint">Der Abgleich braucht ein GhostNode-Konto mit verknüpftem Discord (Anmeldung über die Webseite).</p>' + (loc.linked ? '<button class="btn red" data-nxvoff>⏹ Abgleich aus</button>' : '')); }
+    if (s.error) { fill('#nxVs', '<p class="pill bad">⚠ ' + esc(s.error) + '</p><p class="hint">Für den Abgleich brauchst du eine GhostID mit verknüpftem Discord-Konto (Anmeldung über die Webseite).</p>' + (loc.linked ? '<button class="btn red" data-nxvoff>⏹ Abgleich aus</button>' : '')); }
     else {
         const head = '<p class="muted">Verknüpft diesen Server mit der VRChat-Gruppe der GhostNode-Webseite' + (s.group ? ' (<b>' + esc(s.group.name || s.group.id) + '</b>)' : '') + '. Abgeglichen werden <b>nur</b> Mitglieder, die auf der Webseite Discord <b>und</b> VRChat verknüpft und den Abgleich nicht abgeschaltet haben – alle anderen nie. Nur Rollen: nie Kicken, nie Bannen.</p>'
             + '<p>' + (l && l.enabled ? '<span class="pill on">● an</span>' : '<span class="pill">aus</span>') + (s.pause ? ' <span class="pill bad">⏸ ' + esc(s.pause) + '</span>' : '') + (s.write ? ' <span class="pill on">Discord → VRChat freigegeben</span>' : ' <span class="pill">Discord → VRChat auf der Webseite nicht freigegeben</span>')

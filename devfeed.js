@@ -249,7 +249,7 @@ function create(core) {
                 hp.need(w, hp.P.GUILD);
                 const c = cfg(w.gid), k = Object.prototype.hasOwnProperty.call(FEEDS, b.feed) ? b.feed : '';
                 if (!k || !c[k].channel) bad('Erst einen Kanal einstellen.');
-                await post(c[k].channel, { title: '🧪 Test: ' + FEEDS[k], description: 'So sehen Beiträge dieses Automatik-Kanals aus.', color: COLOR.push, footer: { text: 'GhostNode-Bot' } });
+                await post(c[k].channel, { title: '🧪 Test: ' + FEEDS[k], description: 'So sehen Beiträge dieses Automatik-Kanals aus.', color: COLOR.push, footer: { text: 'GhostBot' } });
                 return { ok: true };
             },
         };

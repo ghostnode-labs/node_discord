@@ -301,7 +301,7 @@ function create(core) {
             thumbnail: t.art ? { url: t.art } : undefined,
             fields: [{ name: 'Gewünscht von', value: '<@' + t.by + '>', inline: true }, { name: 'Warteschlange', value: s.queue.length + ' Titel', inline: true },
                 { name: 'Modus', value: ({ off: '➡ normal', track: '🔂 Titel', queue: '🔁 Warteschlange' })[s.loop] + ' · 🔊 ' + (s.volume || 80) + ' %' + (s.effect !== 'aus' ? ' · ✨ ' + EFFECTS[s.effect].label : ''), inline: true }],
-            footer: { text: 'GhostNode-Bot · ' + (t.src || 'Musik') } }], components: buttons(s) };
+            footer: { text: 'GhostBot · ' + (t.src || 'Musik') } }], components: buttons(s) };
     }
     const buttons = s => [{ type: 1, components: [
         { type: 2, style: 2, emoji: { name: s.paused ? '▶️' : '⏸️' }, custom_id: 'mu:pause' },
