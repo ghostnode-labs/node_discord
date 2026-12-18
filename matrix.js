@@ -1,0 +1,207 @@
+'use strict';
+/*
+ * GhostChat (Matrix) für GhostBot – Matrix Client-Server-API per fetch (ohne Pakete): /sync mit since-Token (Long-Polling),
+ * Einladungen annehmen, Befehle „!befehl …“, Antworten als m.notice. Nur unverschlüsselte Räume.
+ * Einstellungen nur über die Umgebung: MATRIX_HOMESERVER, MATRIX_TOKEN (Access-Token des Bot-Kontos), optional MATRIX_ALLOWED_ROOMS.
+ *
+ * 🔞-SCHUTZ (fail closed): der Bot darf nie in einem 🔞-Raum sein und dort nie senden. Geprüft wird
+ *   (a) der Raum-Zustand „dev.ghostnode-labs.adult“ (Zustandsschlüssel „“; ist das Ereignis vorhanden, egal mit welchem Inhalt → Raum gesperrt),
+ *   (b) die Webseite über die signierte Schnittstelle (siteapi.js, Aktion „matrix.room_allowed“, nur „allowed: true“ erlaubt),
+ *   (c) Verschlüsselung (m.room.encryption) → Raum wird nicht bedient.
+ * Jede Prüfung, die fehlschlägt, ist ein „Nein“: kein Beitritt, kein Senden. Eindeutiges Nein (🔞 / Webseite sagt nein / verschlüsselt) → Raum verlassen.
+ * Geschrieben nach der Matrix-Spezifikation (https://spec.matrix.org/v1.11/client-server-api/), eigener Code.
+ */
+const crypto = require('crypto');
+const { split, TTL, MAX_AGE } = require('./platform');
+
+const ADULT_EVENT = 'dev.ghostnode-labs.adult';
+const ENC = 'm.room.encryption';
+const FILTER = JSON.stringify({
+    presence: { not_types: ['*'] }, account_data: { not_types: ['*'] },
+    room: { ephemeral: { not_types: ['*'] }, account_data: { not_types: ['*'] }, timeline: { limit: 30, types: ['m.room.message', ENC, ADULT_EVENT] }, state: { types: [ENC, ADULT_EVENT] } },
+});
+
+function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now }) {
+    const f = fetchFn || ((u, o) => fetch(u, o));
+    const wait = sleep || (ms => new Promise(r => setTimeout(r, ms)));
+    const clock = now || (() => Date.now());
+    const base = String(cfg.homeserver || '').trim().replace(/\/+$/, '');
+    const token = String(cfg.token || '').trim();
+    const allowed = split(cfg.allowedRooms);
+    const okBase = /^https:\/\/[^\s/]+$/i.test(base) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(base);
+    const st = { enabled: false, connected: false, user: '', rooms: 0, lastError: '', lastSync: 0, reason: '' };
+    if (!base && !token) { st.reason = 'MATRIX_HOMESERVER/MATRIX_TOKEN nicht gesetzt'; return off(); }
+    if (!base || !token) { st.reason = 'MATRIX_HOMESERVER und MATRIX_TOKEN müssen beide gesetzt sein'; log('GhostChat (Matrix) aus:', st.reason); return off(); }
+    if (!okBase) { st.reason = 'MATRIX_HOMESERVER muss eine https://-Adresse sein'; log('GhostChat (Matrix) aus:', st.reason); return off(); }
+    st.enabled = true;
+    function off() { return { enabled: false, start() {}, stop() {}, status: () => Object.assign({}, st) }; }
+
+    let me = '', since = '', stopped = false, backoff = 1000, running = null, active = 0;
+    const joined = new Set(), cache = new Map(), pending = new Map();
+
+    async function hs(method, path, body, o = {}) {
+        const r = await f(base + '/_matrix/client/v3' + path, { method, headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', 'User-Agent': 'ghostnode-bot' },
+            body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(o.timeout || 15000) });
+        const j = await r.json().catch(() => null);
+        if (r.status === 429 && (o.tries || 0) < 3) { await wait(Math.min(Number(j && j.retry_after_ms) || 2000, 30000) + 100); return hs(method, path, body, Object.assign({}, o, { tries: (o.tries || 0) + 1 })); }
+        if (!r.ok) throw Object.assign(new Error('Matrix ' + method + ' ' + path.split('?')[0].replace(/\/(![^/]+|%21[^/]+)/g, '/<Raum>') + ': HTTP ' + r.status + (j && j.errcode ? ' ' + j.errcode : '')), { status: r.status, errcode: j && j.errcode });
+        return j;
+    }
+    const rid = id => encodeURIComponent(id);
+    /** Zustandsereignis mit leerem Schlüssel: Inhalt, oder null wenn es das nicht gibt (M_NOT_FOUND); jeder andere Fehler wirft → „unklar“ */
+    async function state(roomId, type) {
+        try { return (await hs('GET', '/rooms/' + rid(roomId) + '/state/' + encodeURIComponent(type) + '/')) || {}; }
+        catch (e) { if (e.status === 404 && e.errcode === 'M_NOT_FOUND') return null; throw e; }
+    }
+    async function leave(roomId, why) {
+        joined.delete(roomId); st.rooms = joined.size; cache.set(roomId, { ok: false, definitive: true, until: clock() + TTL.no, reason: why });
+        try { await hs('POST', '/rooms/' + rid(roomId) + '/leave', {}); log('GhostChat: Raum verlassen/abgelehnt (' + why + ')'); await hs('POST', '/rooms/' + rid(roomId) + '/forget', {}).catch(() => {}); }
+        catch (e) { log('GhostChat: Verlassen fehlgeschlagen:', e.message); }
+    }
+    function websiteArg(roomId, extra) { return Object.assign({ room_id: roomId }, extra || {}); }
+    async function siteAllowed(roomId, extra) {
+        if (!site) return { ok: false, definitive: false, reason: 'Webseiten-Verbindung nicht eingerichtet (BOT_SSO_SECRET)' };
+        let r;
+        try { r = await site.call('matrix.room_allowed', websiteArg(roomId, extra)); } catch (e) { return { ok: false, definitive: false, reason: 'Webseite: ' + e.message }; }
+        if (r && r.allowed === true) return { ok: true };
+        if (r && r.allowed === false) return { ok: false, definitive: true, reason: 'Webseite sagt nein' + (r.reason ? ' (' + String(r.reason).slice(0, 80) + ')' : '') };
+        return { ok: false, definitive: false, reason: 'Webseite: unklare Antwort' };
+    }
+    async function roomInfo(roomId) {
+        const o = {};
+        try { const a = await state(roomId, 'm.room.canonical_alias'); if (a && a.alias) o.alias = String(a.alias).slice(0, 255); } catch (e) { /* nur Zusatz */ }
+        try { const n = await state(roomId, 'm.room.name'); if (n && n.name) o.name = String(n.name).slice(0, 255); } catch (e) { /* nur Zusatz */ }
+        return o;
+    }
+    /** darf der Bot in diesem (beigetretenen) Raum arbeiten? Ergebnis wird kurz gemerkt; Fehler → nie „ja“ */
+    async function vet(roomId, opts = {}) {
+        const c = cache.get(roomId);
+        if (c && c.until > clock() && !opts.fresh) return c;
+        let v;
+        try {
+            if (await state(roomId, ADULT_EVENT)) v = { ok: false, definitive: true, reason: '🔞-Raum' };
+            else if (await state(roomId, ENC)) v = { ok: false, definitive: true, reason: 'verschlüsselter Raum' };
+            else {
+                const info = await roomInfo(roomId);
+                if (allowed.length && !(allowed.includes(roomId) || (info.alias && allowed.includes(info.alias)))) v = { ok: false, definitive: false, reason: 'nicht in MATRIX_ALLOWED_ROOMS' };
+                else v = await siteAllowed(roomId, info);
+            }
+        } catch (e) { v = { ok: false, definitive: false, reason: 'Prüfung fehlgeschlagen: ' + e.message }; }
+        v.until = clock() + (v.ok ? TTL.ok : v.definitive ? TTL.no : TTL.unknown);
+        cache.set(roomId, v);
+        if (!v.ok && ((v.definitive && opts.leave) || opts.leave === 'any')) await leave(roomId, v.reason);
+        return v;
+    }
+    const roomKey = roomId => 'matrix:' + roomId;
+
+    async function send(roomId, out) {
+        const v = await vet(roomId);
+        if (!v.ok) { log('GhostChat: nicht gesendet (' + v.reason + ')'); return false; }
+        const body = { msgtype: 'm.notice', body: out.text.slice(0, 8000), format: 'org.matrix.custom.html', formatted_body: out.html.slice(0, 12000).replace(/\n/g, '<br>') };
+        try { await hs('PUT', '/rooms/' + rid(roomId) + '/send/m.room.message/' + crypto.randomUUID(), body); return true; }
+        catch (e) { log('GhostChat: Senden fehlgeschlagen:', e.message); return false; }
+    }
+    async function isAdmin(roomId, user) {
+        try { const p = await state(roomId, 'm.room.power_levels'); if (!p) return false; const lv = p.users && p.users[user] !== undefined ? Number(p.users[user]) : Number(p.users_default || 0); return lv >= 50; } catch (e) { return false; }
+    }
+    async function onMessage(roomId, ev) {
+        const c = ev.content || {};
+        if (ev.sender === me || !ev.sender || ev.type !== 'm.room.message') return;
+        if (!['m.text', 'm.emote'].includes(c.msgtype) || typeof c.body !== 'string') return;
+        if (c['m.relates_to'] && c['m.relates_to'].rel_type === 'm.replace') return;
+        if (ev.origin_server_ts && clock() - ev.origin_server_ts > MAX_AGE) return;
+        const m = /^!([A-Za-z0-9_]{1,32})(?:\s+([\s\S]*))?$/.exec(c.body.trim());
+        if (!m || !platform.knows(roomKey(roomId), m[1])) return;
+        if (!(await vet(roomId)).ok) return;   // 🔞 / verschlüsselt / Webseite: bevor irgendetwas berechnet wird
+        const user = { id: ev.sender, name: String(ev.sender).replace(/^@/, '').split(':')[0] };
+        const out = await platform.dispatch({ platform: 'matrix', room: roomKey(roomId), user, prefix: '!', isAdmin: () => isAdmin(roomId, ev.sender) }, m[1], m[2] || '');
+        if (out) await send(roomId, out);
+    }
+
+    // ---- Einladungen ----
+    async function handleInvite(roomId, inv) {
+        const evs = (inv && inv.invite_state && inv.invite_state.events) || [];
+        if (evs.some(e => e.type === ADULT_EVENT)) return decline(roomId, '🔞-Raum');
+        if (evs.some(e => e.type === ENC)) return decline(roomId, 'verschlüsselter Raum (GhostBot unterstützt nur unverschlüsselte Räume)');
+        const mem = evs.find(e => e.type === 'm.room.member' && e.state_key === me), alias = (evs.find(e => e.type === 'm.room.canonical_alias') || { content: {} }).content.alias, name = (evs.find(e => e.type === 'm.room.name') || { content: {} }).content.name;
+        if (allowed.length && !(allowed.includes(roomId) || (alias && allowed.includes(alias)))) return decline(roomId, 'nicht in MATRIX_ALLOWED_ROOMS');
+        const v = await siteAllowed(roomId, { inviter: mem && mem.sender, alias, name, stage: 'invite' });
+        if (!v.ok) {
+            if (v.definitive) return decline(roomId, v.reason);
+            const p = pending.get(roomId) || { inv, tries: 0 };
+            if (++p.tries > 10) { pending.delete(roomId); return decline(roomId, 'Prüfung blieb ohne Antwort'); }
+            p.next = clock() + 60000; pending.set(roomId, p); log('GhostChat: Einladung wartet (' + v.reason + ')');
+            return;
+        }
+        pending.delete(roomId);
+        try { await hs('POST', '/join/' + rid(roomId), {}); } catch (e) { log('GhostChat: Beitritt fehlgeschlagen:', e.message); return; }
+        joined.add(roomId); st.rooms = joined.size;
+        const after = await vet(roomId, { fresh: true, leave: 'any' });   // nach dem Beitritt Zustand lesen: im Zweifel sofort wieder raus
+        if (after.ok) log('GhostChat: Raum beigetreten');
+    }
+    async function decline(roomId, why) {
+        pending.delete(roomId);
+        log('GhostChat: Einladung abgelehnt (' + why + ')');
+        try { await hs('POST', '/rooms/' + rid(roomId) + '/leave', {}); } catch (e) { log('GhostChat: Ablehnen fehlgeschlagen:', e.message); }
+    }
+    async function retryPending() { for (const [id, p] of [...pending]) if (p.next <= clock()) await handleInvite(id, p.inv).catch(e => log('GhostChat:', e.message)); }
+
+    // ---- /sync ----
+    async function handleSync(j, initial) {
+        const rooms = j.rooms || {};
+        for (const id of Object.keys(rooms.leave || {})) { joined.delete(id); cache.delete(id); }
+        for (const [id, inv] of Object.entries(rooms.invite || {})) await handleInvite(id, inv).catch(e => log('GhostChat: Einladung:', e.message));
+        await retryPending();
+        for (const [id, r] of Object.entries(rooms.join || {})) {
+            joined.add(id);
+            const evs = [].concat((r.state && r.state.events) || [], (r.timeline && r.timeline.events) || []);
+            if (evs.some(e => e.type === ADULT_EVENT)) { await leave(id, '🔞-Raum'); continue; }
+            if (evs.some(e => e.type === ENC)) { await leave(id, 'verschlüsselter Raum'); continue; }
+            if (initial) continue;   // alte Nachrichten nicht nachträglich beantworten
+            for (const e of (r.timeline && r.timeline.events) || []) {
+                if (e.type !== 'm.room.message') continue;
+                if (active >= 8) { log('GhostChat: zu viele Befehle gleichzeitig – übersprungen'); continue; }
+                active++; onMessage(id, e).catch(er => log('GhostChat: Befehl:', er.message)).finally(() => { active--; });
+            }
+        }
+        st.rooms = joined.size;
+        if (initial) { for (const id of [...joined]) { if (stopped) break; await vet(id, { leave: true }); } }   // schon beigetretene Räume einmal prüfen
+    }
+    async function loop() {
+        while (!stopped) {
+            try {
+                const q = new URLSearchParams({ timeout: since ? '30000' : '0', filter: FILTER });
+                if (since) q.set('since', since);
+                const j = await hs('GET', '/sync?' + q.toString(), undefined, { timeout: 70000 });
+                const initial = !since;
+                since = String(j.next_batch || since); backoff = 1000; st.connected = true; st.lastError = ''; st.lastSync = clock();
+                await handleSync(j, initial);
+            } catch (e) {
+                st.connected = false; st.lastError = e.message;
+                if (e.status === 401 || e.status === 403) { log('GhostChat: Token ungültig – Matrix bleibt aus.'); st.enabled = false; st.reason = 'Token ungültig'; return; }
+                log('GhostChat: Sync-Fehler:', e.message);
+                await wait(backoff); backoff = Math.min(backoff * 2, 60000);
+            }
+        }
+    }
+    async function start() {
+        if (running) return running;
+        running = (async () => {
+            for (;;) {
+                if (stopped) return;
+                try { const w = await hs('GET', '/account/whoami'); me = String(w.user_id || ''); st.user = me; if (!me) throw new Error('keine Benutzer-ID'); break; }
+                catch (e) {
+                    st.lastError = e.message;
+                    if (e.status === 401 || e.status === 403) { log('GhostChat: Token ungültig – Matrix bleibt aus.'); st.enabled = false; st.reason = 'Token ungültig'; return; }
+                    log('GhostChat: Anmeldung beim Homeserver fehlgeschlagen:', e.message); await wait(backoff); backoff = Math.min(backoff * 2, 60000);
+                }
+            }
+            log('GhostChat (Matrix) verbunden als', me);
+            await loop();
+        })().catch(e => log('GhostChat: beendet:', e.message));
+        return running;
+    }
+    return { enabled: true, start, stop() { stopped = true; }, status: () => Object.assign({}, st), _t: { vet, send, handleInvite, handleSync, onMessage, state, cache, joined, setMe(x) { me = x; }, hs } };
+}
+
+module.exports = { create, ADULT_EVENT };
