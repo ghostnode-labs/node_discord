@@ -31,7 +31,7 @@ test('Dashboard – Discord-Login (state), nur verwaltbare Server mit Bot, CSRF,
             { id: NOBOT, name: 'Ohne Bot', permissions: '8' }] };
         throw new Error('unerwartet ' + u);
     };
-    const dash = createDashboard({ CFG: { app: '123', api: 'https://discord.com/api/v10' }, rest, store, log: () => {}, botGuilds: () => [G, OTHER], oauthFetch });
+    const dash = createDashboard({ CFG: { app: '123', api: 'https://discord.com/api/v10' }, rest, store, log: () => {}, botGuilds: () => [G, OTHER], oauthFetch, platforms: () => ({ discord: { state: 'verbunden' }, matrix: { state: 'aus' }, telegram: { state: 'aus' } }) });
     const srv = http.createServer((q, s) => dash.handle(q, s)); await new Promise(r => srv.listen(0, '127.0.0.1', r));
     const B = 'http://127.0.0.1:' + srv.address().port;
     const go = (p, o = {}) => fetch(B + p, Object.assign({ redirect: 'manual' }, o));
@@ -55,6 +55,8 @@ test('Dashboard – Discord-Login (state), nur verwaltbare Server mit Bot, CSRF,
         // nur verwaltbare Server; Bot-Status
         const me = await (await go('/api/me', { headers: { cookie } })).json();
         assert.deepStrictEqual(me.guilds.map(g => [g.id, g.bot]), [[G, true], [NOBOT, false]]);
+        assert.strictEqual((await go('/api/platforms')).status, 401, 'Plattform-Stand nur angemeldet');
+        assert.deepStrictEqual(Object.keys(await (await go('/api/platforms', { headers: { cookie } })).json()), ['discord', 'matrix', 'telegram']);
         assert.strictEqual((await go('/api/guild/' + OTHER, { headers: { cookie } })).status, 403, 'ohne Verwalten-Recht');
         assert.strictEqual((await go('/api/guild/' + NOBOT, { headers: { cookie } })).status, 403, 'ohne Bot');
         // Übersicht: nur Textkanäle, keine @everyone/verwalteten Rollen

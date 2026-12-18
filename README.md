@@ -92,6 +92,8 @@ Every change on `main` is tested and published as a ZIP: **[latest release](http
 | `RELEASE_CHANNEL_ID` | no | channel for release announcements |
 | `NEXUS_BASE` | no | website with `market.php` / `p.php` (default `https://ghostnode-labs.dev`) |
 | `HYPERATE_RELAY` | no | HypeRate relay (default `https://hr.ghostnode-labs.dev`) |
+| `MATRIX_HOMESERVER`, `MATRIX_TOKEN`, `MATRIX_ALLOWED_ROOMS` | no | GhostChat (Matrix) – see "Unreleased"; off unless homeserver and token are set |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_CHATS` | no | Telegram – off unless the token is set |
 | `BOT_DATA` | no | folder for server data (default `./data`) |
 | `BOT_SSO_SECRET` | for dashboard (recommended) | sign-in through the GhostNode dashboard (`botdash.php` on the website): same key as generated there, at least 32 characters (store as secret); no OAuth2 redirect needed |
 | `DISCORD_CLIENT_SECRET` | for dashboard (alternative) | OAuth2 client secret (store as secret) |
@@ -157,6 +159,18 @@ The image is Node.js 22, and no npm packages are installed. The console shows `W
   - *your Discord account is not a member* → check which Discord account is linked on the GhostNode website (Mein Bereich),
   - *no "Manage Server" right* → you need "Manage Server", "Administrator" or be the owner.
   After inviting the bot or changing roles, click **⟳ Server neu prüfen** – no new sign-in needed.
+
+### Unreleased
+- **One bot, three platforms: Discord, GhostChat (Matrix) and Telegram.** The same bot answers the useful/info commands on all three; Discord-only features (moderation, server management, layouts, music, role menus, 🔞 ***) stay on Discord. Each extra platform runs only when its environment variables are set; an error on one platform never stops the others.
+  - **Commands** (`platform.js`, fixed allow-list): `hilfe`, `status`, `release`, `termine`, `countdown`, `rechne`, `wetter`, `waehrung`, `online`, `wo`, `marktplatz`, `poster`, `puls`, plus per-room/chat **own commands** (`befehl liste|neu|entfernen`, only room admins; names `a-z 0-9 _`, placeholders `{user}`, `{name}`, `{room}`, `{random:a|b}`). Matrix: `!command`, Telegram: `/command` (also `/command@botname`). Replies on Matrix are `m.notice`. Stored in `data/platforms.json`.
+  - **GhostChat (Matrix)** – `matrix.js`, Client-Server API via `fetch` (`/sync` long-polling with `since`, `/send`, accepts invites). Create a normal bot account on the Matrix homeserver (e.g. `@ghostbot:matrix.ghostnode-labs.dev`, no admin rights), log in once to obtain an access token, then set:
+    - `MATRIX_HOMESERVER` – e.g. `https://matrix.ghostnode-labs.dev` (https only; http only for localhost)
+    - `MATRIX_TOKEN` – the bot account's access token (secret)
+    - `MATRIX_ALLOWED_ROOMS` – optional, comma-separated room IDs/aliases; empty = every room that passes the checks below
+    - Unencrypted rooms only; invites to encrypted rooms are declined (log hint), encrypted rooms are never served.
+    - **🔞 protection (fail closed):** the bot never joins or answers in a room that has the room state `dev.ghostnode-labs.adult` (empty state key, any content), or that the website does not explicitly allow (signed `botapi.php` action `matrix.room_allowed`, only `allowed: true` passes). Any error or unknown answer counts as "no". Rooms that clearly fail are left; invites are declined. Needs `BOT_SSO_SECRET` (same as the website link) – without it the bot refuses all rooms.
+  - **Telegram** – `telegram.js`, Bot API via `fetch` (`getUpdates` long-polling, `sendMessage`). Create the bot with **@BotFather** (`/newbot`), then set `TELEGRAM_BOT_TOKEN` (secret). Optional: `TELEGRAM_ALLOWED_CHATS` (comma-separated chat IDs or `@names`), `TELEGRAM_API` (tests only). In groups the bot first asks the website (`telegram.chat_allowed`, fail closed; clear "no" = the bot leaves the group); direct messages and channels: DMs work, channels are ignored. There are no 🔞 commands on Telegram.
+  - Dashboard: new card **🌐 Plattformen** on the overview (Discord / GhostChat / Telegram: aus / verbunden / getrennt); `/health` lists the same states.
 
 ### New in 2.15.0
 - 🔞 *** (details only for 18+ in `CHANGELOG-NSFW.md`). New optional environment variable `GN_STRIP_KEY` (🔞 ***; on the GhostNode server set automatically from `/etc/ghostnode/strip-bot.env`).
