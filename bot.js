@@ -57,7 +57,7 @@ async function rest(method, route, body, tries = 0, extra) {
     }
     if (r.status === 204) return null;
     const j = await r.json().catch(() => null);
-    if (!r.ok) throw Object.assign(new Error('Discord ' + method + ' ' + route.split('?')[0] + ': HTTP ' + r.status + (j && j.message ? ' – ' + j.message : '') + discordErrDetail(j)), { status: r.status });
+    if (!r.ok) throw Object.assign(new Error('Discord ' + method + ' ' + route.split('?')[0] + ': HTTP ' + r.status + (j && j.message ? ' – ' + j.message : '') + discordErrDetail(j)), { status: r.status, code: j && j.code });
     return j;
 }
 
@@ -122,6 +122,11 @@ async function restForm(method, route, payload, files) {   // Antwort mit Dateia
 }
 const DF = require('./devfeed').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store });   // 🤖 Automatik-Kanäle (Releases, GitHub, CI, Status)
 S.extend(DF.actions(S.helpers));
+const RULES = require('./rules').create({ rest, log, store, site: SITE, base: CFG.nexus });
+COMMANDS.push(RULES.command);
+F.H.regeln = (it, opts) => RULES.show(opts.dienst);
+F.EPH.add('regeln');
+S.extend(RULES.actions(S.helpers));
 const LY = require('./layout').create({ rest: (...a) => rest(...a), form: restForm, log: (...a) => log(...a), store, site: SITE, adult: A, roleGuard: RG, server: S, botId: () => BOT_ID, app: CFG.app, voiceCount: (g, c) => X.voiceCount(g, c) });
 COMMANDS.push(...LY.COMMANDS); S.extend(LY.actions(S.helpers));
 // 2.14: Discord ↔ Nexus – Supporter-Rolle, DC × VRChat Sync (Gruppe ↔ Server), /welt, /wer-online, /melden (nexuslink.js); 18+ bleibt allein bei adult.js
@@ -245,6 +250,16 @@ async function onInteraction(it) {
     if (it.type === 3 && it.data) {   // Knöpfe
         let res;
         const cid = String(it.data.custom_id || '');
+        if (cid.startsWith('rules:')) {
+            const page = /^rules:(\d+)$/.exec(cid);
+            const run = () => RULES.show('discord', page ? Number(page[1]) : NaN);
+            // Die öffentliche Kanalnachricht bleibt auf Seite eins. Privat im selben Embed blättern.
+            if (!(it.message?.flags & 64)) return answer(it, 'regeln', run, true);
+            await rest('POST', '/interactions/' + it.id + '/' + it.token + '/callback', { type: 6 });
+            const data = await run();
+            if (data.content) return rest('POST', '/webhooks/' + CFG.app + '/' + it.token, data);
+            return rest('PATCH', '/webhooks/' + CFG.app + '/' + it.token + '/messages/@original', data);
+        }
         if (cid.startsWith('m|')) return answer(it, 'noch-eins', async () => (await W.onComponent(it)).data, false);   // Bild holen kann dauern → ggf. aufschieben
         if (cid.startsWith('sr|')) return answer(it, 'reddit', async () => (await SO.onComponent(it)).data, false);
         if (cid.startsWith('ly:')) return LY.onComponent(it).catch(e => log('Layout:', e.message));   // antwortet selbst (aufgeschoben)
@@ -387,6 +402,8 @@ async function start() {
     setInterval(() => W.tick().catch(e => log('Auto-Posts:', e.message)), 60000);
     setInterval(() => A.tick().catch(e => log('18+-Prüfung:', e.message)), 60000);
     setInterval(() => NL.tick().catch(e => log('Nexus-Abgleich:', e.message)), 60000);
+    const syncRules = () => RULES.tick().catch(() => log('Regelabgleich fehlgeschlagen.'));
+    setTimeout(syncRules, 30000); setInterval(syncRules, 5 * 60000);
     setTimeout(() => DF.tick().catch(e => log('Automatik-Kanäle:', e.message)), 45000); setInterval(() => DF.tick().catch(e => log('Automatik-Kanäle:', e.message)), 60000);
     // Plesk/Passenger beendet Apps ohne Besuch nach einigen Minuten – sich selbst über die öffentliche Adresse wach halten
     const selfUrl = env('KEEPALIVE_URL', env('DASHBOARD_URL') ? env('DASHBOARD_URL').replace(/\/+$/, '') + '/health?keepalive=1' : '');
