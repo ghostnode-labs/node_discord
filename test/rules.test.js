@@ -42,17 +42,53 @@ function rig(t) {
     return { ...start(), start, data, calls, writes, site, fail(code) { error = Object.assign(new Error(), { code }); } };
 }
 
-test('Regeln: nur rules.get mit sfw, Dienste ohne API-Unterstützung verlinken die öffentliche Seite', async t => {
+test('Regeln: ohne dienst wie bisher, nur sfw', async t => {
     const r = rig(t);
     const d = await r.show();
     assert.match(d.embeds[0].description, /🤝 Respekt.*\nBleibt freundlich\.\nAuch im Chat\./);
+    assert.equal(d.embeds[0].title, '📜 GhostNode-Regeln für Discord');
+    assert.equal(d.embeds[0].fields, undefined);
     assert.deepEqual(d.allowed_mentions.parse, []);
     assert.deepEqual(d.components, []);
-    for (const service of ['matrix', 'mastodon', 'pixelfed', 'webseite', 'allgemein']) {
-        assert.ok((await r.show(service)).embeds[0].description.includes(base + '/regeln.php'));
-    }
-    for (const service of ['18', 'discord18', 'darkroom', '__proto__']) assert.ok((await r.show(service)).content);
+    for (const service of ['18', 'discord18', 'darkroom', '__proto__', '']) assert.ok((await r.show(service)).content);
     assert.deepEqual(r.calls, [['rules.get', { bereich: 'sfw' }]]);
+});
+
+test('Regeln: mit dienst Name, Link „Alle Regeln“ und Blättern im selben Dienst', async t => {
+    const r = rig(t);
+    r.site.call = async (...args) => { r.calls.push(args); return { ...sample(), dienst: 'mastodon', name: 'GhostSocials', url: base + '/regeln.php#mastodon' }; };
+    const d = await r.show('mastodon');
+    assert.equal(d.embeds[0].title, '📜 Regeln · GhostSocials');
+    assert.ok(d.embeds[0].fields[0].value.includes('(' + base + '/regeln.php#mastodon)'));
+    assert.deepEqual(r.calls, [['rules.get', { bereich: 'sfw', dienst: 'mastodon' }]]);
+    r.data.rules = [{ text: 'x'.repeat(5000) }];
+    r.site.call = async () => ({ ...sample(), rules: r.data.rules, dienst: 'matrix', name: 'GhostChat', url: 'regeln.php#matrix' });
+    const p = await r.show('matrix');
+    assert.equal(p.components[0].components[0].custom_id, 'rules:matrix:1');
+    assert.equal((await r.show('matrix', 1)).components[0].components[0].custom_id, 'rules:matrix:0');
+});
+
+test('Regeln: Link relativ wird ergänzt, absolut bleibt, fremde Schemata fallen zurück', async t => {
+    const r = rig(t);
+    const link = async url => {
+        r.site.call = async () => ({ ...sample(), dienst: 'webseite', name: 'Webseite', url });
+        return (await r.show('webseite')).embeds[0].fields[0].value;
+    };
+    assert.ok((await link('regeln.php#webseite')).includes('(' + base + '/regeln.php#webseite)'));
+    assert.ok((await link('/regeln.php#webseite')).includes('(' + base + '/regeln.php#webseite)'));
+    assert.ok((await link('https://andere.example/regeln.php#webseite')).includes('(https://andere.example/regeln.php#webseite)'));
+    assert.ok((await link('javascript:alert(1)')).includes('(' + base + '/regeln.php)'));
+    assert.ok((await link(undefined)).includes('(' + base + '/regeln.php)'));
+});
+
+test('Regeln: dienst_unbekannt freundlich auf Deutsch, auch als Ausnahme der Webseiten-Schnittstelle', async t => {
+    const r = rig(t);
+    r.site.call = async () => ({ ok: false, error: 'dienst_unbekannt', code: 'dienst_unbekannt', dienste: ['allgemein'], rules: [] });
+    assert.match((await r.show('pixelfed')).content, /Dienst kenne ich nicht/);
+    r.site.call = async () => { throw new Error('dienst_unbekannt'); };
+    assert.match((await r.show('pixelfed')).content, /Dienst kenne ich nicht/);
+    r.site.call = async () => ({ ...sample(), dienst: 'matrix' });   // falscher Dienst zurück
+    assert.match((await r.show('pixelfed')).content, /nicht verfügbar/);
 });
 
 test('Regeln: unbekannte, nicht jugendfreie oder fehlerhafte Antworten nie ausgeben oder veröffentlichen', async t => {
@@ -74,7 +110,7 @@ test('Regeln: privates Blättern, kein abgeschnittener Text und keine geteilten 
     r.data.rules = [{ text }];
     const parts = [];
     for (let i = 0; i < 3; i++) {
-        const d = await r.show('discord', i), page = d.embeds[0];
+        const d = await r.show(undefined, i), page = d.embeds[0];
         assert.ok(page.description.length <= 4096 && page.description.isWellFormed());
         parts.push(page.description);
         assert.ok(page.footer.text.startsWith('Seite ' + (i + 1) + ' von 3'));

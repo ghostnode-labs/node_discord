@@ -251,8 +251,8 @@ async function onInteraction(it) {
         let res;
         const cid = String(it.data.custom_id || '');
         if (cid.startsWith('rules:')) {
-            const page = /^rules:(\d+)$/.exec(cid);
-            const run = () => RULES.show('discord', page ? Number(page[1]) : NaN);
+            const page = /^rules:(?:([a-z]{1,20}):)?(\d+)$/.exec(cid);
+            const run = () => RULES.show(page && page[1], page ? Number(page[2]) : NaN);
             // Die öffentliche Kanalnachricht bleibt auf Seite eins. Privat im selben Embed blättern.
             if (!(it.message?.flags & 64)) return answer(it, 'regeln', run, true);
             await rest('POST', '/interactions/' + it.id + '/' + it.token + '/callback', { type: 6 });

@@ -1,13 +1,14 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
+// Feste Dienstschlüssel der Webseite (rules.get, Parameter „dienst“). 18+-Dienste gibt es hier nie.
 const services = new Map([
-    ['discord', 'GhostBot (Discord)'], ['allgemein', 'Allgemein'], ['webseite', 'Webseite'],
-    ['matrix', 'GhostChat'], ['mastodon', 'GhostSocials'], ['pixelfed', 'GhostPictures'],
+    ['allgemein', 'Allgemein'], ['webseite', 'Webseite'], ['mastodon', 'GhostSocials'],
+    ['pixelfed', 'GhostPictures'], ['matrix', 'GhostChat'], ['discord', 'GhostBot'],
 ]);
 const command = {
     name: 'regeln', description: 'Jugendfreie Regeln für Discord und die GhostNode-Dienste',
-    options: [{ type: 3, name: 'dienst', description: 'Standard ist Discord. Weitere Dienste findest du auf der Regelseite.',
+    options: [{ type: 3, name: 'dienst', description: 'Ohne Auswahl: Allgemein und Discord. Oder die Regeln eines Dienstes.',
         choices: Array.from(services, ([value, name]) => ({ name, value })) }],
 };
 
@@ -31,38 +32,55 @@ function paginate(rules) {
     return pages;
 }
 
-function render(pages, index, stand) {
+function render(pages, index, stand, meta) {
     index = Math.min(index, pages.length - 1);
     const buttons = [];
-    const button = (label, i) => buttons.push({ type: 2, style: 2, label, custom_id: 'rules:' + i });
+    const prefix = meta?.dienst ? 'rules:' + meta.dienst + ':' : 'rules:';
+    const button = (label, i) => buttons.push({ type: 2, style: 2, label, custom_id: prefix + i });
     if (index > 0) button('Zurück', index - 1);
     if (index + 1 < pages.length) button('Weiter', index + 1);
     const footer = 'Seite ' + (index + 1) + ' von ' + pages.length + (stand ? ' · Stand ' + stand : '');
-    return { embeds: [{ title: '📜 GhostNode-Regeln für Discord', description: pages[index], color: 0x38d5e6, footer: { text: footer } }],
+    const embed = { title: meta?.dienst ? '📜 Regeln · ' + meta.name : '📜 GhostNode-Regeln für Discord', description: pages[index], color: 0x38d5e6, footer: { text: footer } };
+    if (meta?.url) embed.fields = [{ name: 'Alle Regeln', value: '[Regeln auf der Webseite ansehen](' + meta.url + ')' }];
+    return { embeds: [embed],
         components: buttons.length ? [{ type: 1, components: buttons }] : [], allowed_mentions: { parse: [] } };
 }
 
 function create({ site, store, rest, base, log }) {
+    const unknown = 'Diesen Dienst kenne ich nicht. Bitte wähle einen Dienst aus der Liste.';
     const unavailable = 'Die Regeln sind gerade nicht verfügbar. Bitte versuche es später erneut.';
-    async function read() {
-        const data = await site.call('rules.get', { bereich: 'sfw' });
+    // Relative Links der Webseite mit der Basis-URL ergänzen; nur http(s) wird zugelassen.
+    function absUrl(u) {
+        const fallback = base + '/regeln.php';
+        if (typeof u !== 'string' || !u.trim() || /[\s()<>]/.test(u.trim())) return fallback;
+        u = u.trim();
+        if (/^https?:\/\//i.test(u)) return u;
+        if (/^[a-z][a-z0-9+.-]*:/i.test(u) || u.startsWith('//')) return fallback;
+        return base + '/' + u.replace(/^\/+/, '');
+    }
+    async function read(dienst) {
+        let data;
+        try { data = await site.call('rules.get', dienst ? { bereich: 'sfw', dienst } : { bereich: 'sfw' }); }
+        catch (e) { if (e && e.message === 'dienst_unbekannt') throw Object.assign(new Error(unknown), { friendly: true }); throw e; }
+        if (data && data.ok === false && (data.code === 'dienst_unbekannt' || data.error === 'dienst_unbekannt')) throw Object.assign(new Error(unknown), { friendly: true });
         if (!data || data.ok !== true || data.bereich !== 'sfw' || data.nsfw || data.adult || !Array.isArray(data.rules) || !data.rules.length ||
+            (dienst && data.dienst !== dienst) ||
             !data.rules.every(r => r && (r.bereich === undefined || r.bereich === 'sfw') && !r.nsfw && !r.adult &&
                 typeof r.text === 'string' && r.text.trim() && [r.icon, r.title, r.hint].every(v => v == null || typeof v === 'string'))) {
             throw new Error(unavailable);
         }
-        return { pages: paginate(data.rules), stand: /^\d{4}-\d{2}-\d{2}$/.test(data.stand) ? data.stand : '' };
+        const out = { pages: paginate(data.rules), stand: /^\d{4}-\d{2}-\d{2}$/.test(data.stand) ? data.stand : '' };
+        if (dienst) out.meta = { dienst, name: typeof data.name === 'string' && data.name.trim() ? data.name.trim().slice(0, 80) : services.get(dienst), url: absUrl(data.url) };
+        return out;
     }
 
-    async function show(dienst = 'discord', index = 0) {
-        if (!services.has(dienst) || !Number.isSafeInteger(index) || index < 0) return { content: 'Ungültige Auswahl.', flags: 64 };
-        // rules.get liefert immer Allgemein + Discord, ohne getrennte Quellen.
-        if (dienst !== 'discord') return { embeds: [{ title: '📜 Regeln · ' + services.get(dienst),
-            description: 'Die Regeln für diesen Bereich findest du auf der [öffentlichen Regelseite](' + base + '/regeln.php).' }], flags: 64 };
+    // dienst leer = bisheriges Verhalten (Allgemein + Discord). Mit Schlüssel: Regeln dieses Dienstes.
+    async function show(dienst, index = 0) {
+        if ((dienst != null && !services.has(dienst)) || !Number.isSafeInteger(index) || index < 0) return { content: 'Ungültige Auswahl.', flags: 64 };
         try {
-            const { pages, stand } = await read();
-            return render(pages, index, stand);
-        } catch { return { content: unavailable, flags: 64 }; }
+            const { pages, stand, meta } = await read(dienst || undefined);
+            return render(pages, index, stand, meta);
+        } catch (e) { return { content: e.friendly ? e.message : unavailable, flags: 64 }; }
     }
 
     // Dashboard und Timer dürfen für denselben Server nicht gleichzeitig eine Nachricht anlegen.
