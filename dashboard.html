@@ -379,6 +379,7 @@ const act = (a, data, okFn) => sapi(a, data).then(r => { if (r.msg) toast('✅ '
 function svOverview() {
     const sp = me.site && me.site.perms || [];
     return '<div class="card sz-xl" id="svInfo"><h2>Server</h2>' + loadingP + '</div>'
+        + '<div class="card" id="svPlat"><h2>🌐 Plattformen</h2>' + loadingP + '</div>'
         + '<div class="card sz-s"><h2>Bot einladen</h2><p class="muted">Den Bot auf einem weiteren Server hinzufügen.</p><p><a class="btn" href="' + esc(me.invite) + '" target="_blank" rel="noopener">➕ Auf weiterem Server einladen</a></p></div>'
         + (me.site ? '<div class="card sz-s"><h2>Webseite</h2><p class="muted">Kalender und Countdowns bleiben auf der GhostNode-Webseite.</p><p><a class="btn sm" href="' + esc(me.site.url) + '/calendar.php" target="_blank" rel="noopener">📅 Kalender ↗</a></p>'
             + '<p class="hint">Die Funktionen des früheren Website-Bots findest du jetzt in GhostBot: Befehle unter „🌐 Website-Befehle“, Rollen-Knöpfe unter „🎭 Rollen &amp; Tickets“, Auto-Posts unter „📡 Auto-Posts“.</p></div>' : '');
@@ -464,9 +465,20 @@ function cReset() {
     cPreview();
 }
 
+/* ---- Plattformen (Discord · GhostChat/Matrix · Telegram) ---- */
+function platCard() {
+    api('/platforms').then(p => {
+        const names = { discord: 'Discord', matrix: 'GhostChat (Matrix)', telegram: 'Telegram' }, ico = { verbunden: '🟢', getrennt: '🟡', aus: '⚪' };
+        fill('#svPlat', '<h2>🌐 Plattformen</h2><table>' + Object.keys(names).filter(k => p[k]).map(k => '<tr><td>' + names[k] + '</td><td>' + (ico[p[k].state] || '') + ' <b>' + esc(p[k].state) + '</b>'
+            + (p[k].detail ? '<div class="hint">' + esc(p[k].detail) + '</div>' : '') + (p[k].error && p[k].state === 'getrennt' ? '<div class="hint">⚠ ' + esc(p[k].error) + '</div>' : '') + '</td></tr>').join('') + '</table>'
+            + '<p class="hint">Derselbe Bot auf drei Plattformen. GhostChat und Telegram schaltet der Server-Betreiber über Umgebungsvariablen ein; 🔞 gibt es dort nicht.</p>');
+    }).catch(() => fill('#svPlat', '<h2>🌐 Plattformen</h2><p class="muted">Stand nicht abrufbar.</p>'));
+}
+
 /* ---- Lader je Reiter ---- */
 const SV = {
     overview() {
+        platCard();
         sapi('info').then(r => {
             const g = r.guild, s = r.stats || {};
             fill('#svInfo', '<h2>Server</h2>' + (g.description ? '<p class="muted">' + esc(g.description) + '</p>' : '') + '<div class="kpis">'

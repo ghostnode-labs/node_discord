@@ -34,7 +34,7 @@ const inviteUrl = (app, gid) => 'https://discord.com/oauth2/authorize?client_id=
     + (/^\d{15,22}$/.test(String(gid || '')) ? '&guild_id=' + gid + '&disable_guild_select=true' : '');
 const LIST_MS = 5 * 60000;   // /users/@me/guilds höchstens alle 5 min neu holen (Rate-Limit)
 
-function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, extras, server, siteListener, roleGuard }) {
+function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, extras, server, siteListener, roleGuard, platforms }) {
     const sessions = new Map(), states = new Map(), cache = new Map(), whoCache = new Map();
     const guard = roleGuard || (server && server.helpers && server.helpers.guard) || createRoleGuard({ rest, log });
     const secret = String(process.env.DISCORD_CLIENT_SECRET || '').trim();
@@ -303,6 +303,7 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
             const nb = new Set(await allBotGuilds(false));
             return send(res, 200, { guilds: s.guilds.map(g => Object.assign({ bot: nb.has(g.id) }, g)), all: await allList(s, true), diag: s.diag || null });
         }
+        if (p === '/api/platforms' && req.method === 'GET') return send(res, 200, platforms ? platforms() : {});   // Stand Discord/GhostChat/Telegram (nur Zustand, keine Zugangsdaten)
         if (p === '/api/me') return send(res, 200, { user: s.user, csrf: s.csrf, via: s.via || 'discord', diag: s.diag || null, site: s.via === 'ghostnode' ? { url: site, perms: s.site || [] } : null, server: !!server, guilds: s.guilds.map(g => Object.assign({ bot: inBot.has(g.id) }, g)), all: await allList(s, false), invite: inviteUrl(CFG.app) });
         // 2.7: Server-Verwaltung (Nachrichten, Mitglieder, Rollen, Kanäle, Events …) – je Aktion mit Discord-Rechte-Prüfung (server.js)
         const sm = /^\/api\/guild\/(\d{15,22})\/s\/(\w{1,40})$/.exec(p);

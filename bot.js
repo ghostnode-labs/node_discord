@@ -199,6 +199,19 @@ async function firstHeartRate(id, ms) {
     } catch (e) { return 0; } finally { clearTimeout(t); ctl.abort(); }
 }
 
+// 2.16 (unveröffentlicht): derselbe Bot auf GhostChat (Matrix) und Telegram – gemeinsame Befehlsschicht (platform.js), jede Plattform nur mit eigener Umgebung
+const PL = require('./platform').create({ H: HANDLERS, WH: W.H, file: path.join(CFG.data, 'platforms.json'), log: (...a) => log(...a) });
+const MX = require('./matrix').create({ cfg: { homeserver: env('MATRIX_HOMESERVER'), token: env('MATRIX_TOKEN'), allowedRooms: env('MATRIX_ALLOWED_ROOMS') }, site: SITE, platform: PL, log: (...a) => log(...a) });
+const TG = require('./telegram').create({ cfg: { token: env('TELEGRAM_BOT_TOKEN'), allowedChats: env('TELEGRAM_ALLOWED_CHATS'), api: env('TELEGRAM_API') }, site: SITE, platform: PL, log: (...a) => log(...a) });
+/** Stand der Plattformen für Dashboard und /health: jede Plattform getrennt, ein Fehler dort betrifft die anderen nicht */
+const platformStatus = () => {
+    const mx = MX.status(), tg = TG.status(), dc = GW;
+    const state = (on, conn) => (!on ? 'aus' : conn ? 'verbunden' : 'getrennt');
+    return { discord: { enabled: !!CFG.token, connected: !!(dc && dc.ready), state: state(!!CFG.token, !!(dc && dc.ready)), detail: botGuilds().length + ' Server' },
+        matrix: { enabled: mx.enabled, connected: mx.connected, state: state(mx.enabled, mx.connected), detail: mx.enabled ? (mx.user || '') + (mx.rooms ? ' · ' + mx.rooms + ' Räume' : '') : mx.reason, error: mx.lastError || '' },
+        telegram: { enabled: tg.enabled, connected: tg.connected, state: state(tg.enabled, tg.connected), detail: tg.enabled ? tg.user : tg.reason, error: tg.lastError || '' } };
+};
+
 /** Antwort auf einen Slash-Befehl: ist sie in 1,5 s fertig, direkt (ein Schritt) – sonst „denkt nach …“ und später nachreichen */
 const errData = (name, e) => { log('Befehl', name, 'Fehler:', e.message); return { content: '⚠ ' + e.message.replace(/^Discord \S+ \S+: /, '') + ' – fehlen dem Bot Rechte oder steht seine Rolle zu tief?', flags: 64 }; };
 async function answer(it, name, run, eph) {
@@ -363,6 +376,7 @@ async function start() {
     if (typeof WebSocket === 'undefined') { console.error('Node ≥ 22 nötig.'); process.exit(1); }
     await registerCommands().catch(e => log('Befehle nicht registriert:', e.message));
     const gw = GW = new Gateway(); gw.connect();
+    MX.start(); TG.start();   // laufen unabhängig voneinander (Fehler stoppen die anderen nicht); ohne Umgebung sind sie aus
     const rel = () => checkRelease().catch(e => log('Release-Prüfung:', e.message));
     setTimeout(rel, 15000); setInterval(rel, 10 * 60000);
     setInterval(() => F.tick().catch(e => log('Zeitsteuerung:', e.message)), 30000);
@@ -383,17 +397,17 @@ async function start() {
     // Web-Dashboard + /health (Plesk/Passenger erwartet ohnehin einen HTTP-Dienst – dort immer lauschen)
     const port = CFG.port || (process.env.IN_PASSENGER === '1' || typeof PhusionPassenger !== 'undefined' ? 3000 : 0);
     if (port) {
-        const dash = require('./dashboard').createDashboard({ CFG, rest, store, log, botGuilds, music: M, extras: X, server: S, siteListener: SITE_IN, roleGuard: RG });
-        http.createServer((q, s) => { if (q.url === '/health' || q.url.startsWith('/health?')) { s.writeHead(200, { 'Content-Type': 'application/json' }); return s.end(JSON.stringify({ ok: gw.ready, service: 'ghostnode-discord-bot', version: require('./package.json').version, uptime_s: Math.round((Date.now() - gw.started) / 1000), connected_s: gw.ready ? Math.round((Date.now() - gw.readyAt) / 1000) : 0, reconnects: gw.closes, last_close: gw.lastClose, privileged_intents: !!(INTENTS & I.CONTENT), music: M.health(), servers: botGuilds().length })); }
+        const dash = require('./dashboard').createDashboard({ CFG, rest, store, log, botGuilds, music: M, extras: X, server: S, siteListener: SITE_IN, roleGuard: RG, platforms: platformStatus });
+        http.createServer((q, s) => { if (q.url === '/health' || q.url.startsWith('/health?')) { s.writeHead(200, { 'Content-Type': 'application/json' }); return s.end(JSON.stringify({ ok: gw.ready, service: 'ghostnode-discord-bot', version: require('./package.json').version, uptime_s: Math.round((Date.now() - gw.started) / 1000), connected_s: gw.ready ? Math.round((Date.now() - gw.readyAt) / 1000) : 0, reconnects: gw.closes, last_close: gw.lastClose, privileged_intents: !!(INTENTS & I.CONTENT), music: M.health(), servers: botGuilds().length, platforms: Object.fromEntries(Object.entries(platformStatus()).map(([k, v]) => [k, v.state])) })); }
             dash.handle(q, s).catch(e => { log('Dashboard:', e.message); try { s.writeHead(500); s.end(); } catch (x) { /* schon gesendet */ } }); }).listen(...listenArgs(port), () => log('Web-Dashboard und /health auf Port', port));
     }
-    const bye = () => { gw.stop(); store.flushAll(); process.exit(0); };
+    const bye = () => { gw.stop(); MX.stop(); TG.stop(); PL.flush(); store.flushAll(); process.exit(0); };
     process.on('SIGTERM', bye); process.on('SIGINT', bye);
     return gw;
 }
 
 if (process.env.BOT_NO_AUTOSTART !== '1') start();
-module.exports = { CFG, COMMANDS, HANDLERS, F, C, M, X, S, A, W, CK, SO, LY, NL, SITE_IN, registerGuild, store, botGuilds, Gateway, onInteraction, checkRelease, registerCommands, firstHeartRate, start };
+module.exports = { CFG, COMMANDS, HANDLERS, PL, MX, TG, platformStatus, F, C, M, X, S, A, W, CK, SO, LY, NL, SITE_IN, registerGuild, store, botGuilds, Gateway, onInteraction, checkRelease, registerCommands, firstHeartRate, start };
 
 /** HOST (optional): z. B. 127.0.0.1 hinter einem Reverse-Proxy (ghostnode-root.sh); ohne HOST wie bisher auf allen Adressen (Plesk/Passenger) */
 function listenArgs(port) { return process.env.HOST ? [port, process.env.HOST] : [port]; }
