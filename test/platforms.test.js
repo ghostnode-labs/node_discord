@@ -23,6 +23,7 @@ function fakeHs(rooms) {
         reqs.push(m + ' ' + p);
         let x;
         if (p === '/account/whoami') return resp(200, { user_id: '@ghostbot:matrix.example' });
+        if ((x = /^\/rooms\/(.+)\/state$/.exec(p))) { const r = rooms[x[1]]; return r && r.full ? resp(200, r.full) : resp(403, { errcode: 'M_FORBIDDEN' }); }
         if ((x = /^\/rooms\/(.+)\/state\/([^/]+)\/$/.exec(p))) {
             const r = rooms[x[1]]; if (!r) return resp(403, { errcode: 'M_FORBIDDEN' });
             if (r.stateError) return resp(500, { errcode: 'M_UNKNOWN' });
@@ -259,4 +260,49 @@ test('Bot: Plattform-Status ohne Umgebung = aus; Dashboard-Schnittstelle /api/pl
         assert.ok(!JSON.stringify(s).includes('token'), 'keine Zugangsdaten im Status');
         assert.ok(bot.PL.names().includes('wetter')); assert.ok(!bot.PL.names().includes('nsfw'));
     } finally { bot.store.flushAll(); delete process.env.BOT_NO_AUTOSTART; delete process.env.BOT_DATA; }
+});
+
+// ---------------- Prüfer-Nachträge (Sicherheit) ----------------
+test('Matrix: eigene Befehle nur ab Machtstufe 50 bzw. Ersteller (Raumversion 12); Antworten ohne Erwähnungen', async () => {
+    const pl = users => ({ type: 'm.room.power_levels', state_key: '', sender: '@x:m', content: { users, users_default: 0 } });
+    const cr = (sender, v, extra) => ({ type: 'm.room.create', state_key: '', sender, content: Object.assign({ room_version: v }, extra) });
+    const rooms = {
+        '!a:m': { state: {}, full: [cr('@creator:m', '10'), pl({ '@mod:m': 50, '@creator:m': 100 })] },
+        '!b:m': { state: {}, full: [cr('@creator:m', '12', { additional_creators: ['@co:m'] }), pl({ '@mod:m': 50 })] },
+        '!c:m': { state: {}, full: [cr('@creator:m', '10'), { type: 'm.room.power_levels', state_key: '', content: { users: { '@anna:matrix.example': 'viel' }, users_default: 0 } }] },
+    };
+    const { bot, hs } = mx(rooms, okSite());
+    const say = async (room, sender, body) => { await bot._t.onMessage(room, msg(body, { sender })); return hs.sent.length ? hs.sent.pop()[1] : null; };
+    assert.match((await say('!a:m', '@anna:matrix.example', '!befehl neu a Hallo @room')).body, /nur Admins/);
+    assert.match((await say('!a:m', '@mod:m', '!befehl neu a Hallo @room')).body, /gespeichert/);
+    const b = await say('!a:m', '@z:m', '!a'); assert.strictEqual(b.body, 'Hallo @room'); assert.deepStrictEqual(b['m.mentions'], {});
+    assert.match((await say('!b:m', '@creator:m', '!befehl neu b x')).body, /gespeichert/, 'Ersteller v12');
+    assert.match((await say('!b:m', '@co:m', '!befehl neu c x')).body, /gespeichert/, 'weiterer Ersteller v12');
+    assert.match((await say('!b:m', '@anna:matrix.example', '!befehl neu d x')).body, /nur Admins/);
+    assert.match((await say('!c:m', '@anna:matrix.example', '!befehl neu e x')).body, /nur Admins/, 'ungültige Stufe → nein');
+});
+
+test('Plattform: Objekt-Schlüssel wie constructor/__proto__ sind keine Befehle; Orte von Freunden nie in Telegram-Direktnachrichten', async () => {
+    const P = mkPlatform(), ctx = id => ({ platform: 'x', room: 'r', user: { id, name: 'a' }, prefix: '!', isAdmin: async () => true });
+    for (const n of ['constructor', '__proto__', 'tostring', 'hasownproperty']) assert.strictEqual(await P.dispatch(ctx('u' + n), n, ''), null, n);
+    assert.match((await P.dispatch(ctx('v1'), 'befehl', 'neu constructor Hallo')).text, /gespeichert/);
+    assert.strictEqual((await P.dispatch(ctx('v2'), 'constructor', '')).text, 'Hallo');
+    P.dispatch(ctx('v3'), 'hilfe', ''); assert.deepStrictEqual(Object.keys(P._data().rooms), ['r'], 'Lesen legt keine Räume an');
+    const { bot, t } = tgBot(okSite());
+    await bot._t.onMessage(tmsg('/wo Anna', { id: 77, type: 'private' })); assert.match(t.sent.pop().text, /nur in freigegebenen Gruppen/);
+    await bot._t.onMessage(tmsg('/online', { id: 77, type: 'private' }, { from: { id: 9, first_name: 'X' } })); assert.match(t.sent.pop().text, /nur in freigegebenen Gruppen/);
+    await bot._t.onMessage(tmsg('/online', undefined, { from: { id: 10, first_name: 'Y' } })); assert.strictEqual(t.sent.pop().text, 'on', 'freigegebene Gruppe');
+});
+
+test('Plattform: gemeinsames Minuten-Kontingent', async () => {
+    let tm = 1e12; const P = platformMod.create({ H, WH, now: () => tm });
+    let n = 0; for (let i = 0; i < 130; i++) if (await P.dispatch({ room: 'r' + i, user: { id: 'u' + i, name: 'a' }, isAdmin: async () => false }, 'rechne', '1+1')) n++;
+    assert.strictEqual(n, 120); tm += 60001;
+    assert.ok(await P.dispatch({ room: 'r', user: { id: 'u', name: 'a' }, isAdmin: async () => false }, 'rechne', '1+1'));
+});
+
+test('Telegram: Netzwerkfehler mit Token in der Meldung wird bereinigt; nur https-API', async () => {
+    const bad = telegram.create({ cfg: { token: TOKEN }, fetchFn: async u => { throw new TypeError('Failed to parse URL from ' + u); }, site: okSite(), platform: mkPlatform(), log: () => {}, sleep: async () => {} });
+    await assert.rejects(() => bad._t.call('getMe'), e => !e.message.includes(TOKEN) && /<token>/.test(e.message));
+    assert.strictEqual(telegram.create({ cfg: { token: TOKEN, api: 'http://evil.example' }, platform: mkPlatform() }).enabled, false);
 });

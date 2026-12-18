@@ -12,6 +12,8 @@ const path = require('path');
 const DAY = 86400000;
 const NAME_RE = /^[a-z0-9_]{1,30}$/;       // Telegram erkennt Befehle nur mit [a-z0-9_]
 const MAX_CUSTOM = 100;
+const MAX_ROOMS = 2000;                  // Räume/Chats mit eigenen Befehlen insgesamt (Telegram-Direktnachrichten: jede Person ist dort „Admin“)
+const RATE_MAX = 120;                    // Befehle je Minute insgesamt (alle Räume/Chats) – schützt Webseite und externe Dienste
 
 // ---------------- Discord-Text → Klartext / HTML ----------------
 function fmtDate(ts, f) {
@@ -75,8 +77,9 @@ function table(H, WH) {
             if (!m) return { content: '💱 So geht es: `waehrung 100 EUR USD`' };
             return WH.waehrung(it(c), { betrag: Number(m[1].replace(',', '.')), von: m[2], nach: m[3] });
         } },
-        online: { desc: 'Welche freigegebenen VRChat-Freunde gerade im Spiel sind', run: (t, c) => WH.online(it(c)) },
-        wo: { desc: 'Wo ist ein (freigegebener) VRChat-Freund?', usage: 'Name', need: true, run: (t, c) => WH.wo(it(c), { name: t }) },
+        // Aufenthaltsorte freigegebener VRChat-Freunde: nie in Telegram-Direktnachrichten (dort kann jede Person der Welt fragen) – nur in geprüften Räumen/Gruppen
+        online: { desc: 'Welche freigegebenen VRChat-Freunde gerade im Spiel sind', group: true, run: (t, c) => WH.online(it(c)) },
+        wo: { desc: 'Wo ist ein (freigegebener) VRChat-Freund?', usage: 'Name', need: true, group: true, run: (t, c) => WH.wo(it(c), { name: t }) },
         marktplatz: { desc: 'Plugins aus dem VRC-Nexus-Marktplatz', usage: '[Suche]', run: t => H.marktplatz({ suche: t }) },
         poster: { desc: 'Aktuelles Bild eines VRChat-Posters', usage: 'Name', need: true, run: t => H.poster({ name: t }) },
         puls: { desc: 'Live-Puls über HypeRate', usage: 'Device-ID', need: true, run: t => H.puls({ id: t }) },
@@ -93,12 +96,20 @@ function create({ H, WH, file, log = () => {}, now = () => Date.now() }) {
     let timer = null;
     const flush = () => { if (!file) return; try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file + '.tmp', JSON.stringify(data)); fs.renameSync(file + '.tmp', file); } catch (e) { log('Plattformdaten nicht speicherbar:', e.message); } };
     const save = () => { clearTimeout(timer); timer = setTimeout(flush, 1000); if (timer.unref) timer.unref(); };
-    const cmds = room => (data.rooms[room] = data.rooms[room] || { cmds: {} }).cmds;
+    const EMPTY = Object.freeze({});
+    /** eigene Befehle eines Raums lesen (legt nichts an) bzw. zum Schreiben holen (legt an, höchstens MAX_ROOMS Räume) */
+    const cmds = room => (Object.prototype.hasOwnProperty.call(data.rooms, room) && data.rooms[room].cmds) || EMPTY;
+    const cmdsW = room => {
+        if (!Object.prototype.hasOwnProperty.call(data.rooms, room)) { if (Object.keys(data.rooms).length >= MAX_ROOMS) return null; data.rooms[room] = { cmds: {} }; }
+        return data.rooms[room].cmds;
+    };
+    const own = (room, name) => { const c = cmds(room); return Object.prototype.hasOwnProperty.call(c, name) ? c[name] : undefined; };
     const seen = new Map();   // Abklingzeit je Person/Raum (2 s)
+    let win = 0, used = 0;    // gemeinsames Minuten-Kontingent
 
-    const canon = n => { n = String(n || '').toLowerCase(); return ALIAS[n] || n; };
+    const canon = n => { n = String(n || '').toLowerCase(); return Object.prototype.hasOwnProperty.call(ALIAS, n) ? ALIAS[n] : n; };
     /** kennt der Bot den Befehl (eingebaut oder eigener des Raums)? – steuert, ob überhaupt geantwortet/geprüft wird */
-    function knows(room, name) { name = canon(name); return name === 'hilfe' || name === 'befehl' || !!T[name] || !!(data.rooms[room] && data.rooms[room].cmds[name]); }
+    function knows(room, name) { name = canon(name); return typeof name === 'string' && (name === 'hilfe' || name === 'befehl' || Object.prototype.hasOwnProperty.call(T, name) || own(room, name) !== undefined); }
 
     function help(ctx) {
         const p = ctx.prefix || '!';
@@ -109,18 +120,20 @@ function create({ H, WH, file, log = () => {}, now = () => Date.now() }) {
         return { content: l.join('\n') };
     }
     async function manage(text, ctx) {
-        const p = ctx.prefix || '!', m = /^\s*(\S+)(?:\s+(\S+))?(?:\s+([\s\S]+))?$/.exec(text) || [], sub = String(m[1] || 'liste').toLowerCase(), c = cmds(ctx.room);
+        const p = ctx.prefix || '!', m = /^\s*(\S+)(?:\s+(\S+))?(?:\s+([\s\S]+))?$/.exec(text) || [], sub = String(m[1] || 'liste').toLowerCase();
+        let c = cmds(ctx.room);
         if (sub === 'liste') { const k = Object.keys(c).sort(); return { content: k.length ? 'Eigene Befehle: ' + k.map(x => '`' + p + x + '`').join(' ') : 'Noch keine eigenen Befehle. Anlegen: `' + p + 'befehl neu name Antworttext`' }; }
         if (!['neu', 'entfernen'].includes(sub)) return { content: 'Benutzung: `' + p + 'befehl liste` · `' + p + 'befehl neu name Antwort` · `' + p + 'befehl entfernen name`' };
         if (!(await ctx.isAdmin())) return { content: '⚠ Eigene Befehle ändern dürfen nur Admins/Moderation dieses Raums.' };
         const name = String(m[2] || '').toLowerCase().replace(/^[!/]/, '');
         if (!NAME_RE.test(name)) return { content: '⚠ Name: 1–30 Zeichen, nur a–z, 0–9 und _.' };
-        if (canon(name) !== name || T[name] || name === 'hilfe' || name === 'befehl') return { content: '⚠ Der Name ist ein eingebauter Befehl.' };
-        if (sub === 'entfernen') { if (!c[name]) return { content: 'Den Befehl gibt es nicht.' }; delete c[name]; save(); return { content: '`' + p + name + '` entfernt.' }; }
+        if (canon(name) !== name || Object.prototype.hasOwnProperty.call(T, name) || name === 'hilfe' || name === 'befehl') return { content: '⚠ Der Name ist ein eingebauter Befehl.' };
+        if (sub === 'entfernen') { if (own(ctx.room, name) === undefined) return { content: 'Den Befehl gibt es nicht.' }; delete c[name]; save(); return { content: '`' + p + name + '` entfernt.' }; }
         const body = String(m[3] || '').trim();
         if (!body) return { content: '⚠ Antworttext fehlt.' };
         if (body.length > 1000) return { content: '⚠ Maximal 1000 Zeichen.' };
-        if (Object.keys(c).length >= MAX_CUSTOM && !c[name]) return { content: '⚠ Maximal ' + MAX_CUSTOM + ' eigene Befehle.' };
+        if (Object.keys(c).length >= MAX_CUSTOM && own(ctx.room, name) === undefined) return { content: '⚠ Maximal ' + MAX_CUSTOM + ' eigene Befehle.' };
+        if (!(c = cmdsW(ctx.room))) return { content: '⚠ Gerade können keine weiteren Räume eigene Befehle anlegen.' };
         c[name] = body; save();
         return { content: '`' + p + name + '` gespeichert.' };
     }
@@ -138,12 +151,16 @@ function create({ H, WH, file, log = () => {}, now = () => Date.now() }) {
         if (seen.get(k) > t - 2000) return null;
         seen.set(k, t);
         if (seen.size > 2000) for (const [x, v] of seen) if (v < t - 60000) seen.delete(x);
+        if (t - win >= 60000) { win = t; used = 0; }
+        if (++used > RATE_MAX) { if (used === RATE_MAX + 1) log('Plattform-Befehle: Minuten-Kontingent erreicht – weitere werden übersprungen'); return null; }
+        const bi = Object.prototype.hasOwnProperty.call(T, name) ? T[name] : null;
         try {
             let msg;
             if (name === 'hilfe') msg = help(ctx);
             else if (name === 'befehl') msg = await manage(arg, ctx);
-            else if (T[name]) msg = (T[name].need && !arg) ? { content: 'Benutzung: `' + (ctx.prefix || '!') + name + ' ' + (T[name].usage || '…') + '`' } : await T[name].run(arg, ctx);
-            else { const c = data.rooms[ctx.room].cmds[name]; msg = { content: fillCustom(c, ctx) }; }
+            else if (bi && bi.group && ctx.private) msg = { content: '🔒 `' + (ctx.prefix || '!') + name + '` gibt es nur in freigegebenen Gruppen, nicht in Direktnachrichten.' };
+            else if (bi) msg = (bi.need && !arg) ? { content: 'Benutzung: `' + (ctx.prefix || '!') + name + ' ' + (bi.usage || '…') + '`' } : await bi.run(arg, ctx);
+            else msg = { content: fillCustom(own(ctx.room, name), ctx) };
             const r = render(msg);
             return r.text ? r : null;
         } catch (e) {

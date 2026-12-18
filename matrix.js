@@ -97,12 +97,25 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
     async function send(roomId, out) {
         const v = await vet(roomId);
         if (!v.ok) { log('GhostChat: nicht gesendet (' + v.reason + ')'); return false; }
-        const body = { msgtype: 'm.notice', body: out.text.slice(0, 8000), format: 'org.matrix.custom.html', formatted_body: out.html.slice(0, 12000).replace(/\n/g, '<br>') };
+        // m.mentions leer: Antworten (auch eigene Befehle mit „@room“ im Text) lösen nie Erwähnungen/Raum-Benachrichtigungen aus
+        const body = { msgtype: 'm.notice', 'm.mentions': {}, body: out.text.slice(0, 8000), format: 'org.matrix.custom.html', formatted_body: out.html.slice(0, 12000).replace(/\n/g, '<br>') };
         try { await hs('PUT', '/rooms/' + rid(roomId) + '/send/m.room.message/' + crypto.randomUUID(), body); return true; }
         catch (e) { log('GhostChat: Senden fehlgeschlagen:', e.message); return false; }
     }
+    /** Machtstufe ≥ 50 (Moderation) – ab Raumversion 12 haben die Ersteller (m.room.create: sender + additional_creators) unbegrenzte Stufe
+     *  und stehen nicht in m.room.power_levels. Fehler → nein. */
     async function isAdmin(roomId, user) {
-        try { const p = await state(roomId, 'm.room.power_levels'); if (!p) return false; const lv = p.users && p.users[user] !== undefined ? Number(p.users[user]) : Number(p.users_default || 0); return lv >= 50; } catch (e) { return false; }
+        try {
+            const all = await hs('GET', '/rooms/' + rid(roomId) + '/state');   // ganzer Zustand (Spezifikation: Liste mit sender)
+            if (!Array.isArray(all)) return false;
+            const get = t => all.find(e => e && e.type === t && e.state_key === '');
+            const ce = get('m.room.create'), cc = (ce && ce.content) || {};
+            if (ce && String(cc.room_version || '') === '12' && (ce.sender === user || (Array.isArray(cc.additional_creators) && cc.additional_creators.includes(user)))) return true;
+            const p = (get('m.room.power_levels') || {}).content; if (!p || typeof p !== 'object') return false;
+            const u = p.users && typeof p.users === 'object' && Object.prototype.hasOwnProperty.call(p.users, user) ? p.users[user] : p.users_default;
+            const lv = Number(u === undefined ? 0 : u);
+            return Number.isFinite(lv) && lv >= 50;
+        } catch (e) { return false; }
     }
     async function onMessage(roomId, ev) {
         const c = ev.content || {};
@@ -128,6 +141,7 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
         const v = await siteAllowed(roomId, { inviter: mem && mem.sender, alias, name, stage: 'invite' });
         if (!v.ok) {
             if (v.definitive) return decline(roomId, v.reason);
+            if (!pending.has(roomId) && pending.size >= 50) return decline(roomId, 'zu viele offene Einladungen');
             const p = pending.get(roomId) || { inv, tries: 0 };
             if (++p.tries > 10) { pending.delete(roomId); return decline(roomId, 'Prüfung blieb ohne Antwort'); }
             p.next = clock() + 60000; pending.set(roomId, p); log('GhostChat: Einladung wartet (' + v.reason + ')');

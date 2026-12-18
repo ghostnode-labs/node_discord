@@ -21,20 +21,25 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
     const st = { enabled: false, connected: false, user: '', chats: 0, lastError: '', lastPoll: 0, reason: '' };
     if (!token) { st.reason = 'TELEGRAM_BOT_TOKEN nicht gesetzt'; return { enabled: false, start() {}, stop() {}, status: () => Object.assign({}, st) }; }
     if (!/^\d{3,20}:[A-Za-z0-9_-]{20,80}$/.test(token)) { st.reason = 'TELEGRAM_BOT_TOKEN hat kein gültiges Format'; log('Telegram aus:', st.reason); return { enabled: false, start() {}, stop() {}, status: () => Object.assign({}, st) }; }
+    if (!/^https:\/\/[^\s/]+$/i.test(api) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(api)) { st.reason = 'TELEGRAM_API muss eine https://-Adresse sein'; log('Telegram aus:', st.reason); return { enabled: false, start() {}, stop() {}, status: () => Object.assign({}, st) }; }
     st.enabled = true;
+    /** das Token steht in der Adresse – aus jeder Fehlermeldung entfernen, bevor sie protokolliert oder angezeigt wird */
+    const hide = t => String(t || '').split(token).join('<token>');
 
     let stopped = false, running = null, offset = 0, backoff = 1000, botName = '', active = 0;
     const cache = new Map(), chats = new Set();
 
     async function call(method, params, o = {}) {
-        const r = await f(api + '/bot' + token + '/' + method, { method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': 'ghostnode-bot' }, body: JSON.stringify(params || {}), signal: AbortSignal.timeout(o.timeout || 15000) });
+        let r;
+        try { r = await f(api + '/bot' + token + '/' + method, { method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json', 'User-Agent': 'ghostnode-bot' }, body: JSON.stringify(params || {}), signal: AbortSignal.timeout(o.timeout || 15000) }); }
+        catch (e) { throw new Error('Telegram ' + method + ': ' + hide(e && e.message || 'Netzwerkfehler').slice(0, 120)); }
         const j = await r.json().catch(() => null);
         if (r.status === 429 || (j && j.error_code === 429)) {
             const sec = Number(j && j.parameters && j.parameters.retry_after) || 2;
             if ((o.tries || 0) < 3 && sec <= 30) { await wait(sec * 1000 + 100); return call(method, params, Object.assign({}, o, { tries: (o.tries || 0) + 1 })); }
             throw Object.assign(new Error('Telegram ' + method + ': HTTP 429'), { status: 429, retryAfter: sec });
         }
-        if (!r.ok || !j || !j.ok) throw Object.assign(new Error('Telegram ' + method + ': ' + (j && j.error_code || r.status) + ' ' + String(j && j.description || '').slice(0, 120)), { status: (j && j.error_code) || r.status });
+        if (!r.ok || !j || !j.ok) throw Object.assign(new Error('Telegram ' + method + ': ' + (j && j.error_code || r.status) + ' ' + hide(j && j.description || '').slice(0, 120)), { status: (j && j.error_code) || r.status });
         return j.result;
     }
 
@@ -86,7 +91,7 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
         if (!(await chatOk(m.chat)).ok) return;
         chats.add(String(m.chat.id)); st.chats = chats.size;
         const user = { id: String(m.from.id), name: m.from.username || m.from.first_name || 'du' };
-        const out = await platform.dispatch({ platform: 'telegram', room, roomName: m.chat.title || '', user, prefix: '/', isAdmin: () => isAdmin(m.chat, m.from.id) }, r[1], r[3] || '');
+        const out = await platform.dispatch({ platform: 'telegram', room, private: m.chat.type === 'private', roomName: m.chat.title || '', user, prefix: '/', isAdmin: () => isAdmin(m.chat, m.from.id) }, r[1], r[3] || '');
         if (out) await send(m.chat, out.text, out.html, m.message_id);
     }
     async function handle(updates) {
