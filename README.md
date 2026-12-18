@@ -92,7 +92,7 @@ Every change on `main` is tested and published as a ZIP: **[latest release](http
 | `RELEASE_CHANNEL_ID` | no | channel for release announcements |
 | `NEXUS_BASE` | no | website with `market.php` / `p.php` (default `https://ghostnode-labs.dev`) |
 | `HYPERATE_RELAY` | no | HypeRate relay (default `https://hr.ghostnode-labs.dev`) |
-| `MATRIX_HOMESERVER`, `MATRIX_TOKEN`, `MATRIX_ALLOWED_ROOMS` | no | GhostChat (Matrix) – see "Unreleased"; off unless homeserver and token are set |
+| `MATRIX_HOMESERVER`, `MATRIX_TOKEN`, `MATRIX_ALLOWED_ROOMS` | no | GhostChat (Matrix) – see "New in 2.16.0"; off unless homeserver and token are set |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_CHATS` | no | Telegram – off unless the token is set |
 | `BOT_DATA` | no | folder for server data (default `./data`) |
 | `BOT_SSO_SECRET` | for dashboard (recommended) | sign-in through the GhostNode dashboard (`botdash.php` on the website): same key as generated there, at least 32 characters (store as secret); no OAuth2 redirect needed |
@@ -160,7 +160,10 @@ The image is Node.js 22, and no npm packages are installed. The console shows `W
   - *no "Manage Server" right* → you need "Manage Server", "Administrator" or be the owner.
   After inviting the bot or changing roles, click **⟳ Server neu prüfen** – no new sign-in needed.
 
-### Unreleased
+### New in 2.17.0
+- **`/regeln`** – public rules from the GhostNode rules centre, with pages and an optional **service choice** (Allgemein, Webseite, GhostSocials, GhostPictures, GhostChat, GhostBot). Shows the service name and a link to all rules (`regeln.php#<service>`). Only family-friendly rules; 🔞 *** unchanged. A rules channel message can be kept in sync automatically (checked every 5 minutes, only edited when the rules change).
+
+### New in 2.16.0
 - **One bot, three platforms: Discord, GhostChat (Matrix) and Telegram.** The same bot answers the useful/info commands on all three; Discord-only features (moderation, server management, layouts, music, role menus, 🔞 ***) stay on Discord. Each extra platform runs only when its environment variables are set; an error on one platform never stops the others.
   - **Commands** (`platform.js`, fixed allow-list): `hilfe`, `status`, `release`, `termine`, `countdown`, `rechne`, `wetter`, `waehrung`, `online`, `wo` (friends' locations: only in checked rooms/groups, never in Telegram direct messages), `marktplatz`, `poster`, `puls`, plus per-room/chat **own commands** (`befehl liste|neu|entfernen`, only room admins; names `a-z 0-9 _`, placeholders `{user}`, `{name}`, `{room}`, `{random:a|b}`). Matrix: `!command`, Telegram: `/command` (also `/command@botname`). Replies on Matrix are `m.notice`. Stored in `data/platforms.json`.
   - **GhostChat (Matrix)** – `matrix.js`, Client-Server API via `fetch` (`/sync` long-polling with `since`, `/send`, accepts invites). Create a normal bot account on the Matrix homeserver (e.g. `@ghostbot:matrix.ghostnode-labs.dev`, no admin rights), log in once to obtain an access token, then set:
