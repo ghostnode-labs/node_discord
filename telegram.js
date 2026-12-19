@@ -6,12 +6,13 @@
  *
  * Gruppen/Supergruppen werden vor dem Antworten bei der Webseite geprüft (signierte Schnittstelle siteapi.js, Aktion „telegram.chat_allowed“;
  * nur „allowed: true“ erlaubt – Fehler/unbekannt = nein, fail closed). Eindeutiges Nein → Gruppe wird verlassen. Direktnachrichten brauchen keine
- * Prüfung (Weißliste harmloser Befehle, siehe platform.js). Kanäle werden ignoriert. 🔞-Befehle (adult.js) gibt es auf Telegram nicht.
+ * Prüfung (Weißliste harmloser Befehle, siehe platform.js). Kanäle werden ignoriert.
+ * 🔞 *** (Details: CHANGELOG-NSFW.md): diese Befehle laufen ausschließlich durch das Tor in adult.js (tgKnows/tgRun) – hier keine eigene Prüfung.
  * Geschrieben nach https://core.telegram.org/bots/api, eigener Code.
  */
-const { split, TTL, MAX_AGE } = require('./platform');
+const { split, render, TTL, MAX_AGE } = require('./platform');
 
-function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now }) {
+function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, sleep, now }) {
     const f = fetchFn || ((u, o) => fetch(u, o));
     const wait = sleep || (ms => new Promise(r => setTimeout(r, ms)));
     const clock = now || (() => Date.now());
@@ -87,6 +88,12 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
         if (!r) return;
         if (r[2] && botName && r[2].toLowerCase() !== botName.toLowerCase()) return;   // gilt einem anderen Bot
         const room = 'telegram:' + m.chat.id;
+        if (adult && adult.tgKnows(r[1])) {   // 🔞 *** / Ampel / Safeword / Verknüpfen: nur über adult.js
+            if (!(await chatOk(m.chat)).ok) return;
+            const res = await adult.tgRun(r[1], r[3] || '', { chat: m.chat, user: String(m.from.id), userName: String(m.from.username || '') });
+            if (res) { const o = render(res); await send(m.chat, o.text, o.html, m.message_id); }
+            return;
+        }
         if (!platform.knows(room, r[1])) return;
         if (!(await chatOk(m.chat)).ok) return;
         chats.add(String(m.chat.id)); st.chats = chats.size;
@@ -129,7 +136,11 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
                 }
             }
             log('Telegram verbunden als', st.user);
-            await call('setMyCommands', { commands: platform.describe().map(([c, d]) => ({ command: c, description: d.slice(0, 250) })).concat([{ command: 'befehl', description: 'Eigene Befehle dieses Chats verwalten' }]) }).catch(e => log('Telegram: Befehlsliste:', e.message));
+            const base = platform.describe().map(([c, d]) => ({ command: c, description: d.slice(0, 250) })).concat([{ command: 'befehl', description: 'Eigene Befehle dieses Chats verwalten' }]);
+            const ac = adult ? adult.TG_COMMANDS : {}, pick = f => Object.keys(ac).filter(f).map(c => ({ command: c, description: ac[c].desc.slice(0, 250) }));
+            await call('setMyCommands', { commands: base.concat(pick(c => c === 'safeword' || c === 'verknuepfen')) }).catch(e => log('Telegram: Befehlsliste:', e.message));
+            // 🔞 *** nur in den freigegebenen Gruppen in der Befehlsliste (Telegram-Bereich „chat“) – nie global, nie in Direktnachrichten
+            for (const id of adult ? adult.tgChats() : []) await call('setMyCommands', { commands: base.concat(pick(() => true)), scope: { type: 'chat', chat_id: /^-?\d+$/.test(id) ? Number(id) : id } }).catch(e => log('Telegram: Befehlsliste (Gruppe):', e.message));
             await loop();
         })().catch(e => log('Telegram: beendet:', e.message));
         return running;

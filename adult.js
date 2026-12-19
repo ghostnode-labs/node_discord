@@ -77,7 +77,7 @@ function create(core) {
         return state;
     }
     /** Sofort-Abschaltung von der Webseite (siteapi „nsfw_off“) */
-    async function sitePanic(why) { state = { at: now(), on: false, why: why || '18+ ist auf der GhostNode-Webseite abgeschaltet (Not-Aus).' }; let n = 0; for (const g of store.guilds()) n += await stripAll(g, 'Not-Aus der Webseite'); return n; }
+    async function sitePanic(why) { state = { at: now(), on: false, why: why || '18+ ist auf der GhostNode-Webseite abgeschaltet (Not-Aus).' }; tgvcache.clear(); let n = 0; for (const g of store.guilds()) n += await stripAll(g, 'Not-Aus der Webseite'); return n; }
     async function verified(uid, fresh) {
         uid = String(uid || '');
         if (!ID.test(uid)) return false;
@@ -314,6 +314,8 @@ function create(core) {
     // ---------- Zeitsteuerung: Neu-Prüfung, Safeword-Ende, Not-Aus ----------
     async function tick(t = now()) {
         const st = await siteState();
+        let tch = false; for (const [u, until] of Object.entries(tgs.safe)) if (until < t) { delete tgs.safe[u]; tch = true; }
+        if (tch) tgSave();
         for (const gid of store.guilds()) {
             const d = store.get(gid); if (!d.adult) continue;
             const a = cfg(gid);
@@ -401,7 +403,159 @@ function create(core) {
         };
     }
 
-    return { COMMANDS, H, EPH, strip, stripRecall, onComponent, tick, check, verified, siteState, sitePanic, channelNsfw, mayConfigure, actions, audit, remember, stripAll, cfg, _test: { vcache, chcache, stripShown, reset: () => { state = { at: 0, on: false, why: '' }; vcache.clear(); chcache.clear(); } } };
+    // ---------- Telegram (🔞 ***, Details: CHANGELOG-NSFW.md) ----------
+    /*
+     * Dasselbe Tor für GhostBot auf Telegram (telegram.js ruft nur tgKnows/tgRun auf – keine eigene 18+-Prüfung daneben):
+     *  1. Chat: nur Gruppen/Supergruppen auf der Weißliste TELEGRAM_ADULT_CHATS (Chat-ID oder @Name); leer = nirgends. Direktnachrichten
+     *     und Kanäle nie. (Zusätzlich muss telegram.js die Gruppe allgemein erlauben – Webseite „telegram.chat_allowed“.)
+     *  2. Webseite: Not-Aus nicht gesetzt (siteState, wie Discord).
+     *  3. Person: Telegram-Konto mit einer GhostID verknüpft (Einmal-Code aus „Mein Bereich → Telegram“, /verknuepfen nur per Direktnachricht)
+     *     und diese GhostID ist Verified 18+ mit NSFW an (Webseite „telegram.verify18“, 10 min gemerkt; Fehler = nein).
+     *  4. Pause: eigene Telegram-Ampel rot / Safeword, und – falls die GhostID mit Discord verknüpft ist – Ampel rot / Safeword derselben
+     *     Person auf irgendeinem Discord-Server.
+     */
+    const tgList = [...new Set(String(core.telegramAdultChats || '').split(/[,\s]+/).map(x => x.trim().toLowerCase()).filter(Boolean))];
+    const TG_ID = /^[1-9]\d{0,19}$/;
+    let tgs = { lights: {}, safe: {}, audit: [] };
+    try { if (core.tgFile) tgs = Object.assign(tgs, JSON.parse(require('fs').readFileSync(core.tgFile, 'utf8')) || {}); } catch (e) { /* neu */ }
+    for (const k of ['lights', 'safe']) if (!tgs[k] || typeof tgs[k] !== 'object' || Array.isArray(tgs[k])) tgs[k] = {};
+    if (!Array.isArray(tgs.audit)) tgs.audit = [];
+    let tgTimer = null;
+    function tgFlush() {
+        if (!core.tgFile) return;
+        const fs = require('fs'), path = require('path');
+        try { fs.mkdirSync(path.dirname(core.tgFile), { recursive: true }); fs.writeFileSync(core.tgFile + '.tmp', JSON.stringify(tgs)); fs.renameSync(core.tgFile + '.tmp', core.tgFile); } catch (e) { log('Telegram-18+-Daten nicht speicherbar:', e.message); }
+    }
+    const tgSave = () => { clearTimeout(tgTimer); tgTimer = setTimeout(tgFlush, 1000); if (tgTimer.unref) tgTimer.unref(); };
+    function tgAudit(what) { tgs.audit.unshift({ at: now(), what: String(what).slice(0, 200) }); tgs.audit = tgs.audit.slice(0, 200); tgSave(); }
+    const tgvcache = new Map();
+    /** ist dieser Telegram-Chat für 18+ freigegeben? (nur Gruppe/Supergruppe auf der Weißliste) */
+    function tgChatOk(chat) {
+        if (!chat || (chat.type !== 'group' && chat.type !== 'supergroup') || !tgList.length) return false;
+        const id = String(chat.id), name = chat.username ? '@' + String(chat.username).toLowerCase() : '';
+        return tgList.includes(id) || (!!name && tgList.includes(name));
+    }
+    async function tgVerified(tid, fresh) {
+        tid = String(tid || '');
+        if (!TG_ID.test(tid)) return { ok: false, linked: false };
+        const c = tgvcache.get(tid);
+        if (!fresh && c && now() - c.at < VERIFY_MS) return c.v;
+        let v = { ok: false, linked: false };
+        const s = site();
+        if (s) {
+            try { const r = await s.call('telegram.verify18', { tg_id: tid }); v = { ok: !!(r && r.verified === true), linked: !!(r && r.linked === true), discord: r && r.verified === true && ID.test(String(r.discord_id || '')) ? String(r.discord_id) : '' }; }
+            catch (e) { v = { ok: false, linked: false, error: true }; }
+        }
+        tgvcache.set(tid, { at: now(), v });
+        return v;
+    }
+    /** Pause auf Telegram (eigene Ampel/Safeword) oder – über die verknüpfte Discord-ID – auf einem Discord-Server */
+    function tgPaused(tid, discord) {
+        if (tgs.lights[tid] === 'rot') return 'Deine Ampel steht auf rot – 18+-Funktionen sind für dich pausiert.';
+        if ((tgs.safe[tid] || 0) > now()) return 'Nach deinem Safeword sind 18+-Funktionen für dich bis ' + new Date(tgs.safe[tid]).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' }) + ' Uhr pausiert.';
+        if (discord) for (const gid of store.guilds()) { const d = store.get(gid); if (d.adult) { const p = paused(cfg(gid), discord); if (p) return p; } }
+        return '';
+    }
+    const TG_LINK_HINT = '🔞 Dafür muss dein Telegram-Konto mit einer GhostID mit **Verified 18+** (NSFW an) verknüpft sein: GhostNode-Webseite → Mein Bereich → Telegram → Code erzeugen, dann mir in einer **Direktnachricht** `/verknuepfen CODE` schicken.';
+    /**
+     * Das Tor für Telegram. ctx = { chat: {id, type, username}, user: Telegram-Nutzer-ID }.
+     * '' = erlaubt, null = falscher Chat (gar nicht antworten), sonst ein deutscher Grund.
+     */
+    async function tgCheck(ctx) {
+        if (!tgChatOk(ctx && ctx.chat)) return null;
+        const st = await siteState();
+        if (!st.on) return '🔞 ' + st.why;
+        const tid = String(ctx.user || '');
+        if (!TG_ID.test(tid)) return TG_LINK_HINT;
+        const p0 = tgPaused(tid, ''); if (p0) return '⏸ ' + p0;
+        const v = await tgVerified(tid);
+        if (v.error) return '🔞 GhostNode-Webseite nicht erreichbar – 18+ bleibt solange aus.';
+        if (!v.ok) return TG_LINK_HINT;
+        const p = tgPaused(tid, v.discord); if (p) return '⏸ ' + p;
+        return '';
+    }
+    const TG_NSFW = ['e621', 'rule34', 'gelbooru', 'danbooru', 'yandere', 'konachan', 'waifuim', 'waifupics'];   // wie website.js (/nsfw)
+    /** Bild-Nachricht der Webseite → nur Titel, Beschreibung, Link, Bild-Adresse (keine Knöpfe) */
+    function tgImage(p) {
+        const out = { content: p && p.content ? String(p.content).slice(0, 1000) : '', embeds: [] };
+        for (const e of (p && Array.isArray(p.embeds) ? p.embeds : []).slice(0, 1)) {
+            if (!e || typeof e !== 'object') continue;
+            const x = {};
+            if (e.title) x.title = String(e.title).slice(0, 200);
+            if (e.description) x.description = String(e.description).slice(0, 800);
+            if (/^https:\/\/\S+$/.test(String(e.url || ''))) x.url = String(e.url);
+            if (e.image && /^https:\/\/\S+$/.test(String(e.image.url || ''))) x.image = { url: String(e.image.url) };
+            out.embeds.push(x);
+        }
+        return out;
+    }
+    const TG_COMMANDS = {
+        nsfw: { adult: true, desc: '🔞 Zufälliges Bild (nur freigegebene Gruppen, Verified 18+)' },
+        ampel: { adult: false, desc: 'Deine Ampel: gruen, gelb, rot oder aus' },
+        safeword: { adult: false, desc: 'Safeword – sofort Pause aller 18+-Funktionen für dich' },
+        verknuepfen: { adult: false, desc: 'Telegram mit deiner GhostID verknüpfen (nur in der Direktnachricht)' },
+    };
+    const tgKnows = name => Object.prototype.hasOwnProperty.call(TG_COMMANDS, String(name || '').toLowerCase());
+    /**
+     * Telegram-Befehl ausführen. ctx = { chat, user (Telegram-ID), userName } → Discord-artige Nachricht ({content, embeds}) oder null (still).
+     * Antworten nur in diesem Chat; 18+-Inhalte nur, wenn tgCheck '' liefert.
+     */
+    async function tgRun(name, arg, ctx) {
+        name = String(name || '').toLowerCase(); arg = String(arg || '').trim().slice(0, 300);
+        const chat = (ctx && ctx.chat) || {}, tid = String((ctx && ctx.user) || '');
+        const priv = chat.type === 'private';
+        if (name === 'verknuepfen') {
+            if (!priv) return chat.type === 'group' || chat.type === 'supergroup' ? { content: '⚠ Den Code bitte nur in einer **Direktnachricht** an mich schicken – hier könnte ihn jemand anderes benutzen. Erzeuge auf der Webseite einen neuen Code.' } : null;
+            if (!TG_ID.test(tid)) return null;
+            if (!/^TG-[A-Z0-9]{4}-[A-Z0-9]{4}$/i.test(arg)) return { content: 'So geht es: GhostNode-Webseite → Mein Bereich → Telegram → Code erzeugen, dann hier `/verknuepfen TG-XXXX-XXXX`.' };
+            if (!site()) return { content: '⚠ Die Verbindung zur GhostNode-Webseite ist nicht eingerichtet.' };
+            try {
+                const r = await site().call('telegram.link', { code: arg.toUpperCase(), tg_id: tid, tg_name: String((ctx && ctx.userName) || '').slice(0, 64) });
+                tgvcache.delete(tid);
+                return { content: (r && r.ok === true ? '✅ ' : '⚠ ') + String((r && r.text) || 'Unklare Antwort der Webseite.').slice(0, 300) };
+            } catch (e) { return { content: '⚠ GhostNode-Webseite nicht erreichbar – bitte später noch einmal.' }; }
+        }
+        if (name === 'safeword') {   // geht immer (Schutz): Direktnachricht und freigegebene Gruppen
+            if (!TG_ID.test(tid)) return null;
+            tgs.safe[tid] = now() + 60 * 60000; tgAudit('Safeword (Telegram)'); tgFlush();
+            log('Telegram: Safeword genutzt');
+            return { content: '🛑 Safeword angenommen – alle 18+-Funktionen des Bots sind für dich 60 Minuten pausiert.' };
+        }
+        if (name === 'ampel') {
+            if (!TG_ID.test(tid) || (!priv && !tgChatOk(chat))) return null;
+            const f = arg.toLowerCase().replace('grün', 'gruen');
+            if (f === 'rot' || f === 'aus') { if (f === 'rot') tgs.lights[tid] = 'rot'; else delete tgs.lights[tid]; tgAudit('Ampel ' + f + ' (Telegram)'); tgSave(); return { content: f === 'rot' ? '🔴 Ampel auf rot – alle 18+-Funktionen des Bots sind für dich pausiert.' : 'Ampel ausgeblendet.' }; }
+            if (!LIGHTS[f]) return { content: 'So geht es: `/ampel gruen|gelb|rot|aus`' };
+            if ((tgs.safe[tid] || 0) > now()) return { content: '⏸ ' + tgPaused(tid, '') };
+            const prev = tgs.lights[tid];
+            if (prev === 'rot') delete tgs.lights[tid];   // grün/gelb hebt das eigene Rot auf – nur durch die Person selbst
+            const st = await siteState();
+            if (!st.on) { if (prev) tgs.lights[tid] = prev; return { content: '🔞 ' + st.why }; }
+            const v = await tgVerified(tid);
+            if (!v.ok) { if (prev) tgs.lights[tid] = prev; return { content: v.error ? '🔞 GhostNode-Webseite nicht erreichbar – 18+ bleibt solange aus.' : TG_LINK_HINT }; }
+            tgs.lights[tid] = f; tgSave();
+            return { content: LIGHTS[f][0] + ' Ampel gesetzt: ' + LIGHTS[f][1] };
+        }
+        if (name === 'nsfw') {
+            const why = await tgCheck({ chat, user: tid });
+            if (why === null) return null;
+            if (why) return { content: why };
+            const words = arg.split(/\s+/).filter(Boolean);
+            const prov = words.length && TG_NSFW.includes(words[0].toLowerCase()) ? words.shift().toLowerCase() : 'e621';
+            const tags = words.join(' ').slice(0, 200);
+            let r;
+            try { r = await site().call('img_random', { provider: prov, q: tags, rating: 'nsfw' }); }
+            catch (e) { return { content: '⚠ ' + String(e.message || 'Webseite nicht erreichbar.').slice(0, 200) }; }
+            const again = await tgCheck({ chat, user: tid });   // Ampel/Safeword/Not-Aus während der Abfrage
+            if (again === null) return null;
+            if (again) return { content: again };
+            if (!r || !r.payload) return { content: '🔍 Nichts gefunden für `' + (tags || '–') + '`.' };
+            return tgImage(r.payload);
+        }
+        return null;
+    }
+
+    return { COMMANDS, H, EPH, strip, stripRecall, tgKnows, tgRun, tgCheck, tgChatOk, TG_COMMANDS, tgChats: () => tgList.slice(), onComponent, tick, check, verified, siteState, sitePanic, channelNsfw, mayConfigure, actions, audit, remember, stripAll, cfg, _test: { vcache, chcache, stripShown, tgvcache, tgs: () => tgs, reset: () => { state = { at: 0, on: false, why: '' }; vcache.clear(); chcache.clear(); tgvcache.clear(); } } };
 }
 
 module.exports = { create, COMMANDS, LIGHTS };

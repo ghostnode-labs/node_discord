@@ -98,7 +98,7 @@ const S = require('./server').create({ rest: (...a) => rest(...a), log: (...a) =
 let W = null;
 // 🔞 *** (CHANGELOG-NSFW.md): eigener Schlüssel GN_STRIP_KEY, nur über adult.js (ein Tor für alles 18+)
 const STRIP = require('./siteapi').createStripApi({ base: CFG.nexus, key: env('GN_STRIP_KEY'), log: (...a) => log(...a) });
-const A = require('./adult').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, site: SITE, strip: STRIP, appId: () => CFG.app, roleGuard: RG, botId: () => BOT_ID, onPanic: gid => W && W.pauseAdult(gid) });
+const A = require('./adult').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, site: SITE, strip: STRIP, telegramAdultChats: env('TELEGRAM_ADULT_CHATS'), tgFile: path.join(CFG.data, 'telegram18.json'), appId: () => CFG.app, roleGuard: RG, botId: () => BOT_ID, onPanic: gid => W && W.pauseAdult(gid) });
 // 2.11: Social-API (/reddit, Feed-Auto-Posts) – Tor für 18+ bleibt adult.js
 const SO = require('./social').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, adult: A });
 W = require('./website').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, site: SITE, adult: A, social: SO, roleGuard: RG, botId: () => BOT_ID,
@@ -207,7 +207,7 @@ async function firstHeartRate(id, ms) {
 // 2.16 (unveröffentlicht): derselbe Bot auf GhostChat (Matrix) und Telegram – gemeinsame Befehlsschicht (platform.js), jede Plattform nur mit eigener Umgebung
 const PL = require('./platform').create({ H: HANDLERS, WH: W.H, file: path.join(CFG.data, 'platforms.json'), log: (...a) => log(...a) });
 const MX = require('./matrix').create({ cfg: { homeserver: env('MATRIX_HOMESERVER'), token: env('MATRIX_TOKEN'), allowedRooms: env('MATRIX_ALLOWED_ROOMS') }, site: SITE, platform: PL, log: (...a) => log(...a) });
-const TG = require('./telegram').create({ cfg: { token: env('TELEGRAM_BOT_TOKEN'), allowedChats: env('TELEGRAM_ALLOWED_CHATS'), api: env('TELEGRAM_API') }, site: SITE, platform: PL, log: (...a) => log(...a) });
+const TG = require('./telegram').create({ cfg: { token: env('TELEGRAM_BOT_TOKEN'), allowedChats: env('TELEGRAM_ALLOWED_CHATS'), api: env('TELEGRAM_API') }, site: SITE, platform: PL, adult: A, log: (...a) => log(...a) });
 /** Stand der Plattformen für Dashboard und /health: jede Plattform getrennt, ein Fehler dort betrifft die anderen nicht */
 const platformStatus = () => {
     const mx = MX.status(), tg = TG.status(), dc = GW;

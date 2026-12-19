@@ -85,6 +85,8 @@ function table(H, WH) {
         puls: { desc: 'Live-Puls über HypeRate', usage: 'Device-ID', need: true, run: t => H.puls({ id: t }) },
     };
 }
+// Namen, die adult.js auf Telegram selbst behandelt (🔞 *** / Ampel / Safeword / Verknüpfen) – nie als eigener Befehl anlegbar
+const RESERVED = new Set(['nsfw', 'ampel', 'safeword', 'verknuepfen']);
 const ALIAS = { hilfe: 'hilfe', help: 'hilfe', start: 'hilfe', wechselkurs: 'waehrung', währung: 'waehrung' };
 
 function create({ H, WH, file, log = () => {}, now = () => Date.now() }) {
@@ -127,7 +129,7 @@ function create({ H, WH, file, log = () => {}, now = () => Date.now() }) {
         if (!(await ctx.isAdmin())) return { content: '⚠ Eigene Befehle ändern dürfen nur Admins/Moderation dieses Raums.' };
         const name = String(m[2] || '').toLowerCase().replace(/^[!/]/, '');
         if (!NAME_RE.test(name)) return { content: '⚠ Name: 1–30 Zeichen, nur a–z, 0–9 und _.' };
-        if (canon(name) !== name || Object.prototype.hasOwnProperty.call(T, name) || name === 'hilfe' || name === 'befehl') return { content: '⚠ Der Name ist ein eingebauter Befehl.' };
+        if (canon(name) !== name || Object.prototype.hasOwnProperty.call(T, name) || name === 'hilfe' || name === 'befehl' || RESERVED.has(name)) return { content: '⚠ Der Name ist ein eingebauter Befehl.' };
         if (sub === 'entfernen') { if (own(ctx.room, name) === undefined) return { content: 'Den Befehl gibt es nicht.' }; delete c[name]; save(); return { content: '`' + p + name + '` entfernt.' }; }
         const body = String(m[3] || '').trim();
         if (!body) return { content: '⚠ Antworttext fehlt.' };

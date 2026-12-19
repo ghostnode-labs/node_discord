@@ -3,6 +3,17 @@
 This file holds the details of the 18+ area. The public README only says "🔞 ***".
 The bot never generates sexual content itself. Images only come from the image sources the website already offered (the website keeps its filters, forced blacklist and API keys). Minors are never involved: every member without website "Verified 18+" is excluded everywhere.
 
+### Next version (unreleased) – 🔞 Telegram (allow-list)
+
+- **Commands on Telegram** (`telegram.js` → `adult.js` only; `telegram.js` has no 18+ check of its own): `/nsfw [quelle] [tags]` – the same website image sources as the Discord `/nsfw` (default e621; first word may be one of e621, rule34, gelbooru, danbooru, yandere, konachan, waifuim, waifupics), rating „nsfw“. `/ampel gruen|gelb|rot|aus` and `/safeword` (60 min pause) as on Discord. Not mirrored (Discord-only by design): `/verifizieren` (role), `/18plus-ping` (roles), `/grenzen` (cards are stored per Discord server), `/ghoststrip` (the website's stripapi identifies people by Discord ID), 18+ custom commands, announcements.
+- **Allow-list `TELEGRAM_ADULT_CHATS`** (comma-separated chat IDs or `@names`; on the GhostNode server `GN_BOT_TELEGRAM_CHATS18` in secrets.env → bot.env). Only groups/supergroups on this list; **empty = nowhere** (fail closed). Direct messages and channels never, even if listed. In every other chat the bot stays silent (no answer at all). The group must additionally be allowed for the bot in general (`TELEGRAM_ALLOWED_CHATS` / website `telegram.chat_allowed`).
+- **Gate per request:** website panic off (`nsfw_state`, 2 min; pushed `nsfw_off` clears it at once) → not paused → linked GhostID is Verified 18+ with NSFW on (website `telegram.verify18`, cached 10 min; error/unclear answer = no) → not paused. Checked again after the image request. Pause = own Telegram red light / safeword, or red light / safeword of the same person on any Discord server (the website returns the linked Discord ID only for verified accounts).
+- **Linking Telegram ↔ GhostID:** website „Mein Bereich → Telegram“ creates a one-time code (15 min, stored only as HMAC); `/verknuepfen TG-XXXX-XXXX` only in a **direct message** (in groups the bot refuses and asks for a new code); website `telegram.link` (10 attempts/min per Telegram ID). One Telegram ID per account; unlink any time on the website. The bot never accepts a self-claim.
+- **No previews:** link previews are disabled for every message; no inline mode (the bot only receives `message` updates); no buttons. `/nsfw` and `/ampel` appear in Telegram's command menu only in the allow-listed groups (`setMyCommands` with chat scope), never globally.
+- Own custom commands (`/befehl neu`) cannot use the names `nsfw`, `ampel`, `safeword`, `verknuepfen`.
+- Data: `data/telegram18.json` (red lights, safewords, short audit; written atomically). Website audit only in the 18+ log.
+- Tests: `test/telegram18.test.js` (mocks only); website `tools/tests/tglink_test.php`.
+
 ### 2.15.0 – 🔞 GhostStrip (closed website API)
 
 - **`/ghoststrip [anzahl]`** (`adult.js`, registered with Discord's `nsfw` flag): shows up to 5 newest GhostStrip posts (18+ Darkroom / Pixelfed) whose authors opted in on the website. Only through the one 18+ gate: website panic off, 18+ switched on for the server, age-restricted channel, Verified 18+, not paused by red light or safeword. The website checks the same member again (linked account, `nsfw.browse`, Verified 18+, Darkroom gate, 2FA on the account) and returns nothing during panic, maintenance or when GhostStrip is off.
