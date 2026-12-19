@@ -160,6 +160,11 @@ The image is Node.js 22, and no npm packages are installed. The console shows `W
   - *no "Manage Server" right* → you need "Manage Server", "Administrator" or be the owner.
   After inviting the bot or changing roles, click **⟳ Server neu prüfen** – no new sign-in needed.
 
+### New in 2.17.1
+- Dashboard: the "Nexus & VRChat" tab and the settings after it load again (a misplaced closing bracket stopped them).
+- Dashboard: sidebar entries no longer overlap or get cut off; long names wrap cleanly next to a fixed icon column.
+- Dashboard overview: the "🌐 Platforms" card (Discord · GhostChat · Telegram) is now the first card, full width.
+
 ### New in 2.17.0
 - **`/regeln`** – public rules from the GhostNode rules centre, with pages and an optional **service choice** (Allgemein, Webseite, GhostSocials, GhostPictures, GhostChat, GhostBot). Shows the service name and a link to all rules (`regeln.php#<service>`). Only family-friendly rules; 🔞 *** unchanged. A rules channel message can be kept in sync automatically (checked every 5 minutes, only edited when the rules change).
 
