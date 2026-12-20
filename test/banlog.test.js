@@ -49,7 +49,7 @@ function world(opts = {}) {
     for (const g of [G1, G2, G3]) { store.get(g).meta.name = 'Server'; }
     store.get(G1).meta.site_default = true;
     store.get(G1).cfg.modlog_channel = C_LOG;
-    const adult = { siteState: async () => ({ on: true }), check: async () => '', remember: () => {}, audit: () => {}, mayConfigure: async () => false };
+    const adult = { siteState: opts.siteState || (async () => ({ on: true })), check: async () => '', remember: () => {}, audit: () => {}, mayConfigure: async () => false };
     const W = website.create({ rest, log: () => {}, store, adult, botId: () => BOT, now: () => clock.t, commandNames: () => [] });
     return { W, rest, store, calls, posted, guilds, channels, clock, dir };
 }
@@ -205,6 +205,25 @@ test('Protokoll 🔞 Klartext: nur wenn der Zielkanal live als altersbeschränkt
     // Klartext in einem normalen Strom (nsfw:false) wird nie ausgegeben
     await w.W.siteHandle('log', { stream: 'audit', channel: C_LOG, nsfw: false, entries: JSON.parse(JSON.stringify(entries)) });
     assert.ok(!/entzogen|usr_x|Notiz/.test(JSON.stringify(w.posted.at(-1).body)));
+    // ein mitgeschicktes „clear“ hebt die Maske nie auf (weder im 18+- noch im normalen Kanal)
+    const raw = [{ ts: 1800000000, area: 'nsfw', action: 'Geheime Aktion', actor: 'Jemand', target: 'usr_x', result: 'ok', level: 'warn', detail: 'Details', clear: true }];
+    await w.W.siteHandle('log', { stream: 'event', channel: C_LOG, nsfw: false, entries: JSON.parse(JSON.stringify(raw)) });
+    assert.ok(!/Geheime|usr_x|Details/.test(JSON.stringify(w.posted.at(-1).body)), 'normaler Kanal: clear wird ignoriert');
+    await w.W.siteHandle('log', { stream: 'event', channel: C_18, nsfw: true, entries: JSON.parse(JSON.stringify(raw)) });
+    assert.ok(!/Geheime|usr_x|Details/.test(JSON.stringify(w.posted.at(-1).body)), '18+-Kanal ohne klartext: clear wird ignoriert');
+});
+
+test('Protokoll 🔞 Klartext: Not-Aus (oder Webseite nicht prüfbar) → nur „🔞 ***“', async () => {
+    const k = { area: 'nsfw', action: 'Verified 18+ entzogen', actor: 'mod', target: 'usr_x', result: 'ok', detail: 'Notiz' };
+    const entries = [{ ts: 1800000000, area: 'nsfw', action: '🔞 ***', actor: '', target: '', result: '', level: 'warn', detail: '', klartext: k }];
+    for (const siteState of [async () => ({ on: false }), async () => { throw new Error('weg'); }]) {
+        const w = world({ siteState });
+        for (const digest of [false, true]) {
+            await w.W.siteHandle('log', { stream: 'event', channel: C_18, nsfw: true, digest, entries: JSON.parse(JSON.stringify(entries)) });
+            const json = JSON.stringify(w.posted.at(-1).body);
+            assert.ok(json.includes('🔞 ***') && !/entzogen|usr_x|Notiz/.test(json), 'maskiert bei Not-Aus');
+        }
+    }
 });
 
 test('Protokoll 🔞: nur in altersbeschränkten Kanälen, Inhalt immer „🔞 ***“', async () => {

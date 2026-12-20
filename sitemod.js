@@ -6,9 +6,10 @@
  *    unban hebt NUR solche auf, nie manuelle Banne. Befristete Banne (until > 0) werden gespeichert und nach Ablauf
  *    automatisch aufgehoben – auch nach einem Neustart (tick() im Minutentakt).
  *  - log: Audit-/Ereignis-Einträge der Webseite als Embeds in einen Kanal (Farbe je Stufe, Sammel-Embed bei digest).
- *    18+-Einträge erscheinen nur als „🔞 ***“ und nur in altersbeschränkten Kanälen. Nie Erwähnungen.
+ *    18+-Einträge nur in altersbeschränkten Kanälen: als „🔞 ***“, im Klartext nur mit „klartext“-Teil der Webseite, live bestätigtem
+ *    altersbeschränktem Kanal und ohne Not-Aus (Besitzerin 2026-12-20). Nie Erwähnungen.
  * Eigene Umsetzung für GhostNode (Discord-API-Dokumentation: Bans, Embed-Limits, allowed_mentions).
- * core = { rest, log, store, guard (rolesafe), botId(), siteGuild(want) }
+ * core = { rest, log, store, guard (rolesafe), botId(), siteGuild(want), adultOn() (🔞 18+ nicht abgeschaltet → true) }
  */
 const SNOW = /^[1-9]\d{16,19}$/;                  // Discord-IDs (Snowflakes) streng
 const REF = /^gn-ban-[A-Za-z0-9]{1,32}$/;
@@ -17,6 +18,7 @@ const LEVEL = { info: 0x38d5e6, warn: 0xf3c262, error: 0xe5484d };
 const LICON = { info: 'ℹ️', warn: '⚠️', error: '⛔' };
 const RED = 0xe5484d, GREEN = 0x3ccf91;
 const MASK = '🔞 ***';
+const CLEAR = Symbol('gn-log-klartext');
 const RETRY_MS = 10 * 60000;
 
 const str = (v, max) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, max);
@@ -172,13 +174,16 @@ function create(core) {
     // ---------------- Protokoll ----------------
     const tsOf = v => { const n = Number(v); if (!Number.isFinite(n) || n <= 0) return now(); return n < 1e12 ? n * 1000 : n; };
     const lvl = v => (LEVEL[v] ? v : 'info');
-    const is18 = (e, all) => !e.clear && (all || e.nsfw === true || /nsfw|18/i.test(String(e.area || '')));
-    /** 🔞 Klartext (unveröffentlicht): nur wenn die Webseite einen Klartext mitschickt UND der Zielkanal live als altersbeschränkt bestätigt ist (siteLog prüft das vorher) */
+    // Kennzeichen „Klartext freigegeben“ als Symbol: kann nie aus JSON der Anfrage kommen (ein mitgeschicktes „clear“ hebt die Maske nicht auf)
+    const is18 = (e, all) => !e[CLEAR] && (all || e.nsfw === true || /nsfw|18/i.test(String(e.area || '')));
+    /** 🔞 Klartext: nur wenn die Webseite einen Klartext mitschickt UND der Zielkanal live als altersbeschränkt bestätigt ist UND 18+ nicht abgeschaltet ist (siteLog prüft das vorher) */
     const clearText = e => {
         const k = e && e.klartext;
-        if (!k || typeof k !== 'object') return e;
-        return { ts: e.ts, level: e.level, area: str(k.area, 40) || 'nsfw', area_label: k.area_label, action: k.action, actor: k.actor, target: k.target, result: k.result, detail: k.detail, clear: true };
+        if (!k || typeof k !== 'object' || Array.isArray(k)) { delete e.klartext; return e; }
+        return { ts: e.ts, level: e.level, area: str(k.area, 40) || 'nsfw', area_label: k.area_label, action: k.action, actor: k.actor, target: k.target, result: k.result, detail: k.detail, [CLEAR]: true };
     };
+    /** 18+ gerade erlaubt? (Not-Aus der Webseite – siteapi „nsfw_off“ setzt ihn sofort; sonst zwischengespeicherte Nachfrage). Fehlt/Fehler → nein */
+    const adultOn = async () => { try { return typeof core.adultOn === 'function' && (await core.adultOn()) === true; } catch (e) { return false; } };
 
     /** ein Eintrag als Embed; budget = Zeichen, die dieses Embed höchstens belegen darf (Discord: 6000 je Nachricht) */
     function entryEmbed(e, stream, all, budget) {
@@ -217,8 +222,8 @@ function create(core) {
         if (![0, 5].includes(Number(ch.type))) throw new Error('Das ist kein Text- oder Ankündigungskanal.');
         const all = b.nsfw === true;
         if (all && ch.nsfw !== true) throw new Error('kanal_nicht_18');
-        // nur im bestätigt altersbeschränkten Kanal und nur für 18+-Sendungen: Klartext; sonst bleibt es „🔞 ***“
-        if (all && ch.nsfw === true) for (let i = 0; i < list.length; i++) list[i] = clearText(list[i]);
+        // nur im bestätigt altersbeschränkten Kanal, nur für 18+-Sendungen und ohne Not-Aus: Klartext; sonst bleibt es „🔞 ***“
+        if (all && ch.nsfw === true && (await adultOn())) for (let i = 0; i < list.length; i++) list[i] = clearText(list[i]);
         else for (const e of list) delete e.klartext;
         const title = stream === 'audit' ? '📋 GhostNode-Audit' : '📣 GhostNode-Ereignisse';
         let payload;

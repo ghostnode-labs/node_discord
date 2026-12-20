@@ -119,7 +119,8 @@ function create(core) {
     const getJson = async (url, ms = 10000) => { const r = await fetchFn(url, { signal: AbortSignal.timeout(ms), headers: { 'User-Agent': 'ghostnode-bot' } }); if (!r.ok) throw new Error('Dienst nicht erreichbar (HTTP ' + r.status + ').'); return r.json(); };
     const off = (gid, name) => gid && W(gid).disabled.includes(name);
     // 2.11: Banne und Protokoll von der Webseite (sitemod.js)
-    const SM = require('./sitemod').create({ rest, log, store, guard, botId: core.botId, now: core.now, siteGuild: w => siteGuild(w) });
+    const SM = require('./sitemod').create({ rest, log, store, guard, botId: core.botId, now: core.now, siteGuild: w => siteGuild(w),
+        adultOn: async () => { const a = adult(); return !!(a && (await a.siteState()).on); } });   // 🔞 Log-Klartext nur ohne Not-Aus
     const siteCall = async (a, data) => { if (!site()) throw new Error('Die Verbindung zur GhostNode-Webseite ist nicht eingerichtet.'); return site().call(a, data || {}); };
 
     // ---------------- Bilder (Quelle: Webseite, dort Filter & Schlüssel) ----------------
