@@ -161,6 +161,12 @@ The image is Node.js 22, and no npm packages are installed. The console shows `W
   - *no "Manage Server" right* → you need "Manage Server", "Administrator" or be the owner.
   After inviting the bot or changing roles, click **⟳ Server neu prüfen** – no new sign-in needed.
 
+### New in 2.18.0
+- Telegram: 🔞 *** (details in CHANGELOG-NSFW.md).
+- Telegram: accounts are linked only through the website (GhostID → "Login with Telegram"); the bot has no own link command any more.
+- GhostChat (Matrix): a clear error message when the homeserver address does not answer with JSON (e.g. the Element address `chat.` was entered instead of `matrix.`).
+- Working rules: helper effort levels; security and 18+ work is built by Sonnet and always reviewed by Opus.
+
 ### New in 2.17.1
 - Dashboard: the "Nexus & VRChat" tab and the settings after it load again (a misplaced closing bracket stopped them).
 - Dashboard: sidebar entries no longer overlap or get cut off; long names wrap cleanly next to a fixed icon column.
