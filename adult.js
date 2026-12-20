@@ -409,7 +409,7 @@ function create(core) {
      *  1. Chat: nur Gruppen/Supergruppen auf der Weißliste TELEGRAM_ADULT_CHATS (Chat-ID oder @Name); leer = nirgends. Direktnachrichten
      *     und Kanäle nie. (Zusätzlich muss telegram.js die Gruppe allgemein erlauben – Webseite „telegram.chat_allowed“.)
      *  2. Webseite: Not-Aus nicht gesetzt (siteState, wie Discord).
-     *  3. Person: Telegram-Konto mit einer GhostID verknüpft (Einmal-Code aus „Mein Bereich → Telegram“, /verknuepfen nur per Direktnachricht)
+     *  3. Person: Telegram-Konto mit einer GhostID verknüpft (auf der Webseite über „Login mit Telegram“; nie eine Selbstauskunft)
      *     und diese GhostID ist Verified 18+ mit NSFW an (Webseite „telegram.verify18“, 10 min gemerkt; Fehler = nein).
      *  4. Pause: eigene Telegram-Ampel rot / Safeword, und – falls die GhostID mit Discord verknüpft ist – Ampel rot / Safeword derselben
      *     Person auf irgendeinem Discord-Server.
@@ -456,7 +456,7 @@ function create(core) {
         if (discord) for (const gid of store.guilds()) { const d = store.get(gid); if (d.adult) { const p = paused(cfg(gid), discord); if (p) return p; } }
         return '';
     }
-    const TG_LINK_HINT = '🔞 Dafür muss dein Telegram-Konto mit einer GhostID mit **Verified 18+** (NSFW an) verknüpft sein: GhostNode-Webseite → Mein Bereich → Telegram → Code erzeugen, dann mir in einer **Direktnachricht** `/verknuepfen CODE` schicken.';
+    const TG_LINK_HINT = '🔞 Dafür muss dein Telegram-Konto mit einer GhostID mit **Verified 18+** (NSFW an) verknüpft sein – auf der GhostNode-Webseite mit „Mit Telegram anmelden“ verknüpfen.';
     /**
      * Das Tor für Telegram. ctx = { chat: {id, type, username}, user: Telegram-Nutzer-ID }.
      * '' = erlaubt, null = falscher Chat (gar nicht antworten), sonst ein deutscher Grund.
@@ -493,7 +493,6 @@ function create(core) {
         nsfw: { adult: true, desc: '🔞 Zufälliges Bild (nur freigegebene Gruppen, Verified 18+)' },
         ampel: { adult: false, desc: 'Deine Ampel: gruen, gelb, rot oder aus' },
         safeword: { adult: false, desc: 'Safeword – sofort Pause aller 18+-Funktionen für dich' },
-        verknuepfen: { adult: false, desc: 'Telegram mit deiner GhostID verknüpfen (nur in der Direktnachricht)' },
     };
     const tgKnows = name => Object.prototype.hasOwnProperty.call(TG_COMMANDS, String(name || '').toLowerCase());
     /**
@@ -504,17 +503,6 @@ function create(core) {
         name = String(name || '').toLowerCase(); arg = String(arg || '').trim().slice(0, 300);
         const chat = (ctx && ctx.chat) || {}, tid = String((ctx && ctx.user) || '');
         const priv = chat.type === 'private';
-        if (name === 'verknuepfen') {
-            if (!priv) return chat.type === 'group' || chat.type === 'supergroup' ? { content: '⚠ Den Code bitte nur in einer **Direktnachricht** an mich schicken – hier könnte ihn jemand anderes benutzen. Erzeuge auf der Webseite einen neuen Code.' } : null;
-            if (!TG_ID.test(tid)) return null;
-            if (!/^TG-[A-Z0-9]{4}-[A-Z0-9]{4}$/i.test(arg)) return { content: 'So geht es: GhostNode-Webseite → Mein Bereich → Telegram → Code erzeugen, dann hier `/verknuepfen TG-XXXX-XXXX`.' };
-            if (!site()) return { content: '⚠ Die Verbindung zur GhostNode-Webseite ist nicht eingerichtet.' };
-            try {
-                const r = await site().call('telegram.link', { code: arg.toUpperCase(), tg_id: tid, tg_name: String((ctx && ctx.userName) || '').slice(0, 64) });
-                tgvcache.delete(tid);
-                return { content: (r && r.ok === true ? '✅ ' : '⚠ ') + String((r && r.text) || 'Unklare Antwort der Webseite.').slice(0, 300) };
-            } catch (e) { return { content: '⚠ GhostNode-Webseite nicht erreichbar – bitte später noch einmal.' }; }
-        }
         if (name === 'safeword') {   // geht immer (Schutz): Direktnachricht und freigegebene Gruppen
             if (!TG_ID.test(tid)) return null;
             tgs.safe[tid] = now() + 60 * 60000; tgAudit('Safeword (Telegram)'); tgFlush();

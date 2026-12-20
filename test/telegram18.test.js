@@ -1,6 +1,6 @@
 'use strict';
 /* 🔞 *** (Details: CHANGELOG-NSFW.md) – Telegram-Befehle hinter dem einen 18+-Tor (adult.js): Weißliste TELEGRAM_ADULT_CHATS, Not-Aus,
- * Verknüpfung Telegram ↔ GhostID + Verified 18+ über die Webseite, Ampel/Safeword (auch von Discord), Direktnachricht/Kanal nie.
+ * Verknüpfung Telegram ↔ GhostID (Login mit Telegram) + Verified 18+ über die Webseite, Ampel/Safeword (auch von Discord), Direktnachricht/Kanal nie.
  * Nur nachgebaute Telegram-API und nachgebaute Webseite – keine echten Konten, kein Netz. */
 const { test } = require('node:test');
 const assert = require('node:assert');
@@ -26,7 +26,6 @@ function world(o = {}) {
         if (a === 'nsfw_state') return { on: web.on };
         if (a === 'telegram.chat_allowed') return { allowed: web.chats.includes(String(d.chat_id)) };
         if (a === 'telegram.verify18') { const l = web.links[d.tg_id]; if (!web.on || !l) return { verified: false, linked: false }; return Object.assign({ verified: l.v, linked: true }, l.v && l.discord ? { discord_id: l.discord } : {}); }
-        if (a === 'telegram.link') return d.code === 'TG-ABCD-EFGH' ? { ok: true, text: 'Verknüpft.' } : { ok: false, text: 'Code ungültig.' };
         if (a === 'img_random') { if (!web.on) throw new Error('🔞 Not-Aus'); return { key: 'k', payload: IMG }; }
         return {};
     } };
@@ -114,7 +113,7 @@ test('Telegram 🔞: ohne Verknüpfung oder ohne Verified 18+ → kein Bild, Hin
     await w.say('/nsfw', NV);
     assert.strictEqual(imgSent(w.sent).length, 0);
     assert.strictEqual(w.sent.length, 2);
-    for (const s of w.sent) assert.match(s.text, /verknuepfen/);
+    for (const s of w.sent) assert.match(s.text, /Mit Telegram anmelden/);
     assert.ok(!w.calls.some(c => c[0] === 'img_random'));
     assert.deepStrictEqual(w.calls.filter(c => c[0] === 'telegram.verify18').map(c => c[1]), [{ tg_id: String(NOLINK) }, { tg_id: String(NV) }]);
 });
@@ -156,21 +155,14 @@ test('Telegram 🔞: Ampel rot / Safeword pausieren; grün hebt das eigene Rot a
     const w3 = world();
     await w3.say('/ampel rot', V18, { id: OTHER, type: 'supergroup' }); assert.deepStrictEqual(w3.sent, []);
     // grün/gelb ohne Verified 18+ → nein
-    await w3.say('/ampel gelb', NV); assert.match(w3.sent.pop().text, /verknuepfen/); assert.strictEqual(w3.A._test.tgs().lights[String(NV)], undefined);
+    await w3.say('/ampel gelb', NV); assert.match(w3.sent.pop().text, /Mit Telegram anmelden/); assert.strictEqual(w3.A._test.tgs().lights[String(NV)], undefined);
 });
 
-test('Telegram: /verknuepfen nur per Direktnachricht, Code geht an die Webseite', async () => {
+test('Telegram: keine eigene Verknüpfung im Bot (kommt aus „Login mit Telegram“ der Webseite)', async () => {
     const w = world();
-    await w.say('/verknuepfen TG-ABCD-EFGH', V18, { id: GRP, type: 'supergroup' });
-    assert.match(w.sent.pop().text, /Direktnachricht/);
-    assert.ok(!w.calls.some(c => c[0] === 'telegram.link'));
     await w.say('/verknuepfen TG-ABCD-EFGH', NOLINK, { id: NOLINK, type: 'private' });
-    assert.match(w.sent.pop().text, /Verknüpft/);
-    assert.deepStrictEqual(w.calls.find(c => c[0] === 'telegram.link')[1], { code: 'TG-ABCD-EFGH', tg_id: String(NOLINK), tg_name: 'x' + NOLINK });
-    await w.say('/verknuepfen TG-ZZZZ-ZZZZ', NOLINK, { id: NOLINK, type: 'private' }); assert.match(w.sent.pop().text, /ungültig/);
-    await w.say('/verknuepfen quatsch', NOLINK, { id: NOLINK, type: 'private' }); assert.match(w.sent.pop().text, /Mein Bereich/);
-    w.web.fail = true;
-    await w.say('/verknuepfen TG-ABCD-EFGH', NOLINK, { id: NOLINK, type: 'private' }); assert.match(w.sent.pop().text, /nicht erreichbar/);
+    assert.ok(!w.calls.some(c => c[0] === 'telegram.link'));
+    assert.strictEqual(w.A.tgKnows('verknuepfen'), false);
 });
 
 test('Telegram: ohne adult-Modul gibt es kein /nsfw; eigene Befehle dürfen die Namen nicht belegen', async () => {
@@ -188,7 +180,7 @@ test('Telegram: Befehlsliste – 🔞 nur im Bereich der freigegebenen Gruppe, n
     const sets = w.tcalls.filter(c => c[0] === 'setMyCommands');
     const global = sets.find(c => !c[1].scope), scoped = sets.filter(c => c[1].scope);
     assert.ok(global && !global[1].commands.some(c => c.command === 'nsfw' || c.command === 'ampel'));
-    assert.ok(global[1].commands.some(c => c.command === 'safeword') && global[1].commands.some(c => c.command === 'verknuepfen'));
+    assert.ok(global[1].commands.some(c => c.command === 'safeword') && !global[1].commands.some(c => c.command === 'verknuepfen'));
     assert.strictEqual(scoped.length, 2);
     assert.deepStrictEqual(scoped.map(c => c[1].scope.chat_id), [GRP, '@erwachsene']);
     assert.ok(scoped.every(c => c[1].commands.some(x => x.command === 'nsfw')));

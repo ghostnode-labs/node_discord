@@ -88,7 +88,7 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
         if (!r) return;
         if (r[2] && botName && r[2].toLowerCase() !== botName.toLowerCase()) return;   // gilt einem anderen Bot
         const room = 'telegram:' + m.chat.id;
-        if (adult && adult.tgKnows(r[1])) {   // 🔞 *** / Ampel / Safeword / Verknüpfen: nur über adult.js
+        if (adult && adult.tgKnows(r[1])) {   // 🔞 *** / Ampel / Safeword: nur über adult.js
             if (!(await chatOk(m.chat)).ok) return;
             const res = await adult.tgRun(r[1], r[3] || '', { chat: m.chat, user: String(m.from.id), userName: String(m.from.username || '') });
             if (res) { const o = render(res); await send(m.chat, o.text, o.html, m.message_id); }
@@ -138,7 +138,7 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
             log('Telegram verbunden als', st.user);
             const base = platform.describe().map(([c, d]) => ({ command: c, description: d.slice(0, 250) })).concat([{ command: 'befehl', description: 'Eigene Befehle dieses Chats verwalten' }]);
             const ac = adult ? adult.TG_COMMANDS : {}, pick = f => Object.keys(ac).filter(f).map(c => ({ command: c, description: ac[c].desc.slice(0, 250) }));
-            await call('setMyCommands', { commands: base.concat(pick(c => c === 'safeword' || c === 'verknuepfen')) }).catch(e => log('Telegram: Befehlsliste:', e.message));
+            await call('setMyCommands', { commands: base.concat(pick(c => c === 'safeword')) }).catch(e => log('Telegram: Befehlsliste:', e.message));
             // 🔞 *** nur in den freigegebenen Gruppen in der Befehlsliste (Telegram-Bereich „chat“) – nie global, nie in Direktnachrichten
             for (const id of adult ? adult.tgChats() : []) await call('setMyCommands', { commands: base.concat(pick(() => true)), scope: { type: 'chat', chat_id: /^-?\d+$/.test(id) ? Number(id) : id } }).catch(e => log('Telegram: Befehlsliste (Gruppe):', e.message));
             await loop();

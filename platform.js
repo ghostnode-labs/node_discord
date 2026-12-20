@@ -85,8 +85,8 @@ function table(H, WH) {
         puls: { desc: 'Live-Puls über HypeRate', usage: 'Device-ID', need: true, run: t => H.puls({ id: t }) },
     };
 }
-// Namen, die adult.js auf Telegram selbst behandelt (🔞 *** / Ampel / Safeword / Verknüpfen) – nie als eigener Befehl anlegbar
-const RESERVED = new Set(['nsfw', 'ampel', 'safeword', 'verknuepfen']);
+// Namen, die adult.js auf Telegram selbst behandelt (🔞 *** / Ampel / Safeword) – nie als eigener Befehl anlegbar
+const RESERVED = new Set(['nsfw', 'ampel', 'safeword']);
 const ALIAS = { hilfe: 'hilfe', help: 'hilfe', start: 'hilfe', wechselkurs: 'waehrung', währung: 'waehrung' };
 
 function create({ H, WH, file, log = () => {}, now = () => Date.now() }) {
