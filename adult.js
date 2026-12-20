@@ -77,7 +77,7 @@ function create(core) {
         return state;
     }
     /** Sofort-Abschaltung von der Webseite (siteapi „nsfw_off“) */
-    async function sitePanic(why) { state = { at: now(), on: false, why: why || '18+ ist auf der GhostNode-Webseite abgeschaltet (Not-Aus).' }; tgvcache.clear(); let n = 0; for (const g of store.guilds()) n += await stripAll(g, 'Not-Aus der Webseite'); return n; }
+    async function sitePanic(why) { state = { at: now(), on: false, why: why || '18+ ist auf der GhostNode-Webseite abgeschaltet (Not-Aus).' }; tgvcache.clear(); let n = 0; for (const g of store.guilds()) n += await stripAll(g, 'Not-Aus der Webseite'); await tgRemoveAll('Not-Aus der Webseite').catch(e => log('Telegram 18+: Entfernen beim Not-Aus:', e.message)); return n; }
     async function verified(uid, fresh) {
         uid = String(uid || '');
         if (!ID.test(uid)) return false;
@@ -316,6 +316,7 @@ function create(core) {
         const st = await siteState();
         let tch = false; for (const [u, until] of Object.entries(tgs.safe)) if (until < t) { delete tgs.safe[u]; tch = true; }
         if (tch) tgSave();
+        if (t - tgLastSync >= TG_SYNC_MS) { tgLastSync = t; await tgReconcile('Zeitplan').catch(e => log('Telegram 18+: Abgleich:', e.message)); }
         for (const gid of store.guilds()) {
             const d = store.get(gid); if (!d.adult) continue;
             const a = cfg(gid);
@@ -416,9 +417,9 @@ function create(core) {
      */
     const tgList = [...new Set(String(core.telegramAdultChats || '').split(/[,\s]+/).map(x => x.trim().toLowerCase()).filter(Boolean))];
     const TG_ID = /^[1-9]\d{0,19}$/;
-    let tgs = { lights: {}, safe: {}, audit: [] };
+    let tgs = { lights: {}, safe: {}, members: {}, audit: [] };
     try { if (core.tgFile) tgs = Object.assign(tgs, JSON.parse(require('fs').readFileSync(core.tgFile, 'utf8')) || {}); } catch (e) { /* neu */ }
-    for (const k of ['lights', 'safe']) if (!tgs[k] || typeof tgs[k] !== 'object' || Array.isArray(tgs[k])) tgs[k] = {};
+    for (const k of ['lights', 'safe', 'members']) if (!tgs[k] || typeof tgs[k] !== 'object' || Array.isArray(tgs[k])) tgs[k] = {};
     if (!Array.isArray(tgs.audit)) tgs.audit = [];
     let tgTimer = null;
     function tgFlush() {
@@ -489,6 +490,111 @@ function create(core) {
         }
         return out;
     }
+
+    // ---------- Telegram: 18+-Gruppen nur mit Einladung über die Webseite (🔞 ***, Details: CHANGELOG-NSFW.md) ----------
+    /*
+     * Die 18+-Gruppen (TELEGRAM_ADULT_CHATS) haben nur Einladungs-Links mit Beitrittsanfrage. Jede Anfrage (chat_join_request) fragt die
+     * Webseite („telegram.join18“, signiert): Telegram ↔ GhostID verknüpft, Verified 18+, kein Bann, kein Not-Aus und eine aktive Freischaltung
+     * der Person auf der Webseite – sonst ablehnen. Webseite nicht erreichbar → ablehnen (fail closed). Eigene Ampel rot/Safeword → ablehnen.
+     * Abgleich alle 5 Minuten, beim Not-Aus (sofort alle raus, ohne Rückfrage) und auf Zuruf der Webseite („tg18_sync“): wen die Webseite nicht
+     * mehr nennt („telegram.members18“), entfernt der Bot (ban + unban, eine neue Anfrage geht später). Ohne gültige Antwort wird niemand
+     * entfernt, bis zur nächsten erfolgreichen Prüfung. Gruppen-Admins und der Gruppen-Ersteller werden nie entfernt (geht in Telegram auch nicht).
+     * Gemerkt (telegram18.json → members): Gruppe → Telegram-ID → Zeitpunkt. telegram.js führt nur aus (tgBind) – entschieden wird hier.
+     */
+    const TG_SYNC_MS = 5 * 60000, TG_BATCH = 200;
+    let tgApi = null, tgLastSync = 0, tgSyncing = null;
+    /** telegram.js bindet die Ausführung: { approve, decline, remove (ban+unban), dm, isAdmin } – alle (chatId, userId) */
+    function tgBind(api) { tgApi = api || null; }
+    const tgKey = chat => String(chat && chat.id);
+    function tgRemember(chatId, tid) {
+        chatId = String(chatId); tid = String(tid);
+        if (!/^-?\d{1,20}$/.test(chatId) || !TG_ID.test(tid)) return false;
+        const m = tgs.members[chatId] || (tgs.members[chatId] = {});
+        const fresh = !m[tid];
+        m[tid] = now(); tgSave();
+        return fresh;
+    }
+    function tgForget(chatId, tid) { const m = tgs.members[String(chatId)]; if (m && m[String(tid)]) { delete m[String(tid)]; if (!Object.keys(m).length) delete tgs.members[String(chatId)]; tgSave(); } }
+    async function tgRemove(chatId, tid, why) {
+        if (!tgApi) return false;
+        try { if (await tgApi.isAdmin(chatId, tid)) { log('Telegram 18+: Admin/Ersteller wird nicht entfernt (' + why + ')'); return false; } } catch (e) { /* unten versuchen */ }
+        try { await tgApi.remove(chatId, tid); tgForget(chatId, tid); tgAudit('Telegram 18+: entfernt (' + why + ')'); return true; }
+        catch (e) { log('Telegram 18+: Entfernen fehlgeschlagen:', e.message); return false; }
+    }
+    /** Not-Aus: alle gemerkten Mitglieder sofort entfernen (ohne Rückfrage – der Not-Aus kam von der Webseite) */
+    async function tgRemoveAll(why) {
+        let n = 0;
+        for (const [cid, m] of Object.entries(tgs.members)) for (const tid of Object.keys(m)) if (await tgRemove(cid, tid, why)) n++;
+        if (n) log('Telegram 18+: ' + n + ' Mitglied(er) entfernt (' + why + ')');
+        return n;
+    }
+    /** Abgleich mit der Webseite. Ohne gültige Antwort: niemand wird entfernt (fail closed nur für Beitritte) */
+    async function tgReconcile(why = 'Abgleich') {
+        if (tgSyncing) return tgSyncing;
+        tgSyncing = (async () => {
+            const ids = [...new Set(Object.values(tgs.members).flatMap(m => Object.keys(m)))].filter(x => TG_ID.test(x));
+            if (!ids.length || !tgApi) return { checked: 0, removed: 0 };
+            const s = site();
+            if (!s) return { checked: 0, removed: 0, error: 'keine Webseiten-Verbindung' };
+            const keep = new Set();
+            for (let i = 0; i < ids.length; i += TG_BATCH) {
+                let r;
+                try { r = await s.call('telegram.members18', { ids: ids.slice(i, i + TG_BATCH) }); }
+                catch (e) { log('Telegram 18+: Abgleich nicht möglich – niemand wird entfernt:', e.message); return { checked: 0, removed: 0, error: e.message }; }
+                if (!r || !Array.isArray(r.keep)) { log('Telegram 18+: Abgleich – unklare Antwort, niemand wird entfernt'); return { checked: 0, removed: 0, error: 'unklare Antwort' }; }
+                for (const k of r.keep) keep.add(String(k));
+            }
+            let removed = 0;
+            for (const [cid, m] of Object.entries(tgs.members)) for (const tid of Object.keys(m)) if (!keep.has(tid) && await tgRemove(cid, tid, why)) removed++;
+            return { checked: ids.length, removed };
+        })();
+        try { return await tgSyncing; } finally { tgSyncing = null; }
+    }
+    /**
+     * Beitrittsanfrage (Telegram-Update chat_join_request). Nur für 18+-Gruppen der Weißliste – sonst null (nicht anfassen).
+     * true = angenommen, false = abgelehnt.
+     */
+    async function tgJoinRequest(req) {
+        if (!req || !req.chat || !req.from || !tgChatOk(req.chat) || !tgApi) return null;
+        const cid = req.chat.id, tid = String(req.from.id || '');
+        let ok = false, why = '';
+        if (req.from.is_bot || !TG_ID.test(tid)) why = 'Bots und unbekannte Konten werden nicht aufgenommen.';
+        else if (tgPaused(tid, '')) why = tgPaused(tid, '');
+        else if (!site()) why = 'GhostNode-Webseite nicht verbunden – Beitritt gerade nicht möglich.';
+        else {
+            try {
+                const r = await site().call('telegram.join18', { tg_id: tid, chat_id: String(cid), chat_username: String(req.chat.username || '').slice(0, 64) });
+                ok = !!(r && r.approve === true);
+                if (!ok) why = String((r && r.text) || 'Beitritt nur mit Freischaltung über die GhostNode-Webseite.').slice(0, 300);
+            } catch (e) { ok = false; why = 'GhostNode-Webseite nicht erreichbar – Beitritt gerade nicht möglich, bitte später erneut anfragen.'; }
+        }
+        try {
+            if (ok) { await tgApi.approve(cid, tid); tgRemember(cid, tid); tgAudit('Telegram 18+: Beitritt angenommen'); }
+            else { await tgApi.decline(cid, tid); tgAudit('Telegram 18+: Beitritt abgelehnt'); }
+        } catch (e) { log('Telegram 18+: Beitrittsanfrage:', e.message); return false; }
+        if (!ok && req.user_chat_id && tgApi.dm) await tgApi.dm(req.user_chat_id, '⛔ Beitritt abgelehnt: ' + why).catch(() => {});
+        return ok;
+    }
+    /**
+     * Jemand ist (auf welchem Weg auch immer) in einer 18+-Gruppe aufgetaucht: Nachricht, neues Mitglied, chat_member-Update.
+     * Neu bekannte Personen werden sofort geprüft (nicht über eine Anfrage gekommen → sonst sofort raus); Fehler → beim nächsten Abgleich.
+     */
+    async function tgSeen(chat, user) {
+        if (!tgChatOk(chat) || !user || user.is_bot) return;
+        const tid = String(user.id || '');
+        if (!tgRemember(chat.id, tid) || !site()) return;
+        try {
+            const r = await site().call('telegram.members18', { ids: [tid] });
+            if (r && Array.isArray(r.keep) && !r.keep.map(String).includes(tid)) await tgRemove(chat.id, tid, 'ohne Freischaltung in der Gruppe');
+        } catch (e) { /* beim nächsten Abgleich */ }
+    }
+    /** chat_member-Update: Beitritt → tgSeen, Austritt/Entfernung → vergessen */
+    async function tgMemberUpdate(cm) {
+        if (!cm || !cm.chat || !cm.new_chat_member || !cm.new_chat_member.user || !tgChatOk(cm.chat)) return;
+        const st = cm.new_chat_member.status, u = cm.new_chat_member.user;
+        if (st === 'left' || st === 'kicked') { tgForget(cm.chat.id, u.id); return; }
+        if (st === 'member' || st === 'restricted') await tgSeen(cm.chat, u);
+    }
     const TG_COMMANDS = {
         nsfw: { adult: true, desc: '🔞 Zufälliges Bild (nur freigegebene Gruppen, Verified 18+)' },
         ampel: { adult: false, desc: 'Deine Ampel: gruen, gelb, rot oder aus' },
@@ -543,7 +649,7 @@ function create(core) {
         return null;
     }
 
-    return { COMMANDS, H, EPH, strip, stripRecall, tgKnows, tgRun, tgCheck, tgChatOk, TG_COMMANDS, tgChats: () => tgList.slice(), onComponent, tick, check, verified, siteState, sitePanic, channelNsfw, mayConfigure, actions, audit, remember, stripAll, cfg, _test: { vcache, chcache, stripShown, tgvcache, tgs: () => tgs, reset: () => { state = { at: 0, on: false, why: '' }; vcache.clear(); chcache.clear(); tgvcache.clear(); } } };
+    return { COMMANDS, H, EPH, strip, stripRecall, tgKnows, tgRun, tgCheck, tgChatOk, tgBind, tgJoinRequest, tgSeen, tgMemberUpdate, tgReconcile, tgRemoveAll, TG_COMMANDS, tgChats: () => tgList.slice(), onComponent, tick, check, verified, siteState, sitePanic, channelNsfw, mayConfigure, actions, audit, remember, stripAll, cfg, _test: { vcache, chcache, stripShown, tgvcache, tgs: () => tgs, reset: () => { state = { at: 0, on: false, why: '' }; vcache.clear(); chcache.clear(); tgvcache.clear(); } } };
 }
 
 module.exports = { create, COMMANDS, LIGHTS };

@@ -104,7 +104,14 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
     async function handle(updates) {
         for (const u of updates) {
             offset = Math.max(offset, Number(u.update_id) + 1);
+            // 🔞 *** Beitrittsanfragen und Mitglieder der 18+-Gruppen: entschieden wird nur in adult.js (Webseite fragen), hier nur ausgeführt
+            if (adult && u.chat_join_request) { await adult.tgJoinRequest(u.chat_join_request).catch(e => log('Telegram: Beitrittsanfrage:', e.message)); continue; }
+            if (adult && u.chat_member) { await adult.tgMemberUpdate(u.chat_member).catch(e => log('Telegram: Mitglied:', e.message)); continue; }
             if (!u.message) continue;
+            if (adult && u.message.chat && adult.tgChatOk(u.message.chat)) {
+                const who = [u.message.from].concat(Array.isArray(u.message.new_chat_members) ? u.message.new_chat_members : []).filter(Boolean);
+                for (const p of who) await adult.tgSeen(u.message.chat, p).catch(e => log('Telegram: Mitglied:', e.message));
+            }
             if (active >= 8) { log('Telegram: zu viele Befehle gleichzeitig – übersprungen'); continue; }
             active++; onMessage(u.message).catch(e => log('Telegram: Befehl:', e.message)).finally(() => { active--; });
         }
@@ -112,7 +119,7 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
     async function loop() {
         while (!stopped) {
             try {
-                const ups = await call('getUpdates', { offset: offset || undefined, timeout: 30, allowed_updates: ['message'] }, { timeout: 45000 });
+                const ups = await call('getUpdates', { offset: offset || undefined, timeout: 30, allowed_updates: ['message', 'chat_join_request', 'chat_member'] }, { timeout: 45000 });
                 st.connected = true; st.lastError = ''; st.lastPoll = clock(); backoff = 1000;
                 await handle(ups || []);
             } catch (e) {
@@ -145,6 +152,18 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
         })().catch(e => log('Telegram: beendet:', e.message));
         return running;
     }
+    // 🔞 *** Ausführung für adult.js (Beitrittsanfragen, Entfernen aus den 18+-Gruppen) – nur Telegram-Aufrufe, keine Entscheidung
+    const cid = c => (/^-?\d+$/.test(String(c)) ? Number(c) : c);
+    if (adult && adult.tgBind) adult.tgBind({
+        approve: (c, u) => call('approveChatJoinRequest', { chat_id: cid(c), user_id: Number(u) }),
+        decline: (c, u) => call('declineChatJoinRequest', { chat_id: cid(c), user_id: Number(u) }),
+        async remove(c, u) {   // ban + sofort unban: raus, aber eine neue Beitrittsanfrage geht später wieder
+            await call('banChatMember', { chat_id: cid(c), user_id: Number(u), revoke_messages: false });
+            await call('unbanChatMember', { chat_id: cid(c), user_id: Number(u), only_if_banned: true });
+        },
+        dm: (chatId, text) => call('sendMessage', { chat_id: cid(chatId), text: String(text).slice(0, 1000), link_preview_options: { is_disabled: true } }),
+        async isAdmin(c, u) { const m = await call('getChatMember', { chat_id: cid(c), user_id: Number(u) }); return !!m && (m.status === 'creator' || m.status === 'administrator'); },
+    });
     return { enabled: true, start, stop() { stopped = true; }, status: () => Object.assign({}, st), _t: { onMessage, chatOk, handle, call, cache, setName(n) { botName = n; } } };
 }
 
