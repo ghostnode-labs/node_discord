@@ -172,7 +172,13 @@ function create(core) {
     // ---------------- Protokoll ----------------
     const tsOf = v => { const n = Number(v); if (!Number.isFinite(n) || n <= 0) return now(); return n < 1e12 ? n * 1000 : n; };
     const lvl = v => (LEVEL[v] ? v : 'info');
-    const is18 = (e, all) => all || e.nsfw === true || /nsfw|18/i.test(String(e.area || ''));
+    const is18 = (e, all) => !e.clear && (all || e.nsfw === true || /nsfw|18/i.test(String(e.area || '')));
+    /** 🔞 Klartext (unveröffentlicht): nur wenn die Webseite einen Klartext mitschickt UND der Zielkanal live als altersbeschränkt bestätigt ist (siteLog prüft das vorher) */
+    const clearText = e => {
+        const k = e && e.klartext;
+        if (!k || typeof k !== 'object') return e;
+        return { ts: e.ts, level: e.level, area: str(k.area, 40) || 'nsfw', area_label: k.area_label, action: k.action, actor: k.actor, target: k.target, result: k.result, detail: k.detail, clear: true };
+    };
 
     /** ein Eintrag als Embed; budget = Zeichen, die dieses Embed höchstens belegen darf (Discord: 6000 je Nachricht) */
     function entryEmbed(e, stream, all, budget) {
@@ -211,6 +217,9 @@ function create(core) {
         if (![0, 5].includes(Number(ch.type))) throw new Error('Das ist kein Text- oder Ankündigungskanal.');
         const all = b.nsfw === true;
         if (all && ch.nsfw !== true) throw new Error('kanal_nicht_18');
+        // nur im bestätigt altersbeschränkten Kanal und nur für 18+-Sendungen: Klartext; sonst bleibt es „🔞 ***“
+        if (all && ch.nsfw === true) for (let i = 0; i < list.length; i++) list[i] = clearText(list[i]);
+        else for (const e of list) delete e.klartext;
         const title = stream === 'audit' ? '📋 GhostNode-Audit' : '📣 GhostNode-Ereignisse';
         let payload;
         if (b.digest === true) {

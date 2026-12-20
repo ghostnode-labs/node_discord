@@ -180,6 +180,33 @@ test('Protokoll: Embeds mit Stufen-Farben, höchstens 10, Kanal-Prüfung, keine 
     await assert.rejects(w.W.siteHandle('log', { stream: 'x', channel: C_LOG, entries }), /Strom/);
 });
 
+test('Protokoll 🔞 Klartext: nur wenn der Zielkanal live als altersbeschränkt bestätigt ist', async () => {
+    const w = world();
+    const k = { area: 'nsfw', area_label: 'Verified 18+', action: 'Verified 18+ entzogen', actor: 'mod', target: 'usr_x', result: 'ok', detail: 'Notiz zur Prüfung' };
+    const entries = [{ ts: 1800000000, area: 'nsfw', action: '🔞 ***', actor: '', target: '', result: '', level: 'warn', detail: '', klartext: k }];
+    // altersbeschränkter Kanal + Klartext → echter Text
+    await w.W.siteHandle('log', { stream: 'event', channel: C_18, nsfw: true, entries: JSON.parse(JSON.stringify(entries)) });
+    let json = JSON.stringify(w.posted.at(-1).body);
+    assert.ok(/Verified 18\+ entzogen/.test(json) && /usr_x/.test(json) && /Notiz zur Prüfung/.test(json) && !json.includes('🔞 ***'), 'Klartext im 18+-Kanal');
+    // Sammel-Ansicht ebenfalls
+    await w.W.siteHandle('log', { stream: 'event', channel: C_18, nsfw: true, digest: true, entries: JSON.parse(JSON.stringify(entries)) });
+    assert.ok(/Verified 18\+ entzogen/.test(JSON.stringify(w.posted.at(-1).body)));
+    // ohne Klartext-Teil → maskiert
+    await w.W.siteHandle('log', { stream: 'event', channel: C_18, nsfw: true, entries: entries.map(e => ({ ...e, klartext: undefined })) });
+    json = JSON.stringify(w.posted.at(-1).body);
+    assert.ok(json.includes('🔞 ***') && !/entzogen|usr_x/.test(json));
+    // Kanal ohne 18+-Markierung (verloren) → nichts gesendet, kein Klartext
+    const n = w.posted.length;
+    await assert.rejects(w.W.siteHandle('log', { stream: 'event', channel: C_LOG, nsfw: true, entries: JSON.parse(JSON.stringify(entries)) }), /^Error: kanal_nicht_18$/);
+    assert.strictEqual(w.posted.length, n);
+    // Prüfung des Kanals schlägt fehl → Fehler, nichts gesendet
+    await assert.rejects(w.W.siteHandle('log', { stream: 'event', channel: '500000000000000099', nsfw: true, entries: JSON.parse(JSON.stringify(entries)) }), /nicht gefunden/);
+    assert.strictEqual(w.posted.length, n);
+    // Klartext in einem normalen Strom (nsfw:false) wird nie ausgegeben
+    await w.W.siteHandle('log', { stream: 'audit', channel: C_LOG, nsfw: false, entries: JSON.parse(JSON.stringify(entries)) });
+    assert.ok(!/entzogen|usr_x|Notiz/.test(JSON.stringify(w.posted.at(-1).body)));
+});
+
 test('Protokoll 🔞: nur in altersbeschränkten Kanälen, Inhalt immer „🔞 ***“', async () => {
     const w = world();
     const entries = [{ ts: 1800000000, area: 'nsfw', area_label: 'Geheim', action: 'Geheime Aktion', actor: 'Jemand', target: 'Ziel', result: 'ok', level: 'warn', detail: 'Details' }];

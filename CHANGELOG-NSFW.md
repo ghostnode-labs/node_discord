@@ -3,6 +3,11 @@
 This file holds the details of the 18+ area. The public README only says "🔞 ***".
 The bot never generates sexual content itself. Images only come from the image sources the website already offered (the website keeps its filters, forced blacklist and API keys). Minors are never involved: every member without website "Verified 18+" is excluded everywhere.
 
+### Unreleased – 🔞 Log in plain text in age-restricted channels (owner, 2026-12-20)
+
+- `siteapi` action `log` (`sitemod.js` → `siteLog`): the website may add a `klartext` part to each 18+ entry. The bot posts it as real text **only** when the request is a 18+ send (`nsfw: true`) and the target channel is confirmed age-restricted by a live `GET /channels/<id>` at send time. Otherwise the entry stays „🔞 ***“; a channel without the flag is refused (`kanal_nicht_18`, nothing posted); a failing channel check is an error (nothing posted, the website retries). `klartext` is dropped for every normal stream.
+- Tests: `test/banlog.test.js` (real text, digest, masked without `klartext`, lost flag, failed check, normal stream).
+
 ### 2.18.0 – 🔞 Telegram: 18+ groups only by invitation through the website (owner, 2026-12-20)
 
 - **Join requests only:** the 18+ groups (`TELEGRAM_ADULT_CHATS`) use invite links with *join request* (`creates_join_request`). The bot handles every `chat_join_request` in `adult.js` (`tgJoinRequest`; `telegram.js` only executes via `tgBind`) and asks the website (`telegram.join18`, signed): linked GhostID, Verified 18+, not banned, panic off and an **active per-person unlock** created on the website's 18+ side (1–24 h). Approve only on `approve: true`; otherwise decline and send the person a short neutral reason. Website unreachable / no site connection / own red light or safeword / bot account → decline (fail closed). Requests from other groups are never touched. Chosen over one-time invite links because the bot sees who joins and checks that person at that moment; a forwarded link alone gets nobody in.
