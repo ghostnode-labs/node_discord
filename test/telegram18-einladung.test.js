@@ -21,6 +21,7 @@ function world() {
     const site = { call: async (a, d) => {
         calls.push([a, d]);
         if (web.fail) throw new Error('Webseite nicht erreichbar.');
+        if (web.slow && a === 'telegram.members18') await web.slow;
         if (a === 'nsfw_state') return { on: !web.panic };
         if (a === 'telegram.join18') { if (web.panic) return { approve: false, reason: 'panik' }; const y = web.allowed.has(String(d.tg_id)); return { approve: y, reason: y ? '' : 'freischaltung', text: y ? '' : 'Keine aktive Freischaltung.' }; }
         if (a === 'telegram.members18') { if (web.bad) return { nope: 1 }; return { keep: web.panic ? [] : d.ids.filter(x => web.allowed.has(String(x))), panic: web.panic }; }
@@ -38,7 +39,7 @@ function world() {
     const bot = telegram.create({ cfg: { token: TOKEN }, fetchFn, site, platform: pl, adult: A, log: () => {}, sleep: async () => {}, now: () => 1e12 });
     const req = (from, chat = { id: GRP, type: 'supergroup', title: 'Ü18' }) => bot._t.handle([{ update_id: 1, chat_join_request: { chat, from: { id: from, is_bot: false, first_name: 'X' }, user_chat_id: from, date: 1 } }]);
     const m = name => tcalls.filter(c => c[0] === name);
-    return { A, web, calls, tcalls, bot, req, m };
+    return { A, store, web, calls, tcalls, bot, req, m };
 }
 
 test('Telegram 🔞 Einladung: Anfrage mit Freischaltung → angenommen und gemerkt', async () => {
@@ -140,4 +141,55 @@ test('Telegram 🔞 Einladung: Zeitsteuerung gleicht höchstens alle 5 Minuten a
     await w.A.tick(t0); assert.strictEqual(n(), 1);
     await w.A.tick(t0 + 60000); assert.strictEqual(n(), 1);
     await w.A.tick(t0 + 5 * 60000); assert.strictEqual(n(), 2);
+});
+
+test('Telegram 🔞 Einladung: Annahme während eines laufenden Abgleichs wird nicht mit entfernt', async () => {
+    const w = world();
+    w.web.allowed.add('333');
+    await w.req(OK);
+    let release; w.web.slow = new Promise(r => { release = r; });
+    const rec = w.A.tgReconcile('Test');   // fragt nur OK ab und wartet
+    w.web.slow = null;
+    await w.req(333);                      // währenddessen angenommen
+    w.web.allowed.delete('333');           // spätere Antwort kennt 333 nicht – darf trotzdem nicht entfernt werden (nicht geprüft)
+    release();
+    const r = await rec;
+    assert.deepStrictEqual(r, { checked: 1, removed: 0 });
+    assert.strictEqual(w.m('banChatMember').length, 0);
+    assert.ok(w.A._test.tgs().members[String(GRP)]['333']);
+    assert.strictEqual((await w.A.tgReconcile('Test')).removed, 1);   // nächster Abgleich prüft 333
+});
+
+test('Telegram 🔞 Einladung: kaputte telegram18.json → Kopie behalten, ungültige Einträge nie benutzt', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gn-tg18k-'));
+    const file = path.join(dir, 'telegram18.json');
+    fs.writeFileSync(file, '{kaputt');
+    const logs = [];
+    adultMod.create({ rest: async () => ({}), log: (...a) => logs.push(a.join(' ')), store: new Store(dir), site: null, botId: () => 'BOT', telegramAdultChats: String(GRP), tgFile: file });
+    assert.ok(fs.readdirSync(dir).some(f => f.startsWith('telegram18.json.kaputt-')));
+    assert.ok(logs.some(l => /unlesbar/.test(l)));
+    fs.writeFileSync(file, JSON.stringify({ members: { [String(GRP)]: { '0': 1, abc: 1, [String(OK)]: 1 }, x: { [String(OK)]: 1 }, '-5': 'str' } }));
+    const A = adultMod.create({ rest: async () => ({}), log: () => {}, store: new Store(dir), site: null, botId: () => 'BOT', telegramAdultChats: String(GRP), tgFile: file });
+    assert.deepStrictEqual(A._test.tgs().members, { [String(GRP)]: { [String(OK)]: 1 } });
+});
+
+test('Telegram 🔞 Einladung: Admins werden beim Abgleich nicht entfernt und vergessen', async () => {
+    const w = world();
+    w.web.allowed.add(String(ADMIN));
+    await w.req(ADMIN);
+    w.web.allowed.delete(String(ADMIN));
+    await w.A.tgReconcile('Test');
+    assert.strictEqual(w.m('banChatMember').length, 0);
+    assert.ok(!(w.A._test.tgs().members[String(GRP)] || {})[String(ADMIN)]);
+});
+
+test('Telegram 🔞 Einladung: Ampel rot derselben Person auf Discord stoppt auch den Beitritt', async () => {
+    const w = world();
+    const G = '111111111111111111', DID = '700000000000000005';
+    w.A._test.tgvcache.set(String(OK), { at: Date.now(), v: { ok: true, linked: true, discord: DID } });
+    const a = w.A.cfg(G); a.lights[DID] = 'rot'; w.store.save(G);
+    await w.req(OK);
+    assert.strictEqual(w.m('approveChatJoinRequest').length, 0);
+    assert.strictEqual(w.m('declineChatJoinRequest').length, 1);
+    assert.ok(!w.calls.some(c => c[0] === 'telegram.join18'));
 });

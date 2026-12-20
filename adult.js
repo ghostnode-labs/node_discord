@@ -418,8 +418,27 @@ function create(core) {
     const tgList = [...new Set(String(core.telegramAdultChats || '').split(/[,\s]+/).map(x => x.trim().toLowerCase()).filter(Boolean))];
     const TG_ID = /^[1-9]\d{0,19}$/;
     let tgs = { lights: {}, safe: {}, members: {}, audit: [] };
-    try { if (core.tgFile) tgs = Object.assign(tgs, JSON.parse(require('fs').readFileSync(core.tgFile, 'utf8')) || {}); } catch (e) { /* neu */ }
+    if (core.tgFile) {
+        const fs = require('fs');
+        let raw = null;
+        try { raw = fs.readFileSync(core.tgFile, 'utf8'); } catch (e) { /* neu */ }
+        if (raw !== null) {
+            try { const j = JSON.parse(raw); if (j && typeof j === 'object' && !Array.isArray(j)) tgs = Object.assign(tgs, j); else throw new Error('kein Objekt'); }
+            catch (e) {
+                // kaputte Datei: Kopie behalten (sonst überschreibt das nächste Speichern sie) und laut melden – die gemerkten Mitglieder
+                // der 18+-Gruppen sind dann unbekannt; wer in einer Gruppe schreibt oder beitritt, wird neu geprüft (tgSeen)
+                try { fs.copyFileSync(core.tgFile, core.tgFile + '.kaputt-' + Date.now()); } catch (e2) { /* egal */ }
+                (log || (() => {}))('Telegram-18+-Daten unlesbar – Kopie behalten, Mitglieder neu erfassen:', e.message);
+            }
+        }
+    }
     for (const k of ['lights', 'safe', 'members']) if (!tgs[k] || typeof tgs[k] !== 'object' || Array.isArray(tgs[k])) tgs[k] = {};
+    // nur gültige Gruppen-/Telegram-IDs übernehmen (kaputte Einträge nie als Ziel für ban/unban benutzen)
+    for (const [cid, m] of Object.entries(tgs.members)) {
+        if (!/^-?\d{1,20}$/.test(cid) || !m || typeof m !== 'object' || Array.isArray(m)) { delete tgs.members[cid]; continue; }
+        for (const tid of Object.keys(m)) if (!/^[1-9]\d{0,19}$/.test(tid)) delete m[tid];
+        if (!Object.keys(m).length) delete tgs.members[cid];
+    }
     if (!Array.isArray(tgs.audit)) tgs.audit = [];
     let tgTimer = null;
     function tgFlush() {
@@ -457,6 +476,8 @@ function create(core) {
         if (discord) for (const gid of store.guilds()) { const d = store.get(gid); if (d.adult) { const p = paused(cfg(gid), discord); if (p) return p; } }
         return '';
     }
+    /** Discord-ID derselben Person (aus der letzten verify18-Antwort), damit Ampel rot/Safeword auf Discord auch Beitritte stoppt */
+    const tgDiscordOf = tid => { const c = tgvcache.get(String(tid)); return (c && c.v && c.v.discord) || ''; };
     const TG_LINK_HINT = '🔞 Dafür muss dein Telegram-Konto mit einer GhostID mit **Verified 18+** (NSFW an) verknüpft sein – auf der GhostNode-Webseite mit „Mit Telegram anmelden“ verknüpfen.';
     /**
      * Das Tor für Telegram. ctx = { chat: {id, type, username}, user: Telegram-Nutzer-ID }.
@@ -517,7 +538,8 @@ function create(core) {
     function tgForget(chatId, tid) { const m = tgs.members[String(chatId)]; if (m && m[String(tid)]) { delete m[String(tid)]; if (!Object.keys(m).length) delete tgs.members[String(chatId)]; tgSave(); } }
     async function tgRemove(chatId, tid, why) {
         if (!tgApi) return false;
-        try { if (await tgApi.isAdmin(chatId, tid)) { log('Telegram 18+: Admin/Ersteller wird nicht entfernt (' + why + ')'); return false; } } catch (e) { /* unten versuchen */ }
+        // Admins/Ersteller: nie entfernen und vergessen (sonst bei jedem Abgleich erneut gefragt); wird jemand zurückgestuft, meldet chat_member ihn neu (tgSeen)
+        try { if (await tgApi.isAdmin(chatId, tid)) { tgForget(chatId, tid); log('Telegram 18+: Admin/Ersteller wird nicht entfernt (' + why + ')'); return false; } } catch (e) { /* unten versuchen */ }
         try { await tgApi.remove(chatId, tid); tgForget(chatId, tid); tgAudit('Telegram 18+: entfernt (' + why + ')'); return true; }
         catch (e) { log('Telegram 18+: Entfernen fehlgeschlagen:', e.message); return false; }
     }
@@ -544,8 +566,10 @@ function create(core) {
                 if (!r || !Array.isArray(r.keep)) { log('Telegram 18+: Abgleich – unklare Antwort, niemand wird entfernt'); return { checked: 0, removed: 0, error: 'unklare Antwort' }; }
                 for (const k of r.keep) keep.add(String(k));
             }
+            // nur die geprüften IDs: wer während der Abfrage neu angenommen wurde, ist nicht in ids und bleibt bis zum nächsten Abgleich
+            const checked = new Set(ids);
             let removed = 0;
-            for (const [cid, m] of Object.entries(tgs.members)) for (const tid of Object.keys(m)) if (!keep.has(tid) && await tgRemove(cid, tid, why)) removed++;
+            for (const [cid, m] of Object.entries(tgs.members)) for (const tid of Object.keys(m)) if (checked.has(tid) && !keep.has(tid) && await tgRemove(cid, tid, why)) removed++;
             return { checked: ids.length, removed };
         })();
         try { return await tgSyncing; } finally { tgSyncing = null; }
@@ -559,7 +583,7 @@ function create(core) {
         const cid = req.chat.id, tid = String(req.from.id || '');
         let ok = false, why = '';
         if (req.from.is_bot || !TG_ID.test(tid)) why = 'Bots und unbekannte Konten werden nicht aufgenommen.';
-        else if (tgPaused(tid, '')) why = tgPaused(tid, '');
+        else if (tgPaused(tid, tgDiscordOf(tid))) why = tgPaused(tid, tgDiscordOf(tid));
         else if (!site()) why = 'GhostNode-Webseite nicht verbunden – Beitritt gerade nicht möglich.';
         else {
             try {
