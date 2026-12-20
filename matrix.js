@@ -45,6 +45,7 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
         const j = await r.json().catch(() => null);
         if (r.status === 429 && (o.tries || 0) < 3) { await wait(Math.min(Number(j && j.retry_after_ms) || 2000, 30000) + 100); return hs(method, path, body, Object.assign({}, o, { tries: (o.tries || 0) + 1 })); }
         if (!r.ok) throw Object.assign(new Error('Matrix ' + method + ' ' + path.split('?')[0].replace(/\/(![^/]+|%21[^/]+)/g, '/<Raum>') + ': HTTP ' + r.status + (j && j.errcode ? ' ' + j.errcode : '')), { status: r.status, errcode: j && j.errcode });
+        if (j === null) throw Object.assign(new Error('Matrix ' + method + ' ' + path.split('?')[0].replace(/\/(![^/]+|%21[^/]+)/g, '/<Raum>') + ': keine JSON-Antwort – ist MATRIX_HOMESERVER die Adresse des Homeservers (matrix.<domain>, nicht chat.<domain>)?'), { status: r.status });
         return j;
     }
     const rid = id => encodeURIComponent(id);
