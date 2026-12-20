@@ -3,7 +3,7 @@
 This file holds the details of the 18+ area. The public README only says "🔞 ***".
 The bot never generates sexual content itself. Images only come from the image sources the website already offered (the website keeps its filters, forced blacklist and API keys). Minors are never involved: every member without website "Verified 18+" is excluded everywhere.
 
-### Unreleased – 🔞 Log in plain text in age-restricted channels (owner, 2026-12-20)
+### 2.18.1 – 🔞 Log in plain text in age-restricted channels (owner, 2026-12-20)
 
 - `siteapi` action `log` (`sitemod.js` → `siteLog`): the website may add a `klartext` part to each 18+ entry. The bot posts it as real text **only** when the request is a 18+ send (`nsfw: true`) and the target channel is confirmed age-restricted by a live `GET /channels/<id>` at send time. Otherwise the entry stays „🔞 ***“; a channel without the flag is refused (`kanal_nicht_18`, nothing posted); a failing channel check is an error (nothing posted, the website retries). `klartext` is dropped for every normal stream.
 - Review (2026-12-20): real text also needs 18+ to be on (website panic state from `adult.siteState()`, set at once by `nsfw_off`; check failing → masked). The "real text" mark is an internal symbol, so a `clear` field in the request can never lift the mask. The website sends `detail` only for checked actions (never proof notes, ID-check reasons, application answers or reporter IDs), drops queued 18+ entries on panic and when the 18+ channel changes, and only a 🔞 18+ moderator can pick the channel.

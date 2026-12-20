@@ -161,6 +161,10 @@ The image is Node.js 22, and no npm packages are installed. The console shows `W
   - *no "Manage Server" right* → you need "Manage Server", "Administrator" or be the owner.
   After inviting the bot or changing roles, click **⟳ Server neu prüfen** – no new sign-in needed.
 
+### New in 2.18.1
+- Website log: 🔞 *** (details in CHANGELOG-NSFW.md).
+- Website log: a request can no longer lift the masking of protected log lines.
+
 ### New in 2.18.0
 - Telegram: 🔞 *** (details in CHANGELOG-NSFW.md).
 - Telegram: accounts are linked only through the website (GhostID → "Login with Telegram"); the bot has no own link command any more.
