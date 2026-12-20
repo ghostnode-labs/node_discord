@@ -467,6 +467,7 @@ function create(core) {
             case 'import': return importSite(b.data || {}, b.by);
             case 'ban': return SM.siteBan(b);     // 2.11: Bann/Entbannen von der Webseite (nur GhostNode-Banne)
             case 'log': return SM.siteLog(b);     // 2.11: Audit/Ereignisse in einen Kanal (18+ nur maskiert, nur altersbeschränkt)
+            case 'tg18_sync': { const r = await adult().tgReconcile('Webseite'); return Object.assign({ ok: true }, r); }   // 🔞 *** Telegram: sofort abgleichen
             case 'nsfw_off': { const n = await adult().sitePanic(); const p = pauseAdult(); return { ok: true, roles: n, paused: p }; }
         }
         throw new Error('Unbekannte Aktion.');

@@ -6,12 +6,13 @@
  *
  * Gruppen/Supergruppen werden vor dem Antworten bei der Webseite geprüft (signierte Schnittstelle siteapi.js, Aktion „telegram.chat_allowed“;
  * nur „allowed: true“ erlaubt – Fehler/unbekannt = nein, fail closed). Eindeutiges Nein → Gruppe wird verlassen. Direktnachrichten brauchen keine
- * Prüfung (Weißliste harmloser Befehle, siehe platform.js). Kanäle werden ignoriert. 🔞-Befehle (adult.js) gibt es auf Telegram nicht.
+ * Prüfung (Weißliste harmloser Befehle, siehe platform.js). Kanäle werden ignoriert.
+ * 🔞 *** (Details: CHANGELOG-NSFW.md): diese Befehle laufen ausschließlich durch das Tor in adult.js (tgKnows/tgRun) – hier keine eigene Prüfung.
  * Geschrieben nach https://core.telegram.org/bots/api, eigener Code.
  */
-const { split, TTL, MAX_AGE } = require('./platform');
+const { split, render, TTL, MAX_AGE } = require('./platform');
 
-function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now }) {
+function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, sleep, now }) {
     const f = fetchFn || ((u, o) => fetch(u, o));
     const wait = sleep || (ms => new Promise(r => setTimeout(r, ms)));
     const clock = now || (() => Date.now());
@@ -87,6 +88,12 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
         if (!r) return;
         if (r[2] && botName && r[2].toLowerCase() !== botName.toLowerCase()) return;   // gilt einem anderen Bot
         const room = 'telegram:' + m.chat.id;
+        if (adult && adult.tgKnows(r[1])) {   // 🔞 *** / Ampel / Safeword: nur über adult.js
+            if (!(await chatOk(m.chat)).ok) return;
+            const res = await adult.tgRun(r[1], r[3] || '', { chat: m.chat, user: String(m.from.id), userName: String(m.from.username || '') });
+            if (res) { const o = render(res); await send(m.chat, o.text, o.html, m.message_id); }
+            return;
+        }
         if (!platform.knows(room, r[1])) return;
         if (!(await chatOk(m.chat)).ok) return;
         chats.add(String(m.chat.id)); st.chats = chats.size;
@@ -97,7 +104,14 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
     async function handle(updates) {
         for (const u of updates) {
             offset = Math.max(offset, Number(u.update_id) + 1);
+            // 🔞 *** Beitrittsanfragen und Mitglieder der 18+-Gruppen: entschieden wird nur in adult.js (Webseite fragen), hier nur ausgeführt
+            if (adult && u.chat_join_request) { await adult.tgJoinRequest(u.chat_join_request).catch(e => log('Telegram: Beitrittsanfrage:', e.message)); continue; }
+            if (adult && u.chat_member) { await adult.tgMemberUpdate(u.chat_member).catch(e => log('Telegram: Mitglied:', e.message)); continue; }
             if (!u.message) continue;
+            if (adult && u.message.chat && adult.tgChatOk(u.message.chat)) {
+                const who = [u.message.from].concat(Array.isArray(u.message.new_chat_members) ? u.message.new_chat_members : []).filter(Boolean);
+                for (const p of who) await adult.tgSeen(u.message.chat, p).catch(e => log('Telegram: Mitglied:', e.message));
+            }
             if (active >= 8) { log('Telegram: zu viele Befehle gleichzeitig – übersprungen'); continue; }
             active++; onMessage(u.message).catch(e => log('Telegram: Befehl:', e.message)).finally(() => { active--; });
         }
@@ -105,7 +119,7 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
     async function loop() {
         while (!stopped) {
             try {
-                const ups = await call('getUpdates', { offset: offset || undefined, timeout: 30, allowed_updates: ['message'] }, { timeout: 45000 });
+                const ups = await call('getUpdates', { offset: offset || undefined, timeout: 30, allowed_updates: ['message', 'chat_join_request', 'chat_member'] }, { timeout: 45000 });
                 st.connected = true; st.lastError = ''; st.lastPoll = clock(); backoff = 1000;
                 await handle(ups || []);
             } catch (e) {
@@ -129,11 +143,27 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
                 }
             }
             log('Telegram verbunden als', st.user);
-            await call('setMyCommands', { commands: platform.describe().map(([c, d]) => ({ command: c, description: d.slice(0, 250) })).concat([{ command: 'befehl', description: 'Eigene Befehle dieses Chats verwalten' }]) }).catch(e => log('Telegram: Befehlsliste:', e.message));
+            const base = platform.describe().map(([c, d]) => ({ command: c, description: d.slice(0, 250) })).concat([{ command: 'befehl', description: 'Eigene Befehle dieses Chats verwalten' }]);
+            const ac = adult ? adult.TG_COMMANDS : {}, pick = f => Object.keys(ac).filter(f).map(c => ({ command: c, description: ac[c].desc.slice(0, 250) }));
+            await call('setMyCommands', { commands: base.concat(pick(c => c === 'safeword')) }).catch(e => log('Telegram: Befehlsliste:', e.message));
+            // 🔞 *** nur in den freigegebenen Gruppen in der Befehlsliste (Telegram-Bereich „chat“) – nie global, nie in Direktnachrichten
+            for (const id of adult ? adult.tgChats() : []) await call('setMyCommands', { commands: base.concat(pick(() => true)), scope: { type: 'chat', chat_id: /^-?\d+$/.test(id) ? Number(id) : id } }).catch(e => log('Telegram: Befehlsliste (Gruppe):', e.message));
             await loop();
         })().catch(e => log('Telegram: beendet:', e.message));
         return running;
     }
+    // 🔞 *** Ausführung für adult.js (Beitrittsanfragen, Entfernen aus den 18+-Gruppen) – nur Telegram-Aufrufe, keine Entscheidung
+    const cid = c => (/^-?\d+$/.test(String(c)) ? Number(c) : c);
+    if (adult && adult.tgBind) adult.tgBind({
+        approve: (c, u) => call('approveChatJoinRequest', { chat_id: cid(c), user_id: Number(u) }),
+        decline: (c, u) => call('declineChatJoinRequest', { chat_id: cid(c), user_id: Number(u) }),
+        async remove(c, u) {   // ban + sofort unban: raus, aber eine neue Beitrittsanfrage geht später wieder
+            await call('banChatMember', { chat_id: cid(c), user_id: Number(u), revoke_messages: false });
+            await call('unbanChatMember', { chat_id: cid(c), user_id: Number(u), only_if_banned: true });
+        },
+        dm: (chatId, text) => call('sendMessage', { chat_id: cid(chatId), text: String(text).slice(0, 1000), link_preview_options: { is_disabled: true } }),
+        async isAdmin(c, u) { const m = await call('getChatMember', { chat_id: cid(c), user_id: Number(u) }); return !!m && (m.status === 'creator' || m.status === 'administrator'); },
+    });
     return { enabled: true, start, stop() { stopped = true; }, status: () => Object.assign({}, st), _t: { onMessage, chatOk, handle, call, cache, setName(n) { botName = n; } } };
 }
 

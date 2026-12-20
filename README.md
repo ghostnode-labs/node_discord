@@ -94,6 +94,7 @@ Every change on `main` is tested and published as a ZIP: **[latest release](http
 | `HYPERATE_RELAY` | no | HypeRate relay (default `https://hr.ghostnode-labs.dev`) |
 | `MATRIX_HOMESERVER`, `MATRIX_TOKEN`, `MATRIX_ALLOWED_ROOMS` | no | GhostChat (Matrix) – see "New in 2.16.0"; off unless homeserver and token are set |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_CHATS` | no | Telegram – off unless the token is set |
+| `TELEGRAM_ADULT_CHATS` | no | 🔞 *** (empty = off) |
 | `BOT_DATA` | no | folder for server data (default `./data`) |
 | `BOT_SSO_SECRET` | for dashboard (recommended) | sign-in through the GhostNode dashboard (`botdash.php` on the website): same key as generated there, at least 32 characters (store as secret); no OAuth2 redirect needed |
 | `DISCORD_CLIENT_SECRET` | for dashboard (alternative) | OAuth2 client secret (store as secret) |
@@ -177,7 +178,7 @@ The image is Node.js 22, and no npm packages are installed. The console shows `W
     - `MATRIX_ALLOWED_ROOMS` – optional, comma-separated room IDs/aliases; empty = every room that passes the checks below
     - Unencrypted rooms only; invites to encrypted rooms are declined (log hint), encrypted rooms are never served.
     - **🔞 protection (fail closed):** the bot never joins or answers in a room that has the room state `dev.ghostnode-labs.adult` (empty state key, any content), or that the website does not explicitly allow (signed `botapi.php` action `matrix.room_allowed`, only `allowed: true` passes). Any error or unknown answer counts as "no". Rooms that clearly fail are left; invites are declined. Needs `BOT_SSO_SECRET` (same as the website link) – without it the bot refuses all rooms.
-  - **Telegram** – `telegram.js`, Bot API via `fetch` (`getUpdates` long-polling, `sendMessage`). Create the bot with **@BotFather** (`/newbot`), then set `TELEGRAM_BOT_TOKEN` (secret). Optional: `TELEGRAM_ALLOWED_CHATS` (comma-separated chat IDs or `@names`), `TELEGRAM_API` (tests only). In groups the bot first asks the website (`telegram.chat_allowed`, fail closed; clear "no" = the bot leaves the group); direct messages and channels: DMs work, channels are ignored. There are no 🔞 commands on Telegram.
+  - **Telegram** – `telegram.js`, Bot API via `fetch` (`getUpdates` long-polling, `sendMessage`). Create the bot with **@BotFather** (`/newbot`), then set `TELEGRAM_BOT_TOKEN` (secret). Optional: `TELEGRAM_ALLOWED_CHATS` (comma-separated chat IDs or `@names`), `TELEGRAM_API` (tests only). In groups the bot first asks the website (`telegram.chat_allowed`, fail closed; clear "no" = the bot leaves the group); direct messages and channels: DMs work, channels are ignored. 🔞 *** (details in `CHANGELOG-NSFW.md`).
   - Dashboard: new card **🌐 Plattformen** on the overview (Discord / GhostChat / Telegram: aus / verbunden / getrennt); `/health` lists the same states.
 
 ### New in 2.15.0
