@@ -144,12 +144,18 @@ function create(core) {
             }
             return;
         }
+        // Ende nur einmal und nur für den Titel, der wirklich noch läuft: sonst überspringt ein zweites oder spätes Ereignis den nächsten
+        const over = () => {
+            const no = m.track && m.track.userData && m.track.userData.gnNo;
+            if (!s.cur || (s.live !== undefined && s.live !== s.cur) || (no && no !== s.playNo)) return false;   // null = schon beendet oder noch in Prüfung
+            s.live = null; return true;
+        };
         if (m.type === 'TrackStartEvent' && s.resume) { s.resume = false; return; }   // fortgesetzter Titel: keine neue „Jetzt läuft“-Nachricht
         switch (m.type) {
             case 'TrackStartEvent': s.pos = 0; s.posAt = Date.now(); s.paused = false; clearTimeout(s.idle); s.idle = null; if (cfg(s.gid).announce) await nowPlaying(s).catch(() => {}); return;
             case 'TrackEndEvent':
                 if (m.reason === 'replaced' || m.reason === 'cleanup') return;
-                if (m.reason === 'stopped' && !s.cur) return;
+                if (!over()) return;
                 if (m.reason === 'loadFailed') return failed(s);
                 return next(s, false);
             case 'TrackExceptionEvent': {
@@ -158,7 +164,7 @@ function create(core) {
                 s.fails = (s.fails || 0) + 1; s.lastErr = msg;
                 return;
             }
-            case 'TrackStuckEvent': return next(s, true);
+            case 'TrackStuckEvent': return over() ? next(s, true) : undefined;
             case 'WebSocketClosedEvent':
                 if ([4014, 4006, 4009].includes(m.code)) { log('Musik: Sprachverbindung getrennt (' + m.code + ')', s.gid); if (m.code === 4014) await cleanup(s, false); }
                 return;
@@ -231,6 +237,8 @@ function create(core) {
         try { return await fn(); } finally { for (const [k] of keys) { const n = busy.get(k) - 1; if (n > 0) busy.set(k, n); else busy.delete(k); } }
     }
     const voiceData = s => ({ token: s.voice.token, endpoint: s.voice.endpoint, sessionId: s.voice.sessionId, channelId: s.voice.channelId });
+    /** Titel-Angabe an Lavalink mit laufender Nummer: die Ereignisse tragen sie zurück (over) */
+    const playing = (s, t) => ({ encoded: t.encoded, userData: { gnNo: s.playNo = (s.playNo || 0) + 1 } });
     async function restore(s) {
         const t = s.cur;
         await player(s.gid, { voice: voiceData(s) });   // zuerst die Sprachverbindung: auch der nächste Titel braucht sie
@@ -239,7 +247,7 @@ function create(core) {
         if (!still(s, t)) return;
         if (!ok) return skipped(s, t, next);
         s.live = t;
-        await player(s.gid, { track: { encoded: s.cur.encoded }, position: s.pos, paused: s.paused, volume: s.volume || cfg(s.gid).volume, filters: EFFECTS[s.effect] ? EFFECTS[s.effect].f : {} });
+        await player(s.gid, { track: playing(s, s.cur), position: s.pos, paused: s.paused, volume: s.volume || cfg(s.gid).volume, filters: EFFECTS[s.effect] ? EFFECTS[s.effect].f : {} });
     }
 
     // ---------------- Sprachkanal ----------------
@@ -250,7 +258,12 @@ function create(core) {
         const s = S.get(v.guild_id);
         if (v.user_id === String(core.botId())) {
             if (!s) return;
-            if (!v.channel_id) { if (s.joined && !s.joining) cleanup(s, false).catch(() => {}); return; }   // während eines neuen Beitritts gehört das zum vorigen Verlassen
+            if (!v.channel_id) {
+                // Solange für diesen Beitritt noch kein eigener Kanal-Zustand da ist, gehört „verlassen“ zum vorigen Kanal; danach ist es echt (Rauswurf)
+                if (s.joined && !(s.joining && !s.arrived)) { if (s.joinFail) s.joinFail(); cleanup(s, false).catch(() => {}); }
+                return;
+            }
+            if (v.channel_id === s.vc) s.arrived = true;
             s.vc = v.channel_id; s.voice.sessionId = v.session_id; s.voice.channelId = v.channel_id; pushVoice(s);
         }
         if (s && s.vc) checkAlone(s);
@@ -280,7 +293,7 @@ function create(core) {
         if (s.joining && s.vc === ch) return s.joining;   // gleichzeitig: auf denselben Beitritt warten
         if (s.vc === ch && s.joined && s.voice.pushed) return Promise.resolve();
         if (s.joinFail) s.joinFail();
-        s.joinNo++; s.joined = true; s.vc = ch;
+        s.joinNo++; s.joined = true; s.vc = ch; s.arrived = false;
         const no = () => new Error('Sprachkanal: keine Antwort von Discord (Rechte „Verbinden“/„Sprechen“?).');
         const p = new Promise((res, rej) => {
             const done = () => { clearTimeout(timer); s.joining = s.joinFail = null; };
@@ -364,9 +377,9 @@ function create(core) {
             try {
                 if (out !== 'weg' && s.joined && sid) {
                     const vol = s.volume || cfg(gid).volume, filters = EFFECTS[s.effect] ? EFFECTS[s.effect].f : {};
-                    if (had && s.cur === had.track) {   // Musik an derselben Stelle fortsetzen (Live-Streams ohne Sprung)
+                    if (had && s.cur === had.track && s.live === had.track) {   // Musik an derselben Stelle fortsetzen (Live-Streams ohne Sprung)
                         s.resume = true; s.pos = had.pos; s.posAt = Date.now(); s.paused = had.paused;
-                        await player(gid, Object.assign({ track: { encoded: s.cur.encoded }, paused: had.paused, volume: vol, filters }, s.cur.length && s.cur.seek ? { position: Math.round(had.pos) } : {}));
+                        await player(gid, Object.assign({ track: playing(s, s.cur), paused: had.paused, volume: vol, filters }, s.cur.length && s.cur.seek ? { position: Math.round(had.pos) } : {}));
                     } else await player(gid, { track: { encoded: null }, volume: vol, filters });
                 }
             } catch (e) { log('Musik fortsetzen:', e.message); s.resume = false; }
@@ -407,14 +420,14 @@ function create(core) {
     }
     async function start(s, t) {
         await quiet(s);
-        s.resume = false;
+        s.resume = false; s.live = null;
         s.cur = t; s.pos = 0; s.posAt = Date.now(); s.paused = false;
         const no = s.no = (s.no || 0) + 1, ok = await trackOk(t);
         await quiet(s);
         if (!still(s, t) || s.no !== no) return;
         if (!ok) return skipped(s, t, advance);
         s.live = t;   // ab hier darf eine Ansage diesen Titel fortsetzen (vorher ist er nicht geprüft bzw. nicht gestartet)
-        await player(s.gid, { track: { encoded: t.encoded }, paused: false, volume: s.volume || cfg(s.gid).volume, filters: EFFECTS[s.effect] ? EFFECTS[s.effect].f : {} });
+        await player(s.gid, { track: playing(s, t), paused: false, volume: s.volume || cfg(s.gid).volume, filters: EFFECTS[s.effect] ? EFFECTS[s.effect].f : {} });
     }
     // Titelwechsel je Server nacheinander: sonst starten zwei gleichzeitige Aufrufe zwei Titel und einer geht verloren
     const serial = (s, fn) => { const run = s.chain.then(fn); s.chain = run.then(() => {}, () => {}); return run; };

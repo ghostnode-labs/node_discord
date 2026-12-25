@@ -199,7 +199,7 @@ test('Vorlesen: Nachricht → übersetzt, gesprochen, über 127.0.0.1 abgespielt
         h.on(); await ask(h, '7', 'de-en'); await ask(h, '8', 'de-de');
         await h.F.onMessage(h.msg('7', 'Hallo <@8> schau https://x.de', { mentions: [{ id: '8', username: 'ben', member: { nick: 'Ben' } }] }));
         await wait(() => h.L.fetched.length === 1);
-        await wait(() => h.L.patches().some(p => p.track && p.track.userData));
+        await wait(() => h.L.patches().some(p => p.track && p.track.userData && p.track.userData.gnTts));
         assert.deepStrictEqual([h.S.translated[0].q, h.S.translated[0].source, h.S.translated[0].target], ['Hallo Ben schau Link', 'de', 'en']);
         assert.deepStrictEqual(h.S.spoken[0], { lang: 'en', text: 'Anna says: [en] Hallo Ben schau Link' });
         const f = h.L.fetched[0];
@@ -403,7 +403,7 @@ test('Vorlesen: schläft ein Dienst, warten Befehle auf den Start und die letzte
 });
 
 // ---------------- Nacharbeit nach der Prüfung ----------------
-const played = h => h.L.patches().some(p => p.track && p.track.userData);
+const played = h => h.L.patches().some(p => p.track && p.track.userData && p.track.userData.gnTts);
 const title = h => { const s = h.M._test.st('G'); return { cur: s.cur && s.cur.title, wait: s.queue.map(t => t.title) }; };
 
 test('Vorlesen: Löschen, Skip, Stopp, Verlassen, Timeout noch während Lavalink lädt → nicht abgespielt', async () => {
@@ -549,7 +549,7 @@ function slowCheck() {
     const gate = () => new Promise((res, rej) => { g.wait = () => (g.ok ? res() : rej(Object.assign(new Error('gesperrt'), { blocked: true }))); });
     return { g, netsafe: { target: async u => u, check: gate } };
 }
-const songs = h => h.L.patches().filter(p => p.track && p.track.encoded && !p.track.userData);
+const songs = h => h.L.patches().filter(p => p.track && p.track.encoded && !(p.track.userData && p.track.userData.gnTts));
 
 test('Musik: die Link-Prüfung eines Titels endet während einer Ansage – die Ansage wird nicht abgeschnitten (start und restore)', async () => {
     for (const where of ['start', 'restore']) {
@@ -591,6 +591,49 @@ test('Musik: ein noch nicht geprüfter Titel wird nach einer Ansage nicht gestar
         const q = h.M.H.play(h.it('7'), { suche: 'gut' });
         await wait(() => c.g.wait, 2000); c.g.wait(); await q; await sleep(50);
         assert.strictEqual(songs(h).length, 1);
+    } finally { h.close(); }
+});
+
+test('Musik: Rauswurf während des Beitritts zählt, sobald der eigene Kanal-Zustand da war', async () => {
+    for (const own of [false, true]) {
+        const h = await setup();
+        try {
+            h.on();
+            h.M.onVoiceServer = () => {};                       // der Beitritt bleibt offen
+            const real = h.M.onVoiceServer;
+            const p = h.M.acquire('G', 'V').then(() => 'ok', () => 'abgelehnt');
+            if (own) await sleep(40);                           // eigener Zustand ist angekommen
+            h.M.onVoiceState({ guild_id: 'G', user_id: '42', channel_id: null });
+            await sleep(30);
+            // ohne eigenen Zustand gehört das „verlassen“ noch zum vorigen Kanal; danach ist es ein Rauswurf
+            assert.strictEqual(h.M.channelOf('G'), own ? '' : 'V', String(own));
+            if (own) assert.strictEqual(await Promise.race([p, sleep(1000).then(() => 'hängt')]), 'abgelehnt');
+            assert.ok(real);
+        } finally { h.close(); }
+    }
+});
+
+test('Musik: ein zweites oder verspätetes Ende-Ereignis überspringt keinen Titel', async () => {
+    const h = await setup();
+    try {
+        for (const q of ['eins', 'zwei', 'drei', 'vier']) await h.M.H.play(h.it('7'), { suche: q });
+        const started = () => h.L.patches().filter(p => p.track && p.track.encoded);
+        const end = (track, extra = {}) => h.L.push(Object.assign({ op: 'event', type: 'TrackEndEvent', guildId: 'G', reason: 'finished', track }, extra));
+        const first = started()[0].track;
+        end(first); end(first);                                // doppelt, direkt hintereinander
+        await sleep(80);
+        assert.strictEqual(started().length, 2);
+        end(first);                                            // verspätet: gehört nicht mehr zum laufenden Titel
+        await sleep(60);
+        assert.strictEqual(started().length, 2);
+        const second = started()[1].track;
+        h.L.push({ op: 'event', type: 'TrackStuckEvent', guildId: 'G', track: second }); end(second, { reason: 'stopped' });
+        await sleep(80);
+        assert.strictEqual(started().length, 3);
+        assert.deepStrictEqual(h.M.status('G').total, 1);
+        end(started()[2].track);                               // das richtige Ende zählt weiterhin
+        await sleep(60);
+        assert.strictEqual(started().length, 4);
     } finally { h.close(); }
 });
 
