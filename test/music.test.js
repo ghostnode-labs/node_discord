@@ -4,6 +4,7 @@ const assert = require('node:assert');
 const fs = require('fs'), os = require('os'), path = require('path'), http = require('http'), crypto = require('crypto');
 const { Store } = require('../store');
 const music = require('../music');
+const NETZ = { target: async u => u, check: async u => new URL(u) };   // Adressprüfung als Attrappe (echte Prüfung: test/playsafe.test.js)
 
 /** Mini-Lavalink: REST + WebSocket (Textrahmen ohne Maske vom Server) – nur für Tests */
 function fakeLavalink() {
@@ -58,7 +59,7 @@ test('Musik: Sprachkanal → Lavalink, Warteschlange, Titelwechsel, DJ-Rolle, Kn
     const sent = [], voiceCalls = [];
     let M;
     const rest = async (m, route, body) => { sent.push([m, route, body]); return m === 'POST' ? { id: 'np' + sent.length } : null; };
-    M = music.create({ rest, log: () => {}, store, botId: () => '42', url: 'http://127.0.0.1:' + L.srv.address().port, password: 'pw',
+    M = music.create({ netsafe: NETZ, rest, log: () => {}, store, botId: () => '42', url: 'http://127.0.0.1:' + L.srv.address().port, password: 'pw',
         voice: (gid, ch) => { voiceCalls.push([gid, ch]); if (ch) setTimeout(() => { M.onVoiceState({ guild_id: gid, user_id: '42', channel_id: ch, session_id: 'sess' }); M.onVoiceServer({ guild_id: gid, token: 'tok', endpoint: 'ep.discord.media' }); }, 5); } });
     try {
         M.connect();
@@ -122,7 +123,7 @@ test('Musik: YouTube verlangt Anmeldung → SoundCloud-Ersatz, Meldungen gebünd
     const store = new Store(fs.mkdtempSync(path.join(os.tmpdir(), 'gn-mu2-')));
     const sent = []; let M;
     const rest = async (m, route, body) => { sent.push([m, route, body]); return m === 'POST' ? { id: 'n' + sent.length } : null; };
-    M = music.create({ rest, log: () => {}, store, botId: () => '42', url: 'http://127.0.0.1:' + L.srv.address().port, password: 'pw',
+    M = music.create({ netsafe: NETZ, rest, log: () => {}, store, botId: () => '42', url: 'http://127.0.0.1:' + L.srv.address().port, password: 'pw',
         voice: (gid, ch) => { if (ch) setTimeout(() => { M.onVoiceState({ guild_id: gid, user_id: '42', channel_id: ch, session_id: 's' }); M.onVoiceServer({ guild_id: gid, token: 't', endpoint: 'e' }); }, 5); } });
     try {
         M.connect(); await wait(() => L.calls.some(c => c[0] === 'WS')); await wait(() => M.health().online);
@@ -150,7 +151,7 @@ test('Musik: yt-dlp-Ausweichweg vor SoundCloud (nur YouTube-Adressen, Titel blei
     const store = new Store(fs.mkdtempSync(path.join(os.tmpdir(), 'gn-mu3-')));
     const sent = [], asked = []; let M;
     const rest = async (m, route, body) => { sent.push([m, route, body]); return m === 'POST' ? { id: 'n' + sent.length } : null; };
-    M = music.create({ rest, log: () => {}, store, botId: () => '42', url: 'http://127.0.0.1:' + L.srv.address().port, password: 'pw',
+    M = music.create({ netsafe: NETZ, rest, log: () => {}, store, botId: () => '42', url: 'http://127.0.0.1:' + L.srv.address().port, password: 'pw',
         ytdlp: async u => { asked.push(u); return { url: 'https://rr.googlevideo.test/audio?id=1', title: 'x', author: 'y', length: 1 }; },
         voice: (gid, ch) => { if (ch) setTimeout(() => { M.onVoiceState({ guild_id: gid, user_id: '42', channel_id: ch, session_id: 's' }); M.onVoiceServer({ guild_id: gid, token: 't', endpoint: 'e' }); }, 5); } });
     try {
