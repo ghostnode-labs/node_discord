@@ -120,7 +120,7 @@ function create(core) {
         return '';
     }
     function audit(gid, by, what) {
-        const a = cfg(gid); a.audit.unshift({ at: now(), by: String(by || '').slice(0, 80), what: String(what).slice(0, 200) }); a.audit = a.audit.slice(0, 200); store.save(gid);
+        const a = cfg(gid); a.audit.unshift({ at: require('./zeit').stamp(), by: String(by || '').slice(0, 80), what: String(what).slice(0, 200) }); a.audit = a.audit.slice(0, 200); store.save(gid);
     }
     /** gepostete 18+-Nachrichten merken (für „Aufräumen“) */
     function remember(gid, channel, message) { if (!message) return; const a = cfg(gid); a.posts.unshift({ c: String(channel), m: String(message), at: now() }); a.posts = a.posts.slice(0, 500); store.save(gid); }

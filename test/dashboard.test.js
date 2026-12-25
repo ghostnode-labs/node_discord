@@ -83,6 +83,9 @@ test('Dashboard – Discord-Login (state), nur verwaltbare Server mit Bot, CSRF,
         // Datenschutz: Fristen speichern (mit Grenzen), alle Daten eines Mitglieds löschen
         assert.strictEqual((await post('/cfg', { retain_left_days: 14, warn_months: 6 })).status, 200);
         assert.ok(store.get(G).cfg.retain_left_days === 14 && store.get(G).cfg.warn_months === 6);
+        // Fehler mittendrin: nichts gespeichert, auch keine Frist; gleichzeitige Änderung von anderer Stelle bleibt
+        { const vor = JSON.stringify(store.get(G).cfg), lauf = post('/cfg', { goodbye_text: 'neu', automod: { caps: true }, warn_months: 3, welcome_color: 'kaputt' });
+            assert.strictEqual((await lauf).status, 400); assert.strictEqual(JSON.stringify(store.get(G).cfg), vor); }
         for (const bad of [{ retain_left_days: -1 }, { warn_months: 0 }]) assert.strictEqual((await post('/cfg', bad)).status, 400);
         store.get(G).bdays['700000000000000009'] = '01.01';
         assert.strictEqual((await post('/member_delete', { user: '700000000000000009' })).status, 400, 'ohne Bestätigung');

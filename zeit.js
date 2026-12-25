@@ -11,4 +11,8 @@ function createClock(mono = () => performance.now()) {
         now: () => (base === null ? null : Math.round(base + mono())),
     };
 }
-module.exports = { createClock };
+/** eine Uhr für den ganzen Bot: bot.js füttert sie mit jeder Discord-Antwort */
+const uhr = createClock();
+/** Zeitstempel für Einträge, die später nach einer Frist gelöscht werden (gleiche Uhr wie die Prüfung; ohne Discord-Zeit die Systemuhr) */
+const stamp = () => uhr.now() || Date.now();
+module.exports = { createClock, uhr, stamp };

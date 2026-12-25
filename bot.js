@@ -47,7 +47,7 @@ function discordErrDetail(j) {
     const d = j && j.errors ? walk(j.errors, '') : '';
     return d ? ' (' + d + ')' : '';
 }
-const CLOCK = require('./zeit').createClock();   // gesicherte Zeit für Löschfristen (privacy.js)
+const CLOCK = require('./zeit').uhr;   // gesicherte Zeit für Löschfristen (privacy.js)
 async function rest(method, route, body, tries = 0, extra) {
     const r = await fetch(CFG.api + route, { method, headers: Object.assign({ Authorization: 'Bot ' + CFG.token, 'Content-Type': 'application/json', 'User-Agent': 'DiscordBot (ghostnode, 1.0)' }, extra || {}),
         body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(15000) });

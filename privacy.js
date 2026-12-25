@@ -21,7 +21,7 @@ const NO_TIME = 'Die Uhrzeit ist gerade nicht gesichert – bitte in ein paar Mi
 const AUDIT_MONTHS = 12, OLD_LOG_DAYS = 30;
 const RECON_MS = DAY, PAGE = 1000, MAX_PAGES = 100, CHECKS_PER_TICK = 10, RETRY_MS = 3600000;
 const GONE = 'ehemaliges Mitglied';
-const UNKNOWN_MEMBER = 10007;
+const UNKNOWN_MEMBER = 10007, UNKNOWN_GUILD = 10004, MISSING_ACCESS = 50001;
 /** steht für alle gleich in jeder Antwort – sagt nichts darüber, was es im Einzelfall gibt */
 const NEUTRAL = 'Manche Schutz-Einstellungen und Nachweise bleiben erhalten; vollständige Auskunft über den Datenschutz-Kontakt.';
 
@@ -334,23 +334,34 @@ function create(core) {
     async function soloReconcile(gid, d, t, ids) {
         const list = ids.filter(x => !has(d.left, x)).sort(), from = String(d.meta.recon_pos || '');
         const part = list.filter(x => x > from).slice(0, SOLO_CHECKS);
-        d.meta.recon_at = t - RECON_MS + RETRY_MS; d.meta.recon_pos = '';
+        let done = true;
+        d.meta.recon_at = t - RECON_MS + RETRY_MS;
         for (const uid of part) {
             try { await rest('GET', '/guilds/' + gid + '/members/' + uid); } catch (e) {
                 if (e && e.status === 404 && e.code === UNKNOWN_MEMBER) (d.left = d.left || {})[uid] = t;
-                else if (!e || e.status !== 404) break;   // Bremse oder Störung: später an derselben Stelle weiter
+                else if (!e || e.status !== 404) { done = false; break; }   // Bremse oder Störung: später an derselben Stelle weiter
             }
             d.meta.recon_pos = uid;
         }
-        if (part.length < SOLO_CHECKS && d.meta.recon_pos === part[part.length - 1]) { d.meta.recon_pos = ''; d.meta.recon_at = t; }   // einmal durch: morgen wieder
+        if (done && part.length < SOLO_CHECKS) { d.meta.recon_pos = ''; d.meta.recon_at = t; }   // einmal durch: morgen wieder
         return true;
     }
-    /** Bot vom Server entfernt: nach GUILD_DAYS alles zu diesem Server löschen. true = gelöscht */
-    function removeGuild(gid, d, t) {
+    /** Bot vom Server entfernt: nach GUILD_DAYS alles zu diesem Server löschen – erst, wenn Discord direkt davor bestätigt, dass er nicht mehr dort ist. true = gelöscht */
+    async function removeGuild(gid, d, t) {
         if (!d.meta.left) return false;
         if (!d.meta.left_at) { d.meta.left_at = t; save(gid); return false; }
         if (t - d.meta.left_at < GUILD_DAYS * DAY) return false;
-        store.remove(gid); log('Datenschutz-Fristen: Daten eines Servers entfernt, auf dem GhostBot seit ' + GUILD_DAYS + ' Tagen nicht mehr ist.');
+        if (t - (tried.get(gid) || 0) < RETRY_MS) return false;
+        tried.set(gid, t);
+        try {
+            const g = await rest('GET', '/guilds/' + gid);
+            if (g && String(g.id) === String(gid)) { d.meta.left = false; delete d.meta.left_at; save(gid); }   // wieder eingeladen, während der Bot aus war
+            return false;
+        } catch (e) {
+            const weg = e && ((e.status === 404 && e.code === UNKNOWN_GUILD) || (e.status === 403 && e.code === MISSING_ACCESS));
+            if (!weg || !d.meta.left) return false;   // Störung, Bremse oder inzwischen zurückgekehrt: nichts löschen
+        }
+        tried.delete(gid); store.remove(gid); log('Datenschutz-Fristen: Daten eines Servers entfernt, auf dem GhostBot seit ' + GUILD_DAYS + ' Tagen nicht mehr ist.');
         return true;
     }
 
@@ -390,7 +401,7 @@ function create(core) {
 
     async function tickGuild(gid, t) {
         const d = store.get(gid);
-        if (removeGuild(gid, d, t)) return;
+        if (await removeGuild(gid, d, t)) return;
         let changed = !!pruneWarns(d, t);
         if (await notice(gid, d, t).catch(e => { log('Datenschutz-Hinweis:', e.message); return false; })) changed = true;
         if (d.wsite && Array.isArray(d.wsite.log)) {   // alte Einträge ohne ID lassen sich niemandem zuordnen

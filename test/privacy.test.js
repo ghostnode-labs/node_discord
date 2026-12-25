@@ -232,6 +232,7 @@ test('Ohne Mitgliederliste (403): Einzelabfragen in kleinen Portionen, Störung 
     };
     const pv = mk(store, () => T, { rest });
     await pv.tick(); assert.ok(single === 1 && !d.left, 'Störung: sofort aufhören');
+    d.meta.recon_pos = ids[22]; T += 3600000; await pv.tick(); assert.strictEqual(d.meta.recon_pos, ids[22], 'Stelle bleibt bei Störung'); d.meta.recon_pos = '';
     down = false; single = 0;
     for (let i = 0; i < 3; i++) { T += 3600000; const s = single; await pv.tick(); assert.ok(single - s <= 25); }
     assert.ok(d.left[gone] && Object.keys(d.left).length === 1 && single === 60, 'einmal durch: ' + single);
@@ -243,11 +244,28 @@ test('Ohne Mitgliederliste (403): Einzelabfragen in kleinen Portionen, Störung 
 test('Bot vom Server entfernt: Daten nach 90 Tagen weg, erneute Einladung hebt es auf; alte Kopien aufgeräumt', async () => {
     const dir = tmp(), store = new Store(dir); let T = Date.now(); seed(store, T); store.flush(G);
     const f = path.join(dir, G + '.json'), alt = f + '.defekt-' + (T - 31 * DAY), neu = f + '.defekt-' + (T - DAY); fs.writeFileSync(alt, 'x'); fs.writeFileSync(neu, 'x');
-    const pv = mk(store, () => T);
+    let antwort = () => { throw Object.assign(new Error('404'), { status: 404, code: 10004 }); }, fragen = 0;
+    const pv = mk(store, () => T, { rest: async (m, route) => { if (route === '/guilds/' + G) { fragen++; return antwort(); } return []; } });
     store.get(G).meta.left = true; await pv.tick();
     assert.ok(!fs.existsSync(alt) && fs.existsSync(neu));
     T += 89 * DAY; await pv.tick(); assert.ok(fs.existsSync(f));
     store.get(G).meta.left = false; delete store.get(G).meta.left_at; T += 40 * DAY; await pv.tick(); assert.ok(fs.existsSync(f), 'wieder da');
-    store.get(G).meta.left = true; await pv.tick(); T += 91 * DAY; await pv.tick();
+    const weg = antwort;
+    // wieder eingeladen, während der Bot aus war: Discord kennt ihn als Mitglied → nichts löschen
+    store.get(G).meta.left = true; await pv.tick(); T += 91 * DAY; antwort = () => ({ id: G }); await pv.tick(); store.flush(G);
+    assert.ok(fs.existsSync(f) && store.get(G).meta.left === false && store.get(G).meta.left_at === undefined && fragen === 1);
+    // Störungen und unklare Antworten löschen nie; Rückkehr während der Rückfrage auch nicht
+    store.get(G).meta.left = true; await pv.tick(); T += 91 * DAY;
+    for (const e of [{ status: 500 }, { status: 429 }, { status: 401 }, { status: 404 }, { status: 403 }, {}]) { antwort = () => { throw Object.assign(new Error('x'), e); }; await pv.tick(); T += 3600000; assert.ok(fs.existsSync(f)); }
+    antwort = () => { store.get(G).meta.left = false; return weg(); }; await pv.tick(); assert.ok(fs.existsSync(f)); store.get(G).meta.left = true; T += 3600000; antwort = weg;
+    await pv.tick();
     assert.ok(!fs.existsSync(f) && !store.guilds().includes(G));
+});
+
+test('Verwarnungen bekommen die Discord-Zeit, auch wenn die Systemuhr falsch geht', () => {
+    const { uhr, stamp } = require('../zeit'), fs = require('fs'), path = require('path');
+    const soll = Date.now() + 3 * 365 * DAY;   // Systemuhr geht 3 Jahre nach
+    uhr.note(new Date(soll).toUTCString());
+    assert.ok(Math.abs(stamp() - soll) < 5000);
+    assert.match(fs.readFileSync(path.join(__dirname, '../features.js'), 'utf8'), /reason: String\(o\.grund\)\.slice\(0, 300\), at: stamp\(\)/);
 });

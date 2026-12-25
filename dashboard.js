@@ -95,16 +95,9 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
     // ---------- Einstellungen prüfen & übernehmen ----------
     /** Ist eine Angabe ungültig, bleibt alles beim Alten (auch schon übernommene Felder und Fristen) */
     async function applyCfg(gid, p, w) {
-        const d = store.get(gid), cfg = structuredClone(d.cfg), fristen = ['warn_from', 'left_from', 'warn_noticed'].map(k => [k, d.meta[k]]);
-        try { return await applyCfgFields(gid, p, w); } catch (e) { d.cfg = cfg; for (const [k, v] of fristen) { if (v === undefined) delete d.meta[k]; else d.meta[k] = v; } throw e; }
-    }
-    async function applyCfgFields(gid, p, w) {
-        const d = store.get(gid), c = d.cfg, m = await meta(gid);
-        // Fristen zuerst: verlangen sie eine Bestätigung oder sind sie ungültig, wird nichts gespeichert
-        if (p.retain_left_days !== undefined || p.warn_months !== undefined) {
-            if (!privacy) throw new Error('Nicht verfügbar');
-            privacy.changeRetention(gid, p);
-        }
+        // Alles erst an einer Kopie prüfen; gespeichert wird am Ende in einem Schritt und nur, was sich hier geändert hat –
+        // ein Fehler lässt alles beim Alten, und Änderungen von anderer Stelle in der Zwischenzeit bleiben erhalten.
+        const d = store.get(gid), alt = structuredClone(d.cfg), c = structuredClone(d.cfg), m = await meta(gid);
         if (!w) w = { gid, owner: false, top: 0, roles: new Map() };
         /** 9.4: neu eingetragene, automatisch vergebene Rollen (Auto-Rollen, Level-Belohnungen): Hierarchie + keine Verwaltungsrechte */
         let bt = null;
@@ -146,8 +139,14 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
             if (q.exempt_roles !== undefined) a.exempt_roles = roles(q.exempt_roles, 20);
             if (q.timeout_min !== undefined) { const n = Math.round(Number(q.timeout_min)); if (!(n >= 0 && n <= 1440)) throw new Error('Timeout 0–1440'); a.timeout_min = n; }
         }
+        if (p.retain_left_days !== undefined || p.warn_months !== undefined) {   // verlangt evtl. eine Bestätigung: dann wird gar nichts gespeichert
+            if (!privacy) throw new Error('Nicht verfügbar');
+            privacy.changeRetention(gid, p);
+        }
+        const neu = (ziel, a, b) => { for (const k of Object.keys(b)) if (JSON.stringify(a[k]) !== JSON.stringify(b[k])) { if (k === 'automod' && ziel[k] && a[k]) neu(ziel[k], a[k], b[k]); else ziel[k] = b[k]; } };
+        neu(store.get(gid).cfg, alt, c);
         store.save(gid);
-        return c;
+        return store.get(gid).cfg;
     }
 
     function overview(gid) {

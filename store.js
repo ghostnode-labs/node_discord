@@ -25,7 +25,7 @@ class Store {
             catch (e) {
                 d = {};
                 // unlesbare Datei: Kopie behalten, bevor ein späteres Speichern sie ersetzt
-                if (e.code !== 'ENOENT') { console.error('Datei unlesbar, Kopie wird behalten:', this.file(g), e.message); try { fs.copyFileSync(this.file(g), this.file(g) + '.defekt-' + Date.now()); } catch (x) { /* nichts zu kopieren */ } }
+                if (e.code !== 'ENOENT') { console.error('Datei unlesbar, Kopie wird behalten:', this.file(g), e.message); try { fs.copyFileSync(this.file(g), this.file(g) + '.defekt-' + require('./zeit').stamp()); } catch (x) { /* nichts zu kopieren */ } }
             }
             d.cfg = Object.assign({}, DEF_CFG, d.cfg || {}); d.cfg.automod = Object.assign({}, DEF_CFG.automod, d.cfg.automod || {});
             for (const k of ['xp', 'warns', 'cmds', 'bdays', 'polls', 'giveaways', 'tickets', 'meta']) d[k] = d[k] || {};

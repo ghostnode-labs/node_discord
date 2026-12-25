@@ -60,6 +60,7 @@ function levelOf(xp) { let l = 0, rest = xp; while (rest >= lvlNeed(l)) { rest -
 const bar = (a, b, n = 12) => { const f = Math.max(0, Math.min(n, Math.round(a / b * n))); return '▰'.repeat(f) + '▱'.repeat(n - f); };
 const mention = id => '<@' + id + '>';
 const eph = (content, extra) => Object.assign({ content, flags: 64 }, extra || {});
+const { stamp } = require('./zeit');
 const nowIso = ms => new Date(Date.now() + ms).toISOString();
 const audit = r => (r ? { 'X-Audit-Log-Reason': encodeURIComponent(String(r).slice(0, 400)) } : undefined);
 
@@ -167,7 +168,7 @@ function create(core) {
         async warn(it, o) {
             if (!has(it, P.MODERATE)) return eph('Keine Berechtigung.');
             const d = store.get(it.guild_id), list = d.warns[o.nutzer] = d.warns[o.nutzer] || [];
-            list.push({ by: it.member.user.id, reason: String(o.grund).slice(0, 300), at: Date.now() }); store.save(it.guild_id);
+            list.push({ by: it.member.user.id, reason: String(o.grund).slice(0, 300), at: stamp() }); store.save(it.guild_id);
             await dm(o.nutzer, '⚠️ Du wurdest auf **' + (d.meta.name || 'dem Server') + '** verwarnt: ' + o.grund);
             modlog(it.guild_id, '⚠️ Verwarnung #' + list.length, [{ name: 'Mitglied', value: mention(o.nutzer), inline: true }, { name: 'Von', value: mention(it.member.user.id), inline: true }, { name: 'Grund', value: String(o.grund) }]);
             return eph('⚠️ ' + mention(o.nutzer) + ' verwarnt (' + list.length + '. Verwarnung).');
