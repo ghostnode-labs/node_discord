@@ -175,6 +175,12 @@ The image is Node.js 22, and no npm packages are installed. The console shows `W
   - *no "Manage Server" right* → you need "Manage Server", "Administrator" or be the owner.
   After inviting the bot or changing roles, click **⟳ Server neu prüfen** – no new sign-in needed.
 
+### New in 2.19.0 – privacy
+- `/meine-daten anzeigen` and `/meine-daten loeschen`: members see and delete their own data; managers can delete a member's data in the dashboard.
+- Data of members who left is removed after 30 days, warnings expire after 12 months (both per server, with a 30 day grace period for existing warnings).
+- Data of a server is removed 90 days after the bot was removed from it. The bot always asks Discord right before deleting.
+- Deadlines run on Discord's time, never on the server clock. Dashboard settings are saved in one step or not at all.
+
 ### New in 2.18.1
 - Website log: 🔞 *** (details in CHANGELOG-NSFW.md).
 - Website log: a request can no longer lift the masking of protected log lines.
