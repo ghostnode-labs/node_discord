@@ -18,7 +18,7 @@ const http = require('http');
 const crypto = require('crypto');
 
 const COLOR = 0x38d5e6;
-const ADMIN = 1n << 3n, MUTE_MEMBERS = 1n << 22n;
+const ADMIN = 1n << 3n, SEND_MESSAGES = 1n << 11n, MUTE_MEMBERS = 1n << 22n;
 const MAX_CHARS = 300;            // je Nachricht; länger wird gekürzt und angesagt
 const MAX_QUEUE = 10;             // wartende und laufende Ansagen je Server
 const MAX_OWN = 3;                // davon je Person
@@ -27,7 +27,7 @@ const RATE_GUILD = [15, 30000];   // und 15 je Server
 const MAX_AGE = 90000;            // was länger wartet, entfällt
 const T_TRANSLATE = 20000, T_SPEAK = 20000, T_PLAY = 60000;   // inklusive Kaltstart (Dienste starten bei Bedarf)
 const T_LIST = 2500, T_LIST_WAIT = 15000;   // Sprachlisten: Vorschläge müssen schnell antworten, Befehle dürfen auf den Start warten
-const MAX_AUDIO = 8 * 1024 * 1024;
+const MAX_AUDIO = 8 * 1024 * 1024, RETRY_MS = 1500;
 const AUDIO_TTL = 60000, AUDIO_USES = 6;   // Lavalink holt die Adresse beim Laden und beim Abspielen (ggf. mit Range)
 const CACHE_MS = 60000, CHANNEL_MS = 30000;
 const THREADS = [10, 11, 12], STAGE = 13;
@@ -69,11 +69,14 @@ function cleanName(n, fallback) {
 function sanitize(raw, { lang = 'de', names = new Map() } = {}) {
     const w = LANGS[lang] || LANGS.de;
     let s = String(raw || '').slice(0, 6000).normalize('NFKC');
-    s = s.replace(/```[\s\S]*?(```|$)/g, ' ').replace(/\|\|[\s\S]*?\|\|/g, ' ').replace(/`([^`\n]*)`/g, '$1');
+    s = s.replace(/\p{Cf}/gu, '');   // unsichtbare Zeichen ganz weg (sonst zerlegen sie gesperrte Wörter)
+    s = s.replace(/```[\s\S]*?(```|$)/g, ' ').replace(/\|\|[\s\S]*?\|\|/g, x => (x.length === 4 ? '' : ' ')).replace(/`([^`\n]*)`/g, '$1');
     s = s.replace(/<a?:(\w{1,40}):\d+>/g, (m, n) => ' ' + n.replace(/_/g, ' ') + ' ').replace(/<t:-?\d+(:\w)?>/g, ' ').replace(/<\/([\w -]{1,100}):\d+>/g, ' $1 ');
     s = s.replace(/<@!?(\d+)>/g, (m, id) => names.get(id) || w.someone).replace(/<@&\d+>/g, ' ' + w.role + ' ').replace(/<#\d+>/g, ' ' + w.channel + ' ');
     s = s.replace(/\[([^\]\n]{1,200})\]\(<?https?:\/\/[^)\s]+>?\)/g, '$1').replace(/<?\b(?:https?:\/\/|www\.|discord\.gg\/)[^\s<>]+>?/gi, ' Link ');
-    s = s.replace(/@(everyone|here)\b/g, '$1').replace(/^\s*(>{1,3}|#{1,3}|-#)\s+/gm, ' ').replace(/[*~|`<>\\^]+/g, ' ').replace(/_+/g, ' ');
+    s = s.replace(/@(everyone|here)\b/g, '$1').replace(/^\s*(>{1,3}|#{1,3}|-#)\s+/gm, ' ');
+    // Markierungen wie Discord sie anzeigt: **fett**, __unterstrichen__, ~~durch~~ verschwinden ohne Lücke
+    s = s.replace(/(\d)\*(?=\d)/g, '$1 ').replace(/\*|~~|__|\|\||`/g, '').replace(/[~|<>\\^]+/g, ' ').replace(/_+/g, ' ');
     s = s.replace(NOISE, '').replace(/\p{C}/gu, ' ').replace(/\p{M}{3,}/gu, '');
     s = s.replace(/(.)\1{3,}/gu, '$1$1$1').replace(/(.{2,12}?)\1{3,}/gu, '$1$1$1').replace(/(^|\s)(\S+)(?:\s+\2(?=\s|$)){3,}/gu, '$1$2 $2 $2');
     s = s.replace(/\s+/g, ' ').trim();
@@ -167,6 +170,9 @@ function create(core) {
             return !!ch && !ch.nsfw && ch.type !== STAGE;
         } catch (e) { return false; }
     }
+    /** Gesperrte Wörter und Einladungen auch dort, wo sie erst beim Säubern, Übersetzen oder im Namen entstehen */
+    const blocked = (gid, text, roles) => { const why = core.automodWhy ? core.automodWhy(gid, text, roles) : ''; return why === 'verbotenes Wort' || why === 'Discord-Einladung'; };
+    const speakable = (gid, name, roles) => (blocked(gid, name, roles) ? '' : name);
     const listed = (c, textCh, voiceCh) => c.channels.includes(textCh) || (c.voicechat && textCh === voiceCh);
     const timedOut = member => !!member && Date.parse(member.communication_disabled_until || '') > now();
     const allowedText = c => c.channels.map(x => '<#' + x + '>').concat(c.voicechat ? ['der Text-Chat deines Sprachkanals'] : []).join(', ');
@@ -234,6 +240,14 @@ function create(core) {
             }
         } finally { g.running = false; g.cur = null; idle(g); }
     }
+    /** Anfrage an einen eigenen Dienst; bei „beschäftigt“ (503) einmal kurz warten und noch einmal */
+    async function post(url, opts, ms) {
+        const go = () => fetch(url, Object.assign({}, opts, { signal: AbortSignal.timeout(ms) }));
+        const r = await go();
+        if (r.status !== 503) return r;
+        await new Promise(res => setTimeout(res, RETRY_MS));
+        return go();
+    }
     const step = async (name, fn) => { try { return await fn(); } catch (e) { throw Object.assign(new Error(name), { step: name, code: Number(e && e.status) || (e && e.name === 'TimeoutError' ? 'Zeitlimit' : '') }); } };
 
     /** Darf diese Ansage (noch) gesprochen werden? Unmittelbar vor dem Abspielen noch einmal. */
@@ -254,8 +268,8 @@ function create(core) {
         let text = item.body;
         if (item.from !== item.to) {
             text = await step('Übersetzen', async () => {
-                const r = await fetch(trim(core.translateUrl) + '/translate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(T_TRANSLATE),
-                    body: JSON.stringify({ q: item.body, source: item.from, target: item.to, format: 'text', api_key: core.translateKey }) });
+                const r = await post(trim(core.translateUrl) + '/translate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, redirect: 'error',
+                    body: JSON.stringify({ q: item.body, source: item.from, target: item.to, format: 'text', api_key: core.translateKey }) }, T_TRANSLATE);
                 if (!r.ok) throw Object.assign(new Error('x'), { status: r.status });
                 const t = String((await r.json()).translatedText || '').trim();
                 if (!t) throw new Error('x');
@@ -263,12 +277,13 @@ function create(core) {
             });
         }
         if (item.gone || deleted.has(item.id)) return;   // inzwischen gelöscht oder angehalten
+        if (blocked(g.gid, text, item.roles)) return;
         text = Array.from(text).slice(0, 520).join('');
         if (item.cut) text += ' … ' + w.cut + '.';
-        if (c.names && g.speaker !== item.uid) text = item.name + ' ' + w.says + ': ' + text;
+        if (c.names && g.speaker !== item.uid) text = (item.name || w.someone) + ' ' + w.says + ': ' + text;
         const buf = await step('Sprechen', async () => {
-            const r = await fetch(trim(core.ttsUrl) + '/sprechen', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Api-Key': core.ttsKey }, redirect: 'error',
-                signal: AbortSignal.timeout(T_SPEAK), body: JSON.stringify({ lang: item.to, text: Array.from(text).slice(0, 600).join('') }) });
+            const r = await post(trim(core.ttsUrl) + '/sprechen', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Api-Key': core.ttsKey }, redirect: 'error',
+                body: JSON.stringify({ lang: item.to, text: Array.from(text).slice(0, 600).join('') }) }, T_SPEAK);
             if (!r.ok) throw Object.assign(new Error('x'), { status: r.status });
             const b = Buffer.from(await r.arrayBuffer());
             if (b.length < 45 || b.length > MAX_AUDIO || b.toString('latin1', 0, 4) !== 'RIFF') throw new Error('x');
@@ -281,7 +296,8 @@ function create(core) {
             const port = await step('Audio-Adresse', listen);
             token = publish(buf);
             if (item.gone) return;
-            const out = await step('Abspielen', () => music.announce(g.gid, 'http://127.0.0.1:' + port + '/v/' + token + '.wav', c.volume, T_PLAY));
+            const wanted = async () => (await stillOk(g, item)) && !item.gone && !(item.id && deleted.has(item.id));
+            const out = await step('Abspielen', () => music.announce(g.gid, 'http://127.0.0.1:' + port + '/v/' + token + '.wav', c.volume, T_PLAY, wanted));
             if (out === 'ok') g.speaker = item.uid;
         } finally { if (token) unpublish(token); buf.fill(0); }
     }
@@ -349,10 +365,11 @@ function create(core) {
         if (!p || deleted.has(m.id)) return false;
         const c = cfg(m.guild_id), v = stateOf(m.guild_id, m.author.id);
         if (!c.on || !listed(c, m.channel_id, p.ch) || !v || v.ch !== p.ch || v.mute || v.suppress || timedOut(m.member)) return false;
-        const names = new Map((m.mentions || []).map(u => [u.id, cleanName((u.member && u.member.nick) || u.global_name || u.username, LANGS[p.from].someone)]));
+        const roles = (m.member && m.member.roles) || [];
+        const names = new Map((m.mentions || []).map(u => [u.id, speakable(m.guild_id, cleanName((u.member && u.member.nick) || u.global_name || u.username, ''), roles)]).filter(x => x[1]));
         const s = sanitize(m.content, { lang: p.from, names });
-        if (!s.text || limit(g, m.author.id)) return false;
-        g.queue.push({ id: m.id, uid: m.author.id, text_ch: m.channel_id, vc: p.ch, from: p.from, to: p.to, body: s.text, cut: s.cut, raw: m.content, name: authorName(m), live: true, at: now() });
+        if (!s.text || blocked(m.guild_id, s.text, roles) || limit(g, m.author.id)) return false;
+        g.queue.push({ id: m.id, uid: m.author.id, roles, text_ch: m.channel_id, vc: p.ch, from: p.from, to: p.to, body: s.text, cut: s.cut, raw: m.content, name: speakable(m.guild_id, authorName(m), roles), live: true, at: now() });
         pump(g);
         return true;
     }
@@ -414,14 +431,18 @@ function create(core) {
             if (core.contentIntent && !core.contentIntent()) throw new Error('Der Bot darf Nachrichtentexte nicht lesen („Message Content Intent“ im Discord-Portal ist aus). `/vorlesen` geht trotzdem.');
             if (!c.channels.length && !c.voicechat) throw new Error('Auf diesem Server ist kein Textkanal freigegeben.');
             const g = guild(gid), before = g.people.get(uid);
-            g.people.set(uid, { from: p.from, to: p.to, ch });
+            const mine = { from: p.from, to: p.to, ch };
+            g.people.set(uid, mine);
             try { await music.acquire(gid, ch); }
-            catch (e) { if (before) g.people.set(uid, before); else g.people.delete(uid); throw e; }
+            catch (e) { if (g.people.get(uid) === mine) { if (before) g.people.set(uid, before); else g.people.delete(uid); } throw e; }
             return say('Vorlesen ist für dich an: **' + pairLabel(p) + '** in <#' + ch + '>.\nGelesen wird aus: ' + allowedText(c) + '.\n'
                 + 'Deine Texte werden auf dem GhostNode-Server ' + (p.from === p.to ? '' : 'übersetzt und ') + 'vorgelesen, nichts wird gespeichert. Aus: `/ttts aus`.');
         },
         async vorlesen(it, o) {
             const { gid, uid, ch, c } = await precheck(it);
+            // wer in diesem Kanal nicht schreiben darf, lässt auch nichts daraus vorlesen
+            let perm = 0n; try { perm = BigInt(it.member.permissions || 0); } catch (e) { /* keine Rechte */ }
+            if (!(perm & (ADMIN | SEND_MESSAGES))) throw new Error('Dafür brauchst du in diesem Kanal das Recht „Nachrichten senden“.');
             const p = await checkPair(gid, o.sprachen);
             if (!listed(c, it.channel_id, ch)) throw new Error('In diesem Kanal geht Vorlesen nicht. Erlaubt: ' + (allowedText(c) || 'keiner') + '.');
             if (!(await channelOk(it.channel_id))) throw new Error('In altersbeschränkten Kanälen wird nichts vorgelesen.');
@@ -429,10 +450,11 @@ function create(core) {
             if (why) throw new Error('AutoMod lässt diesen Text nicht zu (' + why + ').');
             const s = sanitize(o.text, { lang: p.from });
             if (!s.text) throw new Error('In diesem Text ist nichts zum Vorlesen.');
+            if (blocked(gid, s.text, it.member.roles)) throw new Error('AutoMod lässt diesen Text nicht zu (verbotenes Wort oder Einladung).');
             const g = guild(gid), full = limit(g, uid);
             if (full) throw new Error(full);
             const u = it.member.user;
-            g.queue.push({ id: '', uid, text_ch: it.channel_id, vc: ch, from: p.from, to: p.to, body: s.text, cut: s.cut, name: cleanName(it.member.nick || u.global_name || u.username, 'jemand'), live: false, at: now() });
+            g.queue.push({ id: '', uid, roles: it.member.roles || [], text_ch: it.channel_id, vc: ch, from: p.from, to: p.to, body: s.text, cut: s.cut, name: speakable(gid, cleanName(it.member.nick || u.global_name || u.username, ''), it.member.roles), live: false, at: now() });
             pump(g);
             return say('Wird in <#' + ch + '> vorgelesen (' + pairLabel(p) + ').' + (s.cut ? ' Der Text wurde auf ' + MAX_CHARS + ' Zeichen gekürzt.' : ''));
         },
@@ -446,7 +468,8 @@ function create(core) {
         if (!gid || f.name !== 'sprachen') return [];
         const q = String(f.value || '').toLowerCase().trim();
         const special = it.data.name === 'ttts' ? [['aus', 'aus – für dich ausschalten'], ['status', 'status – was läuft gerade'], ['skip', 'skip – laufende Ansage überspringen'], ['stopp', 'stopp – Ansagen anhalten']] : [];
-        const list = (await pairs(gid)).map(p => [p.from + '-' + p.to, p.from + '-' + p.to + ' · ' + pairLabel(p)]);
+        // ausgeschaltet: keine Dienste wecken (sie starten erst bei Bedarf)
+        const list = (cfg(gid).on ? await pairs(gid) : []).map(p => [p.from + '-' + p.to, p.from + '-' + p.to + ' · ' + pairLabel(p)]);
         // übliche Paare zuerst
         const top = ['de-en', 'en-de', 'de-de'], rank = v => { const i = top.indexOf(v); return i < 0 ? top.length : i; };
         list.sort((a, b) => rank(a[0]) - rank(b[0]));

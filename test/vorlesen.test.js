@@ -25,10 +25,13 @@ function fakeLavalink() {
         const u = new URL(q.url, 'http://x');
         if (u.pathname === '/v4/loadtracks') {
             const id = u.searchParams.get('identifier');
+            if (L.loadDelay) await sleep(L.loadDelay(id));
             if (id.startsWith('http://127.0.0.1:')) {
+                try {
                 const r = await fetch(id);
                 const part = await fetch(id, { headers: { Range: 'bytes=0-3' } });
                 fetched.push({ url: id, status: r.status, type: r.headers.get('content-type'), size: (await r.arrayBuffer()).byteLength, range: [part.status, Buffer.from(await part.arrayBuffer()).toString()] });
+                } catch (e) { return sendJson(s, { loadType: 'error', data: {} }); }   // Test schon zu Ende
                 return sendJson(s, { loadType: 'track', data: { encoded: 'TTS:' + fetched.length, info: { title: 'wav', author: '', length: 1000, uri: id, isSeekable: true, isStream: false, sourceName: 'http' } } });
             }
             return sendJson(s, { loadType: 'search', data: [{ encoded: 'SONG', info: { title: 'Lied', author: 'A', length: 180000, uri: 'https://yt/1', isSeekable: true, isStream: false, sourceName: 'youtube' } }] });
@@ -116,7 +119,7 @@ async function setup(opts = {}) {
     const state = (uid, ch, extra = {}) => { const v = Object.assign({ guild_id: 'G', user_id: uid, channel_id: ch }, extra); M.onVoiceState(v); T.onVoiceState(v); };
     const guildData = { id: 'G', voice_states: [{ user_id: '7', channel_id: 'V' }, { user_id: '8', channel_id: 'V' }, { user_id: '9', channel_id: 'W' }] };
     M.onGuild(guildData); T.onGuild(guildData);
-    const it = (uid, extra = {}) => ({ guild_id: 'G', channel_id: 'T', member: Object.assign({ user: { id: uid, username: 'u' + uid }, roles: [], permissions: '0' }, extra) });
+    const it = (uid, extra = {}) => ({ guild_id: 'G', channel_id: 'T', member: Object.assign({ user: { id: uid, username: 'u' + uid }, roles: [], permissions: String(1n << 11n) }, extra) });
     let no = 0;
     const msg = (uid, content, extra = {}) => Object.assign({ id: 'msg' + (++no), guild_id: 'G', channel_id: 'T', content, type: 0, author: { id: uid, username: 'user' + uid }, member: { nick: uid === '7' ? 'Anna 🌸' : 'Ben', roles: [] } }, extra);
     const on = () => T.saveSettings('G', { on: true, channels: ['T'] }, ['T', 'T2']);
@@ -396,6 +399,147 @@ test('Vorlesen: schläft ein Dienst, warten Befehle auf den Start und die letzte
         const t0 = Date.now();
         const list = await h.T.autocomplete({ guild_id: 'G', data: { name: 'vorlesen', options: [{ name: 'sprachen', value: 'de-', focused: true }] } });
         assert.ok(Date.now() - t0 < 2900 && list.some(x => x.value === 'de-en'), 'Vorschläge antworten rechtzeitig mit der letzten Liste');
+    } finally { h.close(); }
+});
+
+// ---------------- Nacharbeit nach der Prüfung ----------------
+const played = h => h.L.patches().some(p => p.track && p.track.userData);
+const title = h => { const s = h.M._test.st('G'); return { cur: s.cur && s.cur.title, wait: s.queue.map(t => t.title) }; };
+
+test('Vorlesen: Löschen, Skip, Stopp, Verlassen, Timeout noch während Lavalink lädt → nicht abgespielt', async () => {
+    for (const how of ['delete', 'skip', 'stopp', 'verlassen', 'timeout']) {
+        const h = await setup();
+        try {
+            h.on(); await ask(h, '7', 'de-en'); await ask(h, '8', 'de-en');
+            h.L.loadDelay = id => (id.startsWith('http') ? 150 : 0);
+            const m = h.msg('7', 'weg damit'); h.T.onMessage(m);
+            await wait(() => h.L.calls.some(c => /loadtracks/.test(c[1])));
+            if (how === 'delete') h.T.onDelete({ guild_id: 'G', id: m.id });
+            if (how === 'skip' || how === 'stopp') await ask(h, '7', how);
+            if (how === 'verlassen') h.state('7', null);
+            if (how === 'timeout') h.T.onMemberUpdate({ guild_id: 'G', user: { id: '7' }, communication_disabled_until: new Date(Date.now() + 1e6).toISOString() });
+            await sleep(450);
+            assert.strictEqual(played(h), false, how);
+        } finally { h.close(); }
+    }
+});
+
+test('Musik: zwei /play gleichzeitig (ohne und mit Ansage) → einer läuft, einer wartet', async () => {
+    for (const tts of [false, true]) {
+        const h = await setup();
+        try {
+            if (tts) { h.on(); await ask(h, '7', 'de-en'); h.L.auto = false; h.T.onMessage(h.msg('7', 'hallo zusammen')); await wait(() => h.L.hold); }
+            const both = Promise.all(['eins', 'zwei'].map((q, i) => h.M.H.play(h.it(i ? '8' : '7'), { suche: q })));
+            if (tts) { await sleep(150); h.L.hold(); }
+            const r = await both;
+            await sleep(80);
+            assert.strictEqual(h.L.patches().filter(p => p.track && p.track.encoded === 'SONG').length, 1, 'nur ein Titel gestartet');
+            assert.strictEqual(title(h).wait.length, 1, JSON.stringify(title(h)));
+            assert.strictEqual(r.filter(x => /Los geht/.test(x.content || '')).length, 1);
+        } finally { h.close(); }
+    }
+});
+
+test('Musik: während die Suche läuft, holt das Vorlesen den Bot – /play zieht ihn nicht weg', async () => {
+    const h = await setup();
+    try {
+        h.on(); h.L.loadDelay = id => (id.startsWith('http') ? 0 : 150);
+        const p = h.M.H.play(h.it('9'), { suche: 'lied' }).then(() => 'gespielt', e => e.message);
+        await sleep(30);
+        assert.match((await ask(h, '7', 'de-en')).content, /an:/);
+        assert.match(await p, /<#V>/);
+        assert.strictEqual(h.M.channelOf('G'), 'V');
+        assert.strictEqual(h.T._test.guild('G').people.size, 1);
+    } finally { h.close(); }
+});
+
+test('Vorlesen: laufender Beitritt zählt als beschäftigt; abgebrochener Beitritt räumt den neuen nicht weg', async () => {
+    const h = await setup();
+    try {
+        h.on();
+        const real = h.M.onVoiceServer; let drop = true; h.M.onVoiceServer = v => { if (!drop) real(v); };
+        const first = ask(h, '7', 'de-en');
+        await sleep(60);
+        assert.strictEqual(h.M.busyElsewhere('G', 'W'), 'V', 'Beitritt läuft');
+        h.state('7', null); await sleep(60); drop = false; h.state('7', 'W');
+        const second = await ask(h, '7', 'de-en');
+        assert.match(second.content, /an:.*<#W>/s, second.content);
+        await first; await sleep(100);
+        assert.strictEqual(h.M.channelOf('G'), 'W');
+        assert.strictEqual(h.T._test.guild('G').people.size, 1);
+    } finally { h.close(); }
+});
+
+test('Vorlesen: nach Lavalink-Neustart wird die Sprachverbindung auch ohne Musik neu übergeben', async () => {
+    const h = await setup();
+    try {
+        h.on(); await ask(h, '7', 'de-en');
+        const n = h.L.calls.length;
+        h.L.push({ op: 'ready', resumed: false, sessionId: 'S1' });
+        await wait(() => h.L.calls.slice(n).some(c => c[2] && c[2].voice), 1500);
+    } finally { h.close(); }
+});
+
+test('Vorlesen: AutoMod auch auf gesäubertem Text, Übersetzung und angesagtem Namen', async () => {
+    const h = await setup();
+    try {
+        h.on(); h.store.get('G').cfg.automod.words = ['arsch']; await ask(h, '7', 'de-de');
+        for (const t of ['ar`s`ch', 'ａｒｓｃｈ', 'ar\u{1F600}sch', 'ar\uFE0Fsch', 'ar**s**ch', 'ar__s__ch', 'ar\u200Bsch', 'ar||||sch']) { await h.F.onMessage(h.msg('7', t)); await sleep(30); }
+        await sleep(80);
+        assert.deepStrictEqual(h.S.spoken.map(x => x.text), []);
+        assert.match((await h.T.H.vorlesen(h.it('8'), { text: 'ar`s`ch', sprachen: 'de-de' })).content, /AutoMod/);
+        // Übersetzung trifft ein gesperrtes Wort → entfällt
+        h.store.get('G').cfg.automod.words = ['[en]', 'arsch']; h.store.get('G').cfg.automod.words = ['butt'];
+        await ask(h, '7', 'de-en');
+        h.T._test.guild('G').userTimes.clear();
+        const orig = h.S.srv.listeners('request')[0];
+        h.S.srv.removeAllListeners('request');
+        h.S.srv.on('request', (q, s) => { if (q.url === '/translate') { q.resume(); return sendJson(s, { translatedText: 'you butt' }); } orig(q, s); });
+        await h.F.onMessage(h.msg('7', 'harmlos'));
+        await sleep(150);
+        assert.strictEqual(h.S.spoken.length, 0);
+        // Name mit gesperrtem Wort wird nicht angesagt, der Text schon
+        h.store.get('G').cfg.automod.words = ['arsch'];
+        await ask(h, '7', 'de-de');
+        await h.F.onMessage(h.msg('7', 'guten tag', { member: { nick: 'Arsch', roles: [] } }));
+        await wait(() => h.S.spoken.length === 1);
+        assert.strictEqual(h.S.spoken[0].text, 'jemand sagt: guten tag');
+    } finally { h.close(); }
+});
+
+test('Musik: Knöpfe antworten innerhalb von 3 s, Stopp bricht die Ansage ab', async () => {
+    process.env.BOT_NO_AUTOSTART = '1';
+    const h = await setup();
+    try {
+        h.on(); await h.M.H.play(h.it('7'), { suche: 'lied' }); await ask(h, '7', 'de-en'); h.L.auto = false;
+        h.T.onMessage(h.msg('7', 'lange Ansage')); await wait(() => h.L.hold);
+        const sent = [], answer = require('../music').answerComponent;
+        const t0 = Date.now();
+        const job = answer(async (m, route, body) => sent.push([m, route, body, Date.now() - t0]), 'APP', { id: '1', token: 'tk' }, () => h.M.onComponent(Object.assign(h.it('7'), { data: { custom_id: 'mu:pause' } })));
+        await wait(() => sent.length === 1, 3000);
+        assert.deepStrictEqual(sent[0][2], { type: 6 });
+        assert.ok(sent[0][3] < 2900, String(sent[0][3]));
+        const stop = h.M.H.musik(h.it('7'), {}, null, 'stopp');
+        await stop;   // ohne L.hold(): Stopp wartet nicht auf das Ende der Ansage
+        await job;
+        assert.ok(sent.length === 2 && /\/webhooks\/APP\/tk/.test(sent[1][1]), JSON.stringify(sent[1]));
+    } finally { h.close(); }
+});
+
+test('Vorlesen: /vorlesen verlangt „Nachrichten senden“, Vorschläge bei ausgeschaltetem Server wecken keine Dienste, 503 → zweiter Versuch', async () => {
+    const h = await setup();
+    try {
+        let n = 0; h.S.srv.prependListener('request', () => n++);
+        for (const name of ['ttts', 'vorlesen']) await h.T.autocomplete({ guild_id: 'G', data: { name, options: [{ name: 'sprachen', focused: true, value: '' }] } });
+        assert.strictEqual(n, 0);
+        h.on();
+        await fails(h.T.H.vorlesen(h.it('7', { permissions: '0' }), { text: 'hallo', sprachen: 'de-de' }), /Nachrichten senden/);
+        const orig = h.S.srv.listeners('request').slice(-1)[0];
+        let busy = 1;
+        h.S.srv.removeListener('request', orig);
+        h.S.srv.on('request', (q, s) => { if (q.url === '/sprechen' && busy-- > 0) { q.resume(); return sendJson(s, { error: 'beschäftigt' }, 503); } orig(q, s); });
+        await h.T.H.vorlesen(h.it('7'), { text: 'hallo', sprachen: 'de-de' });
+        await wait(() => h.S.spoken.length === 1, 5000);
     } finally { h.close(); }
 });
 

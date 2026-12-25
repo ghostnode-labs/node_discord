@@ -81,7 +81,7 @@ function create(core) {
     const hooks = {};   // gone(gid): die Sprachverbindung eines Servers wurde beendet (vorlesen.js)
 
     const st = gid => {
-        if (!S.has(gid)) S.set(gid, { gid, vc: '', text: '', queue: [], cur: null, loop: 'off', paused: false, pos: 0, posAt: 0, volume: 0, effect: 'aus', voice: {}, np: null, idle: null, alone: null, joined: false, hold: false, ann: null, resume: false });
+        if (!S.has(gid)) S.set(gid, { gid, vc: '', text: '', queue: [], cur: null, loop: 'off', paused: false, pos: 0, posAt: 0, volume: 0, effect: 'aus', voice: {}, np: null, idle: null, alone: null, joined: false, hold: false, ann: null, resume: false, joinNo: 0, chain: Promise.resolve() });
         return S.get(gid);
     };
     const cfg = gid => { const d = store.get(gid); d.music = Object.assign({ dj: '', volume: 80, stay: false, announce: true, channel: '' }, d.music || {}); return d.music; };
@@ -116,7 +116,11 @@ function create(core) {
             const resumed = !!m.resumed; sid = m.sessionId; wsOk = true; retry = 1000;
             log('Lavalink verbunden' + (resumed ? ' (fortgesetzt)' : ''));
             await ll('PATCH', '/sessions/' + sid, { resuming: true, timeout: 90 }).catch(() => {});
-            if (!resumed) for (const s of S.values()) { if (s.ann) s.ann.end('abgebrochen'); if (s.cur && s.voice.token) await restore(s).catch(e => log('Musik wiederherstellen:', e.message)); }
+            // neuer Lavalink: Sprachverbindung neu übergeben – auch ohne Titel (Vorlesen, 24/7, Leerlauf)
+            if (!resumed) for (const s of S.values()) {
+                if (s.ann) s.ann.end('abgebrochen');
+                if (s.joined && s.voice.token) await (s.cur ? restore(s) : player(s.gid, { voice: voiceData(s) })).catch(e => log('Musik wiederherstellen:', e.message));
+            }
             return;
         }
         if (m.op === 'stats') { stats = { players: m.players, playing: m.playingPlayers, uptime: m.uptime, cpu: m.cpu && m.cpu.lavalinkLoad }; return; }
@@ -193,8 +197,9 @@ function create(core) {
         }
         return next(s, true);
     }
+    const voiceData = s => ({ token: s.voice.token, endpoint: s.voice.endpoint, sessionId: s.voice.sessionId, channelId: s.voice.channelId });
     async function restore(s) {
-        await player(s.gid, { voice: s.voice });
+        await player(s.gid, { voice: voiceData(s) });
         await player(s.gid, { track: { encoded: s.cur.encoded }, position: s.pos, paused: s.paused, volume: s.volume || cfg(s.gid).volume, filters: EFFECTS[s.effect] ? EFFECTS[s.effect].f : {} });
     }
 
@@ -206,7 +211,7 @@ function create(core) {
         const s = S.get(v.guild_id);
         if (v.user_id === String(core.botId())) {
             if (!s) return;
-            if (!v.channel_id) { if (s.joined) cleanup(s, false).catch(() => {}); return; }
+            if (!v.channel_id) { if (s.joined && !s.joining) cleanup(s, false).catch(() => {}); return; }   // während eines neuen Beitritts gehört das zum vorigen Verlassen
             s.vc = v.channel_id; s.voice.sessionId = v.session_id; s.voice.channelId = v.channel_id; pushVoice(s);
         }
         if (s && s.vc) checkAlone(s);
@@ -236,7 +241,7 @@ function create(core) {
         if (s.joining && s.vc === ch) return s.joining;   // gleichzeitig: auf denselben Beitritt warten
         if (s.vc === ch && s.joined && s.voice.pushed) return Promise.resolve();
         if (s.joinFail) s.joinFail();
-        s.joined = true; s.vc = ch;
+        s.joinNo++; s.joined = true; s.vc = ch;
         const no = () => new Error('Sprachkanal: keine Antwort von Discord (Rechte „Verbinden“/„Sprechen“?).');
         const p = new Promise((res, rej) => {
             const done = () => { clearTimeout(timer); s.joining = s.joinFail = null; };
@@ -257,12 +262,14 @@ function create(core) {
     }
     async function cleanup(s, leave) {
         clearTimeout(s.idle); clearTimeout(s.alone); s.idle = s.alone = null;
-        s.queue = []; s.cur = null; s.paused = false; s.joined = false; s.hold = false; s.resume = false;
+        s.queue = []; s.cur = null; s.paused = false; s.joined = false; s.hold = false; s.resume = false; s.joining = null;
         if (s.ann) s.ann.end('weg');
         if (hooks.gone) hooks.gone(s.gid);
-        if (sid) await ll('DELETE', '/sessions/' + sid + '/players/' + s.gid).catch(() => {});
+        // alles bis hierher ohne Warten: ein neuer Beitritt während des DELETE wird nicht mehr überschrieben oder getrennt
+        const gone = sid ? ll('DELETE', '/sessions/' + sid + '/players/' + s.gid).catch(() => {}) : null;
         if (leave) core.voice(s.gid, null);
         s.voice = {}; s.vc = '';
+        await gone;
         await dropNp(s);
     }
 
@@ -271,7 +278,7 @@ function create(core) {
     /** Kanal, in dem der Bot gerade gebraucht wird, falls nicht ch (sonst '') – Musik, Warteschlange, 24/7 oder Vorlesen */
     function busyElsewhere(gid, ch) {
         const s = S.get(gid);
-        return s && s.joined && s.vc && s.vc !== ch && (s.cur || s.queue.length || s.hold || cfg(gid).stay) ? s.vc : '';
+        return s && s.joined && s.vc && s.vc !== ch && (s.cur || s.queue.length || s.hold || s.joining || cfg(gid).stay) ? s.vc : '';
     }
     /** Fürs Vorlesen in ch beitreten und den Kanal halten */
     async function acquire(gid, ch) {
@@ -280,8 +287,9 @@ function create(core) {
         if (other) throw Object.assign(new Error('Ich bin gerade in <#' + other + '>.'), { busy: other });
         const s = st(gid);
         clearTimeout(s.idle); s.idle = null; s.hold = true;
-        try { await join(s, ch); }
-        catch (e) { if (!s.cur) await cleanup(s, true); throw e; }
+        const joined = join(s, ch), no = s.joinNo;
+        try { await joined; }
+        catch (e) { if (s.joinNo === no && !s.cur && !s.queue.length) await cleanup(s, true); throw e; }   // nur den eigenen Beitritt aufräumen
     }
     /** Vorlesen braucht den Kanal nicht mehr: ohne Musik verlässt der Bot ihn (außer 24/7) */
     async function release(gid) {
@@ -291,13 +299,14 @@ function create(core) {
         s.hold = false;
         if (s.joined && !s.cur && !s.queue.length && !cfg(gid).stay) await cleanup(s, true);
     }
-    /** Ansage von einer kurzlebigen Adresse abspielen. Rückgabe 'ok' | 'fehler' | 'zeit' | 'abgebrochen' | 'weg'. */
-    async function announce(gid, url, volume, maxMs = 60000) {
+    /** Ansage von einer kurzlebigen Adresse abspielen; stillWanted() wird direkt vor dem Abspielen gefragt. Rückgabe 'ok' | 'fehler' | 'zeit' | 'abgebrochen' | 'weg'. */
+    async function announce(gid, url, volume, maxMs = 60000, stillWanted = null) {
         const s = S.get(gid);
         if (!s || !s.joined) return 'weg';
         const r = await ll('GET', '/loadtracks?identifier=' + encodeURIComponent(url));
         if (!r || r.loadType !== 'track') return 'fehler';
         await quiet(s);
+        if (stillWanted && !(await stillWanted())) return 'abgebrochen';   // gelöscht, übersprungen, verlassen … während des Ladens
         if (!s.joined) return 'weg';
         const had = s.cur ? { track: s.cur, pos: position(s), paused: s.paused } : null;
         const id = 'a' + (++annNo);
@@ -354,7 +363,10 @@ function create(core) {
         s.cur = t; s.pos = 0; s.posAt = Date.now(); s.paused = false;
         await player(s.gid, { track: { encoded: t.encoded }, paused: false, volume: s.volume || cfg(s.gid).volume, filters: EFFECTS[s.effect] ? EFFECTS[s.effect].f : {} });
     }
-    async function next(s, failed) {
+    // Titelwechsel je Server nacheinander: sonst starten zwei gleichzeitige Aufrufe zwei Titel und einer geht verloren
+    const serial = (s, fn) => { const run = s.chain.then(fn); s.chain = run.then(() => {}, () => {}); return run; };
+    const next = (s, failed) => serial(s, () => advance(s, failed));
+    async function advance(s, failed) {
         await quiet(s);
         const prev = s.cur;
         if (prev && !failed) { if (s.loop === 'track') return start(s, prev); if (s.loop === 'queue') s.queue.push(prev); }
@@ -368,8 +380,10 @@ function create(core) {
     }
     async function play(gid, uid, ch, q, textCh, front) {
         const s = st(gid);
-        if (s.vc && s.joined && s.vc !== ch && (s.cur || s.hold)) throw new Error('Ich spiele schon in <#' + s.vc + '> – komm dorthin.');
+        const free = () => { if (s.vc && s.joined && s.vc !== ch && (s.cur || s.queue.length || s.hold || s.joining)) throw new Error('Ich bin gerade in <#' + s.vc + '> – komm dorthin.'); };
+        free();
         const r = await resolve(q, uid);
+        free();   // die Suche dauert: inzwischen kann der Bot anderswo gebraucht werden
         if (!r.tracks.length) throw new Error('Nichts gefunden für „' + cut(q, 80) + '“.');
         if (s.queue.length + r.tracks.length > MAX_QUEUE) throw new Error('Warteschlange voll (höchstens ' + MAX_QUEUE + ').');
         if (textCh) s.text = textCh;
@@ -377,8 +391,7 @@ function create(core) {
         await join(s, ch);
         if (front) s.queue.unshift(...r.tracks); else s.queue.push(...r.tracks);
         await quiet(s);
-        const started = !s.cur;
-        if (started) await next(s);
+        const started = await serial(s, async () => { if (s.cur) return false; await advance(s); return true; });
         return { r, started, s };
     }
 
@@ -443,6 +456,7 @@ function create(core) {
     async function control(gid, act, arg) {
         const s = st(gid);
         const need = () => { if (!s.cur) throw new Error('Gerade läuft nichts.'); };
+        if (act === 'stop') abortAnnounce(gid);   // Stopp beendet auch die laufende Ansage
         if (act !== 'leave') await quiet(s);
         switch (act) {
             case 'pause': need(); s.pos = position(s); s.posAt = Date.now(); s.paused = !s.paused; await player(gid, { paused: s.paused }); return s.paused ? '⏸ Pausiert.' : '▶ Weiter geht’s.';
@@ -536,7 +550,7 @@ function create(core) {
     }
     async function dashControl(gid, act, arg) { const s = st(gid); const m = await control(gid, act, arg); refreshNp(s); return m; }
 
-    function stop() { stopped = true; try { if (ws) ws.close(1000); } catch (e) { /* egal */ } }
+    function stop() { stopped = true; for (const s of S.values()) { clearTimeout(s.idle); clearTimeout(s.alone); if (s.joinFail) s.joinFail(); } try { if (ws) ws.close(1000); } catch (e) { /* egal */ } }
     function health() { return { enabled: enabled(), online: wsOk, players: stats ? stats.players : 0, playing: stats ? stats.playing : 0, ytdlp: !!ytdlp }; }
 
     return { hooks, acquire, release, announce, abortAnnounce, busyElsewhere, channelOf, enabled, local: () => { try { return ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(base).hostname); } catch (e) { return false; } },
@@ -544,4 +558,18 @@ function create(core) {
         _test: { st, onLL, resolve, fmt, parseTime, setSid: v => { sid = v; } } };
 }
 
-module.exports = { ytdlpResolver, create, EFFECTS, fmt, parseTime };
+/** Knopf-Antwort: dauert sie länger (laufende Ansage), erst bestätigen (Typ 6) und dann nachreichen – Discord wartet nur 3 s */
+async function answerComponent(rest, app, it, run, quickMs = 1500) {
+    const cb = '/interactions/' + it.id + '/' + it.token + '/callback';
+    const job = Promise.resolve().then(run);
+    let timer;
+    const quick = await Promise.race([job, new Promise(r => { timer = setTimeout(() => r(null), quickMs); })]);
+    clearTimeout(timer);
+    if (quick) return rest('POST', cb, quick);
+    await rest('POST', cb, { type: 6 });
+    const res = await job, data = Object.assign({ allowed_mentions: { parse: [] } }, res.data);
+    if (res.type === 7) return rest('PATCH', '/webhooks/' + app + '/' + it.token + '/messages/@original', data);
+    return rest('POST', '/webhooks/' + app + '/' + it.token, data);
+}
+
+module.exports = { ytdlpResolver, answerComponent, create, EFFECTS, fmt, parseTime };
