@@ -58,7 +58,12 @@ function create(core) {
     const { rest, log, store } = core;
     const site = () => core.site || null;
     const now = () => (core.now ? core.now() : Date.now());
-    const cfg = gid => { const d = store.get(gid); d.nexus = Object.assign(DEF(), d.nexus || {}); d.nexus.vs = Object.assign(DEF().vs, d.nexus.vs || {}); return d.nexus; };
+    /** Einstellungen des Servers – immer dasselbe Objekt (es wird über await hinweg gehalten), nur fehlende Vorgaben kommen dazu */
+    const cfg = gid => {
+        const d = store.get(gid), v = DEF(), fill = (o, def) => { for (const k of Object.keys(def)) if (o[k] === undefined) o[k] = def[k]; return o; };
+        d.nexus = fill(d.nexus || {}, v); fill(d.nexus.vs, v.vs);
+        return d.nexus;
+    };
     const mcache = new Map();   // gid:uid → { at, m (Mitglied oder null) }
     const lists = new Map();    // gid → { at, ids: [uid] } – Mitgliederliste des Servers (ohne Bots)
     const reports = new Map();  // gid:uid → [Zeitpunkte] (/melden)
@@ -358,8 +363,16 @@ function create(core) {
                     }
                     const chans = await hp.channels(w.gid, true);
                     const sicht = B_VIEW | B_SEND | B_HISTORY, da = chans.find(c => String(c.id) === n.supporter_channel);
+                    let hinweis = '';
                     if (da) {   // Rolle inzwischen gewechselt: der neuen Rolle den Kanal öffnen, sonst nichts ändern
-                        if (!(da.permission_overwrites || []).some(o => String(o.id) === String(role.id))) { await rest('PUT', '/channels/' + da.id + '/permissions/' + role.id, { type: 0, allow: String(sicht), deny: '0' }, 0, hdr); neu.push('Zugang für „' + clip(role.name, 60) + '“ zu #' + clip(da.name, 60)); }
+                        const eintrag = (da.permission_overwrites || []).find(o => String(o.id) === String(role.id));
+                        if (eintrag) { if (!(BigInt(eintrag.allow || 0) & B_VIEW)) hinweis = ' Achtung: Die Rolle hat im Kanal einen Eintrag ohne „Kanal ansehen“ – bitte in Discord prüfen.'; }
+                        else {
+                            if (da.nsfw) bad('Der gespeicherte Supporter-Kanal ist altersbeschränkt – er wird nicht über diesen Knopf geöffnet.');
+                            // wie in Discord selbst: wer den Kanal nicht sieht oder dort keine Rechte verwalten darf, öffnet ihn auch hier nicht
+                            const { perm } = await hp.chPerm(w, String(da.id)), nötig = sicht | P.ROLES;
+                            if ((perm & nötig) !== nötig) bad('Im Supporter-Kanal fehlen dir dafür die Rechte (ansehen, schreiben, Verlauf und Rechte verwalten).');
+                            hinweis = ' Rollen, die vorher Zugang hatten, behalten ihn – bei Bedarf in Discord entfernen.'; await rest('PUT', '/channels/' + da.id + '/permissions/' + role.id, { type: 0, allow: String(sicht), deny: '0' }, 0, hdr); neu.push('Zugang für „' + clip(role.name, 60) + '“ zu #' + clip(da.name, 60)); }
                     } else {
                         const c = await rest('POST', '/guilds/' + w.gid + '/channels', { name: str(b.name, 100) || 'supporter', type: 0, topic: 'Danke für eure Unterstützung! Diesen Kanal sehen nur Supporter und das Team.',
                             permission_overwrites: [{ id: w.gid, type: 0, allow: '0', deny: String(B_VIEW) }, { id: String(role.id), type: 0, allow: String(sicht), deny: '0' }, { id: bot, type: 1, allow: String(sicht), deny: '0' }] }, 0, hdr);
@@ -367,8 +380,9 @@ function create(core) {
                         n.supporter_channel = String(c.id); neu.push('Kanal #' + (c.name || 'supporter')); store.save(w.gid);
                         await hp.channels(w.gid, true).catch(() => null);
                     }
+                    const why = await grantProblem(w.gid, role.id); if (why) hinweis += ' Der Bot kann die Rolle noch nicht vergeben: ' + why;
                     log('Dashboard', clip(who, 60), w.gid, 'Supporter-Bereich eingerichtet');
-                    return { msg: neu.length ? 'Eingerichtet: ' + neu.join(' und ') + '.' : 'Rolle und Kanal sind schon eingerichtet.' };
+                    return { msg: (neu.length ? 'Eingerichtet: ' + neu.join(' und ') + '.' : 'Rolle und Kanal sind schon eingerichtet.') + hinweis };
                 } finally { setupBusy.delete(w.gid); }
             },
             async vrcsync({ w }) {

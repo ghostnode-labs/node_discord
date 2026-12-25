@@ -1139,7 +1139,7 @@ function nxSup(n) {
     fill('#nxSup', '<p class="muted">Wer auf der GhostNode-Webseite Supporter ist (Ko-fi bzw. Supporter-Rolle), sein Discord-Konto dort verknüpft und im Datenschutz-Center „Supporter-Rolle auf Discord zeigen“ eingeschaltet hat, bekommt diese Rolle automatisch – nur auf Servern, die die Besitzerin freigegeben hat. Der Bot nimmt nur Rollen weg, die er selbst vergeben hat.</p>'
         + '<label class="f"><span>Supporter-Rolle</span>' + nxRoleSel('nxSupRole', n.supporter_role, '— keine (aus) —', 'Supporter-Rolle') + '</label>'
         + '<p class="hint">Nie mit Verwaltungsrechten, nie 18+ (18+ nur über /verifizieren). Mitglieder können den Abgleich auf der Webseite abschalten. Zurzeit vom Bot vergeben: ' + (n.supporter_count || 0) + '.</p>'
-        + '<p>Supporter-Kanal: ' + (n.supporter_channel && (SC.ch || []).some(x => x.id === n.supporter_channel) ? '<b>' + esc(nxChName(n.supporter_channel)) + '</b>' : '<b>noch keiner</b>') + '</p>'
+        + '<p>Supporter-Kanal: ' + (!n.supporter_channel ? '<b>noch keiner</b>' : (SC.ch || []).some(x => x.id === n.supporter_channel) ? '<b>' + esc(nxChName(n.supporter_channel)) + '</b>' : 'eingerichtet, für dich nicht sichtbar (oder inzwischen gelöscht)') + '</p>'
         + '<p class="hint">„Rolle und Kanal einrichten“ legt an, was fehlt: die Rolle „Supporter“ (ohne Rechte, eigene Farbe, eigene Gruppe in der Mitgliederliste) und einen Textkanal, den nur diese Rolle und Administratoren sehen. Vorhandenes bleibt unverändert.</p>'
         + '<button class="btn gold" data-nxsave>💾 Speichern</button> <button class="btn" data-nxsupsetup>Rolle und Kanal einrichten</button>');
     fill('#nxMod', '<p class="muted">Mod-Kanal: ' + (n.modlog ? '<b>' + esc(nxChName(n.modlog)) + '</b>' : '<span class="pill bad">keiner</span> – im Reiter <button class="btn sm" data-tab="mod">🛡 Moderation</button> einstellen') + '</p>'
@@ -1182,6 +1182,7 @@ Object.assign(SV, { nexus() { Promise.all([loadCh(), loadRoles(), sapi('nexus'),
 document.addEventListener('click', e => {
     const q = s2 => e.target.closest(s2);
     if (q('[data-nxsave]')) return act('nexus_cfg', { supporter_role: val('#nxSupRole'), warn_join: chk('#nxWarn') }, () => sapi('nexus').then(nxSup)).catch(() => {});
+    if (q('[data-nxsupsetup]') && NX.n && val('#nxSupRole') !== (NX.n.supporter_role || '')) return toast('Bitte zuerst die gewählte Rolle speichern.', true);
     if (q('[data-nxsupsetup]')) return act('nexus_sup_setup', {}, () => { SC.ch = SC.roles = null; SV.nexus(); }).catch(() => {});
     if (q('[data-nxrowadd]')) { if (document.querySelectorAll('[data-nxrow]').length >= 25) return toast('Höchstens 25 Zuordnungen', true); return $('#nxRows').insertAdjacentHTML('beforeend', nxRow()); }
     if (q('[data-nxrowdel]')) return q('[data-nxrow]').remove();
