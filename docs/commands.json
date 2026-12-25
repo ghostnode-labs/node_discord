@@ -1176,6 +1176,24 @@
     ]
   },
   {
+    "name": "meine-daten",
+    "description": "Deine gespeicherten Daten auf diesem Server ansehen oder löschen",
+    "options": [
+      {
+        "type": 1,
+        "name": "anzeigen",
+        "description": "Zeigt und liefert deine Daten als Datei – nur für dich sichtbar",
+        "options": []
+      },
+      {
+        "type": 1,
+        "name": "loeschen",
+        "description": "Löscht deine Daten auf diesem Server (mit Rückfrage)",
+        "options": []
+      }
+    ]
+  },
+  {
     "name": "checkin",
     "description": "🛡️ Check-in für ein Event erstellen (Team meldet sich per Knopf)",
     "options": []
@@ -1241,6 +1259,43 @@
           {
             "name": "Alle Zeit",
             "value": "alle"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "regeln",
+    "description": "Jugendfreie Regeln für Discord und die GhostNode-Dienste",
+    "options": [
+      {
+        "type": 3,
+        "name": "dienst",
+        "description": "Ohne Auswahl: Allgemein und Discord. Oder die Regeln eines Dienstes.",
+        "choices": [
+          {
+            "name": "Allgemein",
+            "value": "allgemein"
+          },
+          {
+            "name": "Webseite",
+            "value": "webseite"
+          },
+          {
+            "name": "GhostSocials",
+            "value": "mastodon"
+          },
+          {
+            "name": "GhostPictures",
+            "value": "pixelfed"
+          },
+          {
+            "name": "GhostChat",
+            "value": "matrix"
+          },
+          {
+            "name": "GhostBot",
+            "value": "discord"
           }
         ]
       }

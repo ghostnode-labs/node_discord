@@ -41,6 +41,7 @@ Files: `bot.js` (gateway, REST, VRC Nexus commands), `features.js` (community fe
 | ⏰ Reminders | `/erinnerung neu in:2h text:…` (also `18:30`, `morgen 9:00`, `24.12. 18:00`), `/erinnerung liste` (delete buttons) – delivered in the channel, DM as fallback |
 | ℹ Info | `/info server`, `/info nutzer`, `/avatar` |
 | 🎲 Fun | `/wuerfel` (several dice with `anzahl`), `/muenze`, `/8ball`, `/auswahl`, `/zufall`, `/hilfe` |
+| 🔒 Privacy | `/meine-daten anzeigen` (your data of this server as a file, visible only to you) and `/meine-daten loeschen` (with confirmation) – see *Privacy* |
 
 Everything can be configured in the **web dashboard** or in Discord with `/einstellungen …` (needs *Manage Server*); moderation commands are only shown to members with the matching Discord permission and are checked again by the bot.
 
@@ -48,6 +49,17 @@ Everything can be configured in the **web dashboard** or in Discord with `/einst
 
 **Invite link permissions:** `1460577332246` (view channels, send messages, embeds, history, manage messages, kick, ban, manage roles, moderate members, private threads, manage channels and move members for temp voice, connect + speak for music). Bots invited with the old link: re-invite with the new link or give the bot role *Connect*, *Speak*, *Manage Channels* and *Move Members*. The bot's role must be **above** the roles it hands out.
 
+
+## Privacy
+
+Data is kept per server in `data/<server-id>.json` (XP, warnings, birthdays, reminders, suggestions, polls, giveaways, tickets, check-ins and the settings).
+
+- **Members:** `/meine-daten anzeigen` returns everything stored about them on this server; `/meine-daten loeschen` deletes it after a confirmation.
+- **Members who leave:** their data is removed after **30 days** (per server 0–365, dashboard → Moderation); rejoining cancels this. Leaves the bot missed are picked up by a daily check of a few members (only Discord's "Unknown Member" answer counts).
+- **Warnings** expire after **12 months** (per server 1–60).
+- **Managers** (*Manage Server*) can delete all data of a member in the dashboard.
+- **What stays, on purpose:** warnings that have not expired and running GhostNode bans (active sanctions), moderation log entries, a member's own safety pause, and the note that the bot gave a role (only while the member is on the server). Messages posted in Discord (mod log, polls, check-in summaries) are not deleted by the bot.
+- Server backups may still contain deleted data until they expire.
 
 ## Music (Lavalink)
 

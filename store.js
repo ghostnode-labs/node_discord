@@ -12,6 +12,7 @@ const DEF_CFG = {
     automod: { words: [], invites: false, links: false, spam: false, caps: false, exempt_roles: [], timeout_min: 0 },
     birthday_channel: '', ticket_channel: '', ticket_roles: [],
     site_channel: '',   // 2.8: Standard-Kanal der Webseite („In Discord teilen“ aus VRC Nexus u. a.)
+    retain_left_days: 30, warn_months: 12,   // Datenschutz (privacy.js): Frist für Ausgetretene (Tage), Verfall von Verwarnungen (Monate)
 };
 
 class Store {

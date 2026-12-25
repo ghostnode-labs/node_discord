@@ -31,7 +31,7 @@ test('Dashboard – Discord-Login (state), nur verwaltbare Server mit Bot, CSRF,
             { id: NOBOT, name: 'Ohne Bot', permissions: '8' }] };
         throw new Error('unerwartet ' + u);
     };
-    const dash = createDashboard({ CFG: { app: '123', api: 'https://discord.com/api/v10' }, rest, store, log: () => {}, botGuilds: () => [G, OTHER], oauthFetch, platforms: () => ({ discord: { state: 'verbunden' }, matrix: { state: 'aus' }, telegram: { state: 'aus' } }) });
+    const dash = createDashboard({ CFG: { app: '123', api: 'https://discord.com/api/v10' }, rest, store, log: () => {}, botGuilds: () => [G, OTHER], oauthFetch, privacy: require('../privacy').create({ rest, log: () => {}, store }), platforms: () => ({ discord: { state: 'verbunden' }, matrix: { state: 'aus' }, telegram: { state: 'aus' } }) });
     const srv = http.createServer((q, s) => dash.handle(q, s)); await new Promise(r => srv.listen(0, '127.0.0.1', r));
     const B = 'http://127.0.0.1:' + srv.address().port;
     const go = (p, o = {}) => fetch(B + p, Object.assign({ redirect: 'manual' }, o));
@@ -80,6 +80,15 @@ test('Dashboard – Discord-Login (state), nur verwaltbare Server mit Bot, CSRF,
         store.get(G).xp['700000000000000009'] = { xp: 500, msgs: 3 };
         assert.strictEqual((await post('/xp', { all: true })).status, 400, 'ohne Bestätigung');
         assert.strictEqual((await post('/xp', { user: '700000000000000009' })).status, 200); assert.ok(!store.get(G).xp['700000000000000009']);
+        // Datenschutz: Fristen speichern (mit Grenzen), alle Daten eines Mitglieds löschen
+        assert.strictEqual((await post('/cfg', { retain_left_days: 14, warn_months: 6 })).status, 200);
+        assert.ok(store.get(G).cfg.retain_left_days === 14 && store.get(G).cfg.warn_months === 6);
+        for (const bad of [{ retain_left_days: -1 }, { warn_months: 0 }]) assert.strictEqual((await post('/cfg', bad)).status, 400);
+        store.get(G).bdays['700000000000000009'] = '01.01';
+        assert.strictEqual((await post('/member_delete', { user: '700000000000000009' })).status, 400, 'ohne Bestätigung');
+        assert.strictEqual((await post('/member_delete', { user: '700000000000000009', confirm: 'LÖSCHEN' }, 'falsch')).status, 403);
+        r = await post('/member_delete', { user: '700000000000000009', confirm: 'LÖSCHEN' });
+        assert.ok(r.status === 200 && (await r.json()).removed.Geburtstag === 1 && !store.get(G).bdays['700000000000000009']);
         // Abmelden
         await go('/logout', { headers: { cookie } });
         assert.strictEqual((await go('/api/me', { headers: { cookie } })).status, 401);

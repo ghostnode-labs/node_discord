@@ -34,7 +34,7 @@ const inviteUrl = (app, gid) => 'https://discord.com/oauth2/authorize?client_id=
     + (/^\d{15,22}$/.test(String(gid || '')) ? '&guild_id=' + gid + '&disable_guild_select=true' : '');
 const LIST_MS = 5 * 60000;   // /users/@me/guilds höchstens alle 5 min neu holen (Rate-Limit)
 
-function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, extras, server, siteListener, roleGuard, platforms }) {
+function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, extras, server, siteListener, roleGuard, platforms, privacy }) {
     const sessions = new Map(), states = new Map(), cache = new Map(), whoCache = new Map();
     const guard = roleGuard || (server && server.helpers && server.helpers.guard) || createRoleGuard({ rest, log });
     const secret = String(process.env.DISCORD_CLIENT_SECRET || '').trim();
@@ -116,6 +116,7 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
         if (p.goodbye_text !== undefined) txt('goodbye_text', p.goodbye_text, 1000);
         if (p.level_text !== undefined) txt('level_text', p.level_text, 500);
         if (p.levels !== undefined) c.levels = !!p.levels;
+        for (const [k, lo, hi] of [['retain_left_days', 0, 365], ['warn_months', 1, 60]]) if (p[k] !== undefined) { const n = Math.round(Number(p[k])); if (!(n >= lo && n <= hi)) throw new Error((k === 'warn_months' ? 'Verfall der Verwarnungen: ' : 'Frist für Ausgetretene: ') + lo + '–' + hi); c[k] = n; }
         if (p.autoroles !== undefined) { const l = roles(p.autoroles, 10); for (const v of l) await assignOk(v, c.autoroles || []); c.autoroles = l; }
         if (p.ticket_roles !== undefined) c.ticket_roles = roles(p.ticket_roles, 10);
         if (p.xp_ignore_channels !== undefined) { const l = (Array.isArray(p.xp_ignore_channels) ? p.xp_ignore_channels : []).map(String); if (!l.every(chOk)) throw new Error('Unbekannter Kanal'); c.xp_ignore_channels = l.slice(0, 50); }
@@ -340,6 +341,12 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
                     store.save(gid); audit('Befehl ' + name); return send(res, 200, { ok: true, cmds: d.cmds });
                 }
                 case 'warns': { const id = String(b.user || ''); if (!/^\d{15,22}$/.test(id)) throw new Error('Ungültige ID'); delete d.warns[id]; store.save(gid); audit('Verwarnungen ' + id); return send(res, 200, { ok: true }); }
+                case 'member_delete': {   // Art. 17: alle Daten eines Mitglieds (Recht „Server verwalten“, oben live geprüft)
+                    const id = String(b.user || ''); if (!/^\d{15,22}$/.test(id)) throw new Error('Ungültige ID');
+                    if (b.confirm !== 'LÖSCHEN') throw new Error('Bestätigung fehlt');
+                    if (!privacy) throw new Error('Nicht verfügbar');
+                    const r = privacy.eraseMember(gid, id, 'admin'); audit('Daten gelöscht ' + id); return send(res, 200, Object.assign({ ok: true }, r));
+                }
                 case 'xp': {
                     if (b.all) { if (b.confirm !== 'ZURÜCKSETZEN') throw new Error('Bestätigung fehlt'); d.xp = {}; }
                     else { const id = String(b.user || ''); if (!/^\d{15,22}$/.test(id)) throw new Error('Ungültige ID'); delete d.xp[id]; }

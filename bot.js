@@ -105,6 +105,9 @@ W = require('./website').create({ rest: (...a) => rest(...a), log: (...a) => log
     commandNames: () => COMMANDS.map(c => c.name), registerGuild: gid => registerGuild(gid) });
 COMMANDS.push(...W.COMMANDS, ...A.COMMANDS); Object.assign(F.H, W.H, A.H); for (const n of A.EPH) F.EPH.add(n);
 F.hooks.quickPanel = W.quickPanel;
+// Datenschutz: /meine-daten, Daten Ausgetretener, Verfall von Verwarnungen (privacy.js)
+const PV = require('./privacy').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, adult: A });
+COMMANDS.push(...PV.COMMANDS);
 S.extend(W.actions(S.helpers)); S.extend(A.actions(S.helpers));
 // 2.10: Check-in (Embed mit Knöpfen, Thread, Schließzeit) – /checkin öffnet nur das Formular, alles Weitere im Dashboard
 const CK = require('./checkin').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store });
@@ -260,6 +263,7 @@ async function onInteraction(it) {
             if (data.content) return rest('POST', '/webhooks/' + CFG.app + '/' + it.token, data);
             return rest('PATCH', '/webhooks/' + CFG.app + '/' + it.token + '/messages/@original', data);
         }
+        if (cid.startsWith('pv:')) return rest('POST', '/interactions/' + it.id + '/' + it.token + '/callback', await PV.onComponent(it));
         if (cid.startsWith('m|')) return answer(it, 'noch-eins', async () => (await W.onComponent(it)).data, false);   // Bild holen kann dauern → ggf. aufschieben
         if (cid.startsWith('sr|')) return answer(it, 'reddit', async () => (await SO.onComponent(it)).data, false);
         if (cid.startsWith('ly:')) return LY.onComponent(it).catch(e => log('Layout:', e.message));   // antwortet selbst (aufgeschoben)
@@ -279,6 +283,7 @@ async function onInteraction(it) {
     const opts = Object.fromEntries(raw.map(o => [o.name, o.value]));
     if (name === 'layout') return LY.onCommand(it, subName, opts, it.data.resolved).catch(e => log('Layout:', e.message));   // antwortet selbst (Datei-Antwort, immer aufgeschoben + nur für dich sichtbar)
     if (name === 'reddit') return answer(it, name, () => SO.H.reddit(it, opts), false);   // auch in Direktnachrichten (nur Besitzerin)
+    if (name === 'meine-daten') return answerFiles(it, name, () => PV.command(it, subName));   // immer nur für die Person selbst sichtbar
     if (name === 'ghoststrip') return answerFiles(it, name, () => A.strip(it, opts));   // 🔞 *** immer aufgeschoben + nur für dich sichtbar (ggf. mit Bild)
     if (F.H[name]) {
         if (!it.guild_id) return rest('POST', '/interactions/' + it.id + '/' + it.token + '/callback', { type: 4, data: { content: 'Dieser Befehl geht nur auf Servern.', flags: 64 } });
@@ -350,8 +355,8 @@ class Gateway {
                 else if (m.t === 'RESUMED') { this.ready = true; this.backoff = 1000; log('Verbindung wieder aufgenommen'); }
                 else if (m.t === 'INTERACTION_CREATE') await onInteraction(m.d);
                 else if (m.t === 'MESSAGE_CREATE') await F.onMessage(m.d);
-                else if (m.t === 'GUILD_MEMBER_ADD') { await F.onMemberAdd(m.d); await NL.onMemberAdd(m.d).catch(e => log('Warnliste:', e.message)); }
-                else if (m.t === 'GUILD_MEMBER_REMOVE') await F.onMemberRemove(m.d);
+                else if (m.t === 'GUILD_MEMBER_ADD') { PV.onMemberAdd(m.d); await F.onMemberAdd(m.d); await NL.onMemberAdd(m.d).catch(e => log('Warnliste:', e.message)); }
+                else if (m.t === 'GUILD_MEMBER_REMOVE') { PV.onMemberRemove(m.d); await F.onMemberRemove(m.d); }
                 else if (m.t === 'GUILD_CREATE') { F.onGuild(m.d); M.onGuild(m.d); X.onGuild(m.d); }
                 else if (m.t === 'VOICE_STATE_UPDATE') { M.onVoiceState(m.d); await X.onVoiceState(m.d); }
                 else if (m.t === 'VOICE_SERVER_UPDATE') M.onVoiceServer(m.d);
@@ -401,6 +406,8 @@ async function start() {
     setInterval(() => S.tick().catch(e => log('Geplante Nachrichten:', e.message)), 30000);
     setInterval(() => W.tick().catch(e => log('Auto-Posts:', e.message)), 60000);
     setInterval(() => A.tick().catch(e => log('18+-Prüfung:', e.message)), 60000);
+    const privacy = () => PV.tick().catch(e => log('Datenschutz-Fristen:', e.message));
+    setTimeout(privacy, 60000); setInterval(privacy, 10 * 60000);
     setInterval(() => NL.tick().catch(e => log('Nexus-Abgleich:', e.message)), 60000);
     const syncRules = () => RULES.tick().catch(() => log('Regelabgleich fehlgeschlagen.'));
     setTimeout(syncRules, 30000); setInterval(syncRules, 5 * 60000);
@@ -414,7 +421,7 @@ async function start() {
     // Web-Dashboard + /health (Plesk/Passenger erwartet ohnehin einen HTTP-Dienst – dort immer lauschen)
     const port = CFG.port || (process.env.IN_PASSENGER === '1' || typeof PhusionPassenger !== 'undefined' ? 3000 : 0);
     if (port) {
-        const dash = require('./dashboard').createDashboard({ CFG, rest, store, log, botGuilds, music: M, extras: X, server: S, siteListener: SITE_IN, roleGuard: RG, platforms: platformStatus });
+        const dash = require('./dashboard').createDashboard({ CFG, rest, store, log, botGuilds, music: M, extras: X, server: S, siteListener: SITE_IN, roleGuard: RG, platforms: platformStatus, privacy: PV });
         http.createServer((q, s) => { if (q.url === '/health' || q.url.startsWith('/health?')) { s.writeHead(200, { 'Content-Type': 'application/json' }); return s.end(JSON.stringify({ ok: gw.ready, service: 'ghostnode-discord-bot', version: require('./package.json').version, uptime_s: Math.round((Date.now() - gw.started) / 1000), connected_s: gw.ready ? Math.round((Date.now() - gw.readyAt) / 1000) : 0, reconnects: gw.closes, last_close: gw.lastClose, privileged_intents: !!(INTENTS & I.CONTENT), music: M.health(), servers: botGuilds().length, platforms: Object.fromEntries(Object.entries(platformStatus()).map(([k, v]) => [k, v.state])) })); }
             dash.handle(q, s).catch(e => { log('Dashboard:', e.message); try { s.writeHead(500); s.end(); } catch (x) { /* schon gesendet */ } }); }).listen(...listenArgs(port), () => log('Web-Dashboard und /health auf Port', port));
     }
@@ -424,7 +431,7 @@ async function start() {
 }
 
 if (process.env.BOT_NO_AUTOSTART !== '1') start();
-module.exports = { CFG, COMMANDS, HANDLERS, PL, MX, TG, platformStatus, F, C, M, X, S, A, W, CK, SO, LY, NL, SITE_IN, registerGuild, store, botGuilds, Gateway, onInteraction, checkRelease, registerCommands, firstHeartRate, start };
+module.exports = { CFG, COMMANDS, HANDLERS, PL, MX, TG, platformStatus, F, C, M, X, S, A, W, CK, SO, LY, NL, PV, SITE_IN, registerGuild, store, botGuilds, Gateway, onInteraction, checkRelease, registerCommands, firstHeartRate, start };
 
 /** HOST (optional): z. B. 127.0.0.1 hinter einem Reverse-Proxy (ghostnode-root.sh); ohne HOST wie bisher auf allen Adressen (Plesk/Passenger) */
 function listenArgs(port) { return process.env.HOST ? [port, process.env.HOST] : [port]; }

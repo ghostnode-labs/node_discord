@@ -112,7 +112,7 @@ function create(core) {
     const userOf = it => (it.member && it.member.user) || it.user || { id: '0', username: '?' };
     function wlog(gid, it, what, ok, note) {
         if (!gid) return;
-        const w = W(gid); w.log.unshift({ at: now(), user: uname(userOf(it)), what, ok: !!ok, note: String(note || '').slice(0, 160) }); w.log = w.log.slice(0, 80);
+        const w = W(gid); w.log.unshift({ at: now(), user: uname(userOf(it)), uid: String(userOf(it).id || ''), what, ok: !!ok, note: String(note || '').slice(0, 160) }); w.log = w.log.slice(0, 80);
         if (ok) w.stats[what] = (w.stats[what] || 0) + 1;
         store.save(gid);
     }
