@@ -218,19 +218,20 @@ async function openGuild(id, t) {
 /* Reiter in Gruppen: Server (Verwaltung über den Bot), Schutz, Community (Funktionen des Bots) */
 const NAV = [['Server', [['overview', '📊 Übersicht'], ['msgs', '💬 Nachrichten'], ['sched', '⏰ Geplant'], ['members', '👥 Mitglieder'], ['chans', '🗂 Kanäle & Rollen'], ['sevents', '📅 Events & Kalender'], ['emojis', '😀 Emojis'], ['layout', '🧱 Layout'], ['devfeed', '🤖 Automatik']]],
     ['Schutz', [['mod', '🛡 Moderation'], ['automod', '🤖 AutoMod']]],
-    ['Community', [['welcome', '👋 Willkommen'], ['levels', '📈 Levels'], ['leader', '🏆 Rangliste'], ['roles', '🎭 Rollen & Tickets'], ['cmds', '⌨ Befehle'], ['wbot', '🌐 Website-Befehle'], ['autoposts', '📡 Auto-Posts'], ['events', '🎁 Giveaways & Umfragen'], ['extras', '✨ Extras'], ['music', '🎵 Musik'], ['checkin', '🛡️ Check-ins'], ['nexus', '🥽 Nexus & VRChat'], ['misc', '🎂 Sonstiges']]]];
+    ['Community', [['welcome', '👋 Willkommen'], ['levels', '📈 Levels'], ['leader', '🏆 Rangliste'], ['roles', '🎭 Rollen & Tickets'], ['cmds', '⌨ Befehle'], ['wbot', '🌐 Website-Befehle'], ['autoposts', '📡 Auto-Posts'], ['events', '🎁 Giveaways & Umfragen'], ['extras', '✨ Extras'], ['music', '🎵 Musik'], ['tts', 'Vorlesen'], ['checkin', '🛡️ Check-ins'], ['nexus', '🥽 Nexus & VRChat'], ['misc', '🎂 Sonstiges']]]];
 /* 2.8: Reiter „🔞 18+“ nur für Webseiten-Konten mit Verified 18+ und NSFW-Recht (Ticket-Recht nsfw18; der Bot prüft jede Änderung zusätzlich live) */
 const n18 = () => !!(me && me.site && (me.site.perms || []).includes('nsfw18'));
 const navList = () => n18() ? NAV.concat([['18+', [['adult', '🔞 18+']]]]) : NAV;
 const TABS = { some: f => navList().flatMap(g => g[1]).some(f) };
 /* Eintrag „🎁 Text“ in feste Icon-Spalte + Text trennen (Icons bündig, Text linksbündig, Umbruch ohne Überlappung) */
-const navLabel = t => { const m = /^(\p{Extended_Pictographic}[\uFE0F\u200D\p{Extended_Pictographic}]*)\s+([\s\S]*)$/u.exec(t); return m ? '<span class="ni" aria-hidden="true">' + m[1] + '</span><span class="nt">' + m[2] + '</span>' : '<span class="nt">' + t + '</span>'; };
+const SPEAKER = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px"><path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg>';
+const navLabel = (t, k) => { if (k === 'tts') return '<span class="ni" aria-hidden="true">' + SPEAKER + '</span><span class="nt">' + t + '</span>'; const m = /^(\p{Extended_Pictographic}[\uFE0F\u200D\p{Extended_Pictographic}]*)\s+([\s\S]*)$/u.exec(t); return m ? '<span class="ni" aria-hidden="true">' + m[1] + '</span><span class="nt">' + m[2] + '</span>' : '<span class="nt">' + t + '</span>'; };
 function render() {
     if (!TABS.some(t => t[0] === tab)) tab = 'overview';
     location.hash = gid + '/' + tab; dirty = {};
     const g = me.guilds.find(x => x.id === gid);
     app.innerHTML = '<div class="row" style="margin-bottom:14px;flex-wrap:nowrap"><button class="btn sm" data-back style="flex:none">← Server</button><div class="gicon" style="width:36px;height:36px;flex:none">' + icon(g) + '</div><h2 style="margin:0;flex:1">' + esc(G.name || g.name) + '</h2></div>'
-        + '<div class="layout"><nav class="side" aria-label="Bereiche">' + navList().map(([h, l]) => '<span class="navh" aria-hidden="true">' + h + '</span>' + l.map(([k, t]) => '<button data-tab="' + k + '" title="' + esc(t) + '"' + (k === tab ? ' class="on" aria-current="page"' : '') + '>' + navLabel(t) + '</button>').join('')).join('') + '</nav><div id="pane">' + pane() + '</div></div>';
+        + '<div class="layout"><nav class="side" aria-label="Bereiche">' + navList().map(([h, l]) => '<span class="navh" aria-hidden="true">' + h + '</span>' + l.map(([k, t]) => '<button data-tab="' + k + '" title="' + esc(t) + '"' + (k === tab ? ' class="on" aria-current="page"' : '') + '>' + navLabel(t, k) + '</button>').join('')).join('') + '</nav><div id="pane">' + pane() + '</div></div>';
     if (SV[tab]) SV[tab]();
 }
 function pane() {
@@ -239,6 +240,7 @@ function pane() {
     switch (tab) {
         case 'music': return musicPane();
         case 'extras': return extrasPane();
+        case 'tts': return ttsPane();
         case 'overview': return svOverview() + '<div class="card"><h2>Bot-Statistik</h2><div class="stats">'
             + [[G.members, 'Mitglieder'], [s.ranked, 'Mitglieder mit XP'], [s.messages, 'gezählte Nachrichten'], [s.warns, 'Verwarnungen'], [s.cmds, 'eigene Befehle'], [s.open_tickets, 'offene Tickets'], [s.birthdays, 'Geburtstage']].map(([n, l]) => '<div class="stat"><b>' + esc(n) + '</b><span>' + l + '</span></div>').join('') + '</div></div>'
             + '<div class="card"><h2>Aktiv</h2><table>' + [['👋 Begrüßung', c.welcome_channel], ['📈 Levels', c.levels ? (c.level_channel || 'gleicher Kanal') : ''], ['🛡 Mod-Log', c.modlog_channel], ['📜 Logs', c.log_channel], ['🎂 Geburtstage', c.birthday_channel], ['🎫 Tickets', c.ticket_channel]]
@@ -283,6 +285,27 @@ function pane() {
 const fmt = ms => { if (!ms || ms > 1e12) return 'LIVE'; const t = Math.floor(ms / 1000), h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, x = String(t % 60).padStart(2, '0'); return h ? h + ':' + String(m).padStart(2, '0') + ':' + x : m + ':' + x; };
 const roleSel = (id, v, none = '— keine —') => '<select id="' + id + '"><option value="">' + none + '</option>' + G.roles.map(r => '<option value="' + r.id + '"' + (r.id === v ? ' selected' : '') + '>@ ' + esc(r.name) + '</option>').join('') + '</select>';
 const chSelId = (id, v, list, pre = '# ', none = '— aus —') => '<select id="' + id + '"><option value="">' + none + '</option>' + list.map(c => '<option value="' + c.id + '"' + (c.id === v ? ' selected' : '') + '>' + pre + esc(c.name) + '</option>').join('') + '</select>';
+/* Vorlesen: Übersetzer und Sprachausgabe laufen auf dem eigenen Server (vorlesen.js) */
+function ttsPane() {
+    const t = G.tts;
+    if (!t) return '<div class="card"><h2>Vorlesen</h2><p>Vorlesen ist auf diesem Bot nicht verfügbar.</p></div>';
+    const s = t.settings, chip = (id, label, on) => '<span role="button" tabindex="0" aria-pressed="' + on + '" class="chip' + (on ? ' on' : '') + '" data-id="' + esc(id) + '">' + label + '</span>';
+    const channels = G.channels.filter(c => c.type !== 15 && !c.nsfw), codes = Object.keys(t.names).filter(c => t.voices.includes(c) || s.langs.includes(c));
+    return '<div class="card"><h2>Vorlesen</h2>'
+        + (t.hint ? '<p><b>Noch nicht bereit:</b> ' + esc(t.hint.replace(/`/g, '')) + '</p>' : '')
+        + sw('ttsOn', s.on, 'Vorlesen auf diesem Server erlauben')
+        + '<h3>Erlaubte Textkanäle</h3><div class="chips" id="ttsCh" aria-label="Erlaubte Textkanäle">' + channels.map(c => chip(c.id, '# ' + esc(c.name), s.channels.includes(c.id))).join('') + '</div>'
+        + sw('ttsVc', s.voicechat, 'Auch den Text-Chat des Sprachkanals vorlesen')
+        + '<h3>Sprachen</h3>' + (codes.length ? '<div class="chips" id="ttsLang" aria-label="Sprachen">' + codes.map(c => chip(c, esc(t.names[c]) + ' (' + c + ')', s.langs.includes(c))).join('') + '</div>' : '<p class="muted">Der Sprach-Dienst meldet gerade keine Stimmen.</p>')
+        + '<p class="hint">Nichts gewählt = alle installierten Sprachen.' + (t.translator ? '' : ' Ohne Übersetzer ist nur Vorlesen ohne Übersetzung möglich (z. B. de-de).') + '</p>'
+        + sw('ttsNames', s.names, 'Namen ansagen (nur wenn jemand anderes spricht)')
+        + '<label class="f"><span>Lautstärke (10–150 %)</span><input type="number" id="ttsVol" min="10" max="150" value="' + esc(s.volume) + '"></label>'
+        + '<div class="save"><button class="btn gold" data-ttssave>Speichern</button></div></div>'
+        + '<div class="card"><h2>So geht es</h2><table>' + [['/ttts de-en', 'eigene Nachrichten übersetzt vorlesen lassen (vorher einem Sprachkanal beitreten)'], ['/ttts aus', 'wieder ausschalten'], ['/vorlesen', 'einen einzelnen Text vorlesen'],
+            ['/ttts skip · stopp', 'eigene Ansage; alles mit dem Recht „Mitglieder stummschalten“']].map(([a, b]) => '<tr><td><b>' + a + '</b></td><td class="muted">' + b + '</td></tr>').join('') + '</table>'
+        + '<p class="muted">Übersetzt und gesprochen wird auf dem GhostNode-Server, Texte werden nicht gespeichert. Altersbeschränkte Kanäle sind immer ausgeschlossen, Links werden als „Link“ angesagt, höchstens 300 Zeichen je Nachricht.</p>'
+        + '<p class="muted">Gerade aktiv: ' + t.active + ' · in der Warteschlange: ' + t.queue + '</p></div>';
+}
 function musicPane() {
     const m = G.music;
     if (!m || !m.enabled) return '<div class="card"><h2>🎵 Musik</h2><p>Musik ist auf diesem Bot noch <b>nicht eingerichtet</b>.</p><p class="muted">Discord verlangt in Sprachkanälen Ende-zu-Ende-Verschlüsselung (DAVE). Der Bot spielt deshalb über einen eigenen Musik-Dienst (Lavalink) auf dem Server. Der Server-Betreiber richtet ihn mit <code>bash ghostnode-root.sh bot</code> ein – danach ist hier alles aktiv.</p></div>';
@@ -1082,6 +1105,10 @@ document.addEventListener('click', e => {
         .then(r => { G.music = r.music; toast('✅ Gespeichert'); }).catch(er => toast('⚠ ' + er.message, true));
     if (q('[data-xsave]')) return api('/guild/' + gid + '/extras', { suggest: $('#xSug').value, star: $('#xStar').value, starMin: Number($('#xStarMin').value), starEmoji: $('#xStarEmoji').value, tempHub: $('#xHub').value, tempName: $('#xTempName').value, tempLimit: Number($('#xTempLimit').value) })
         .then(r => { G.extras = r.extras; toast('✅ Gespeichert'); }).catch(er => toast('⚠ ' + er.message, true));
+    if (q('[data-ttssave]')) { const ids = id => [...document.querySelectorAll('#' + id + ' .chip.on')].map(c => c.dataset.id), on = k => !!$('[data-k=' + k + ']').checked;
+        const body = { on: on('ttsOn'), voicechat: on('ttsVc'), names: on('ttsNames'), channels: ids('ttsCh'), volume: Number($('#ttsVol').value) };
+        if ($('#ttsLang')) body.langs = ids('ttsLang');
+        return api('/guild/' + gid + '/tts_cfg', body).then(r => { G.tts = r.tts; toast('✅ Gespeichert'); render(); }).catch(er => toast('⚠ ' + er.message, true)); }
     if (q('.chip')) { const c = q('.chip'); return c.setAttribute('aria-pressed', c.classList.toggle('on')); }
     if (q('[data-save]')) { const b = q('[data-save]'); b.disabled = true; const body = collect();
         const send = () => api('/guild/' + gid + '/cfg', body).then(r => { G.cfg = r.cfg; toast('✅ Gespeichert'); if (body.warn_months !== undefined) return reload(); })

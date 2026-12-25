@@ -95,16 +95,20 @@ function create(core) {
     }
 
     // ---------- AutoMod ----------
+    function automodRule(a, t) {
+        const low = t.toLowerCase();
+        if (a.words.length && a.words.some(w => w && new RegExp('(^|[^\\p{L}])' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '($|[^\\p{L}])', 'iu').test(low))) return 'verbotenes Wort';
+        if (a.invites && /(discord\.gg|discord(app)?\.com\/invite)\/\S+/i.test(t)) return 'Discord-Einladung';
+        if (a.links && /https?:\/\/\S+/i.test(t)) return 'Link';
+        if (a.caps && t.replace(/[^A-Za-zÄÖÜäöü]/g, '').length >= 12 && t === t.toUpperCase() && /[A-ZÄÖÜ]/.test(t)) return 'nur Großbuchstaben';
+        return '';
+    }
     async function automod(m) {
         const g = m.guild_id, a = store.get(g).cfg.automod, roles = (m.member && m.member.roles) || [];
         if (roles.some(r => a.exempt_roles.includes(r))) return false;
-        const t = String(m.content || ''), low = t.toLowerCase();
-        let why = '';
-        if (a.words.length && a.words.some(w => w && new RegExp('(^|[^\\p{L}])' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '($|[^\\p{L}])', 'iu').test(low))) why = 'verbotenes Wort';
-        else if (a.invites && /(discord\.gg|discord(app)?\.com\/invite)\/\S+/i.test(t)) why = 'Discord-Einladung';
-        else if (a.links && /https?:\/\/\S+/i.test(t)) why = 'Link';
-        else if (a.caps && t.replace(/[^A-Za-zÄÖÜäöü]/g, '').length >= 12 && t === t.toUpperCase() && /[A-ZÄÖÜ]/.test(t)) why = 'nur Großbuchstaben';
-        else if (a.spam) {
+        const t = String(m.content || '');
+        let why = automodRule(a, t);
+        if (!why && a.spam) {
             const k = g + ':' + m.author.id, list = (spam.get(k) || []).filter(x => Date.now() - x < 5000); list.push(Date.now()); spam.set(k, list);
             if (list.length >= 6) why = 'Spam';
         }
@@ -116,10 +120,17 @@ function create(core) {
         return true;
     }
 
+    /** Würde AutoMod diesen Text ablehnen? (für Eingaben, die nicht als Nachricht kommen, z. B. /vorlesen) – ohne Spam-Zähler */
+    function automodWhy(g, text, roles) {
+        const a = store.get(g).cfg.automod;
+        return (roles || []).some(r => a.exempt_roles.includes(r)) ? '' : automodRule(a, String(text || ''));
+    }
+
     // ---------- Ereignisse ----------
     async function onMessage(m) {
         if (!m.guild_id || !m.author || m.author.bot || m.webhook_id) return;
         if (await automod(m)) return;
+        if (hooks.allowed) Promise.resolve(hooks.allowed(m)).catch(() => log('Vorlesen: Nachricht nicht verarbeitet.'));
         const t = String(m.content || '').trim(), d = store.get(m.guild_id);
         const cm = /^!([a-z0-9_-]{1,30})\b/i.exec(t);
         if (cm && d.cmds[cm[1].toLowerCase()]) await send(m.channel_id, { content: fill(d.cmds[cm[1].toLowerCase()], { user: mention(m.author.id), name: m.author.username, server: d.meta.name || '' }), allowed_mentions: { parse: [] } }).catch(e => log('!Befehl:', e.message));
@@ -385,7 +396,7 @@ function create(core) {
         }
     }
 
-    return { COMMANDS, H, EPH, hooks, onMessage, onMemberAdd, onMemberRemove, onGuild, onMessageDelete, onMessageUpdate, onComponent, tick, levelOf, automod };
+    return { COMMANDS, H, EPH, hooks, onMessage, onMemberAdd, onMemberRemove, onGuild, onMessageDelete, onMessageUpdate, onComponent, tick, levelOf, automod, automodWhy };
 }
 
 module.exports = { create, COMMANDS, levelOf, lvlNeed, P };

@@ -34,7 +34,7 @@ const inviteUrl = (app, gid) => 'https://discord.com/oauth2/authorize?client_id=
     + (/^\d{15,22}$/.test(String(gid || '')) ? '&guild_id=' + gid + '&disable_guild_select=true' : '');
 const LIST_MS = 5 * 60000;   // /users/@me/guilds höchstens alle 5 min neu holen (Rate-Limit)
 
-function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, extras, server, siteListener, roleGuard, platforms, privacy }) {
+function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, tts, extras, server, siteListener, roleGuard, platforms, privacy }) {
     const sessions = new Map(), states = new Map(), cache = new Map(), whoCache = new Map();
     const guard = roleGuard || (server && server.helpers && server.helpers.guard) || createRoleGuard({ rest, log });
     const secret = String(process.env.DISCORD_CLIENT_SECRET || '').trim();
@@ -64,7 +64,7 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
         const c = cache.get(gid);
         if (c && Date.now() - c.at < 60000) return c;
         const [channels, roles] = await Promise.all([rest('GET', '/guilds/' + gid + '/channels'), rest('GET', '/guilds/' + gid + '/roles')]);
-        const m = { at: Date.now(), channels: channels.filter(x => TEXT_TYPES.includes(x.type)).sort((a, b) => a.position - b.position).map(x => ({ id: x.id, name: x.name, type: x.type })),
+        const m = { at: Date.now(), channels: channels.filter(x => TEXT_TYPES.includes(x.type)).sort((a, b) => a.position - b.position).map(x => ({ id: x.id, name: x.name, type: x.type, nsfw: !!x.nsfw })),
             voice: channels.filter(x => x.type === 2).sort((a, b) => a.position - b.position).map(x => ({ id: x.id, name: x.name })),
             roles: roles.filter(r => r.name !== '@everyone' && !r.managed).sort((a, b) => b.position - a.position).map(r => ({ id: r.id, name: r.name, color: r.color })) };
         cache.set(gid, m);
@@ -334,7 +334,7 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
         if (!live || !live.manage) { s.guilds = s.guilds.filter(g => g.id !== gid); return send(res, 403, { error: 'Kein Zugriff mehr: Du hast auf diesem Server kein „Server verwalten“ (mehr) oder bist kein Mitglied.' }); }
         try {
             if (req.method === 'GET' && !act) { const mm = await meta(gid); return send(res, 200, Object.assign(overview(gid), { channels: mm.channels, voice: mm.voice || [], roles: mm.roles,
-                music: music ? music.status(gid) : null, extras: extras ? extras.settingsOf(gid) : null })); }
+                music: music ? music.status(gid) : null, tts: tts ? await tts.status(gid) : null, extras: extras ? extras.settingsOf(gid) : null })); }
             if (req.method === 'GET' && act === 'music') return send(res, 200, music ? music.status(gid) : { enabled: false });   // Live-Stand (wird alle paar Sekunden abgefragt)
             if (req.method !== 'POST') return send(res, 405, { error: 'Methode nicht erlaubt' });
             if (req.headers['x-csrf'] !== s.csrf) return send(res, 403, { error: 'Sitzung abgelaufen – Seite neu laden.' });
@@ -369,6 +369,12 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
                     if (!['pause', 'skip', 'stop', 'leave', 'volume', 'loop', 'shuffle', 'remove', 'move', 'clear', 'seek', 'effect'].includes(a)) throw new Error('Unbekannte Musik-Aktion');
                     const msg = await music.dashControl(gid, a, b.arg); audit('Musik ' + a);
                     return send(res, 200, { ok: true, msg, music: music.status(gid) });
+                }
+                case 'tts_cfg': {   // Vorlesen: Schalter, Kanäle, Sprachen, Namen, Lautstärke – nur Kanäle dieses Servers, nie altersbeschränkte
+                    if (!tts) throw new Error('Vorlesen nicht verfügbar');
+                    const all = await rest('GET', '/guilds/' + gid + '/channels');
+                    tts.saveSettings(gid, b, all.filter(x => TEXT_TYPES.includes(x.type) && x.type !== 15 && !x.nsfw).map(x => x.id));
+                    audit('Vorlesen'); return send(res, 200, { ok: true, tts: await tts.status(gid) });
                 }
                 case 'music_cfg': {
                     if (!music) throw new Error('Musik nicht verfügbar');

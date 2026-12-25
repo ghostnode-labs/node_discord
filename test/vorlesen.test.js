@@ -1,0 +1,392 @@
+'use strict';
+/* Vorlese-Übersetzer: nur Attrappen (Lavalink, LibreTranslate, Sprach-Dienst, Discord-REST) auf 127.0.0.1. */
+const { test } = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs'), os = require('os'), path = require('path'), http = require('http'), crypto = require('crypto');
+const { Store } = require('../store');
+const music = require('../music');
+const vorlesen = require('../vorlesen');
+const features = require('../features');
+
+const wait = (fn, ms = 4000) => new Promise((res, rej) => { const t0 = Date.now(); const i = setInterval(() => { const v = fn(); if (v) { clearInterval(i); res(v); } else if (Date.now() - t0 > ms) { clearInterval(i); rej(new Error('Zeitüberschreitung')); } }, 5); });
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const listen = srv => new Promise(r => srv.listen(0, '127.0.0.1', () => r('http://127.0.0.1:' + srv.address().port)));
+const body = q => new Promise(r => { let b = ''; q.on('data', c => { b += c; }); q.on('end', () => r(b)); });
+const sendJson = (s, o, code = 200) => { s.writeHead(code, { 'Content-Type': 'application/json' }); s.end(JSON.stringify(o)); };
+const wav = () => { const b = Buffer.alloc(2044); b.write('RIFF', 0); b.write('WAVE', 8); return b; };
+
+/** Lavalink-Attrappe: REST + WebSocket; merkt sich Aufrufe und holt geladene Ansage-Adressen wirklich ab */
+function fakeLavalink() {
+    const calls = [], socks = [], fetched = [];
+    const L = { calls, fetched, auto: true, hold: null };
+    const srv = http.createServer(async (q, s) => {
+        const b = await body(q), json = b ? JSON.parse(b) : null;
+        calls.push([q.method, q.url, json]);
+        const u = new URL(q.url, 'http://x');
+        if (u.pathname === '/v4/loadtracks') {
+            const id = u.searchParams.get('identifier');
+            if (id.startsWith('http://127.0.0.1:')) {
+                const r = await fetch(id);
+                const part = await fetch(id, { headers: { Range: 'bytes=0-3' } });
+                fetched.push({ url: id, status: r.status, type: r.headers.get('content-type'), size: (await r.arrayBuffer()).byteLength, range: [part.status, Buffer.from(await part.arrayBuffer()).toString()] });
+                return sendJson(s, { loadType: 'track', data: { encoded: 'TTS:' + fetched.length, info: { title: 'wav', author: '', length: 1000, uri: id, isSeekable: true, isStream: false, sourceName: 'http' } } });
+            }
+            return sendJson(s, { loadType: 'search', data: [{ encoded: 'SONG', info: { title: 'Lied', author: 'A', length: 180000, uri: 'https://yt/1', isSeekable: true, isStream: false, sourceName: 'youtube' } }] });
+        }
+        if (q.method === 'DELETE') { s.writeHead(204); return s.end(); }
+        sendJson(s, {});
+        const ud = json && json.track && json.track.userData;
+        if (ud && ud.gnTts) {
+            const end = (reason = 'finished') => L.push({ op: 'event', type: 'TrackEndEvent', guildId: 'G', reason, track: { encoded: json.track.encoded, userData: ud } });
+            if (L.auto) setTimeout(end, 15); else L.hold = end;
+        }
+    });
+    srv.on('upgrade', (q, so) => {
+        const acc = crypto.createHash('sha1').update(q.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+        so.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + acc + '\r\n\r\n');
+        so.on('error', () => {}); so.on('data', () => {});
+        socks.push(so);
+        L.push({ op: 'ready', resumed: false, sessionId: 'S1' });
+    });
+    L.push = o => {
+        const p = Buffer.from(JSON.stringify(o)), h = p.length < 126 ? Buffer.from([0x81, p.length]) : Buffer.from([0x81, 126, p.length >> 8, p.length & 255]);
+        for (const so of socks) so.write(Buffer.concat([h, p]));
+    };
+    L.patches = () => calls.filter(c => c[0] === 'PATCH' && c[1].startsWith('/v4/sessions/S1/players/G')).map(c => c[2]);
+    L.srv = srv;
+    L.close = () => { for (const so of socks) so.destroy(); srv.closeAllConnections(); srv.close(); };
+    return L;
+}
+
+/** LibreTranslate- und Sprach-Dienst-Attrappe */
+function fakeServices() {
+    const S = { translated: [], spoken: [], fail: '', delay: 0 };
+    S.srv = http.createServer(async (q, s) => {
+        const b = await body(q), json = b ? JSON.parse(b) : null;
+        if (q.url === '/languages') return sendJson(s, ['de', 'en', 'fr', 'ja'].map(code => ({ code })));
+        if (q.url === '/stimmen') return q.headers['x-api-key'] === 'tk' ? sendJson(s, { sprachen: ['de', 'en', 'fr'] }) : sendJson(s, {}, 403);
+        if (q.url === '/translate') {
+            assert.strictEqual(json.api_key, 'lk');
+            if (S.delay) await sleep(S.delay);
+            if (S.fail === 'translate') return sendJson(s, { error: 'GEHEIM ' + json.q }, 500);
+            S.translated.push(json); return sendJson(s, { translatedText: '[' + json.target + '] ' + json.q });
+        }
+        if (q.url === '/sprechen') {
+            assert.strictEqual(q.headers['x-api-key'], 'tk');
+            if (S.fail === 'speak') return sendJson(s, { error: json.text }, 500);
+            S.spoken.push(json); s.writeHead(200, { 'Content-Type': 'audio/wav' }); return s.end(wav());
+        }
+        sendJson(s, {}, 404);
+    });
+    S.close = () => { S.srv.closeAllConnections(); S.srv.close(); };
+    return S;
+}
+
+async function setup(opts = {}) {
+    const L = fakeLavalink(), S = fakeServices();
+    const llUrl = await listen(L.srv), svc = await listen(S.srv);
+    const store = new Store(fs.mkdtempSync(path.join(os.tmpdir(), 'gn-vl-')));
+    const logs = [], voice = [], sent = [];
+    const channels = { T: { type: 0 }, T2: { type: 0 }, N: { type: 0, nsfw: true }, V: { type: 2 }, W: { type: 2 }, X: { type: 2, nsfw: true }, B: { type: 13 }, TH: { type: 11, parent_id: 'N' } };
+    const members = { 7: {}, 8: {}, 9: {} };
+    const rest = async (m, route) => {
+        sent.push([m, route]);
+        let x = /^\/channels\/(\w+)$/.exec(route);
+        if (x && m === 'GET') { if (!channels[x[1]]) throw Object.assign(new Error('?'), { status: 404 }); return Object.assign({ id: x[1] }, channels[x[1]]); }
+        x = /^\/guilds\/G\/members\/(\d+)$/.exec(route);
+        if (x) { if (!members[x[1]]) throw Object.assign(new Error('?'), { status: 404 }); return members[x[1]]; }
+        return { id: 'm' + sent.length };
+    };
+    const log = (...a) => logs.push(a.join(' '));
+    let T;
+    const M = music.create({ rest, log, store, botId: () => '42', url: llUrl, password: 'pw', voice: (gid, ch) => {
+        voice.push([gid, ch]);
+        setTimeout(() => {
+            const v = { guild_id: gid, user_id: '42', channel_id: ch, session_id: 'sess' };
+            M.onVoiceState(v); T.onVoiceState(v);
+            if (ch) M.onVoiceServer({ guild_id: gid, token: 'tok', endpoint: 'ep.discord.media' });
+        }, 5);
+    } });
+    const F = features.create({ rest, log, store, botId: () => '42' });
+    T = vorlesen.create(Object.assign({ rest, log, store, music: M, botId: () => '42', contentIntent: () => true, automodWhy: F.automodWhy,
+        translateUrl: svc, translateKey: 'lk', ttsUrl: svc, ttsKey: 'tk' }, opts));
+    F.hooks.allowed = m => T.onMessage(m);
+    M.connect();
+    await wait(() => M.health().online);
+    const state = (uid, ch, extra = {}) => { const v = Object.assign({ guild_id: 'G', user_id: uid, channel_id: ch }, extra); M.onVoiceState(v); T.onVoiceState(v); };
+    const guildData = { id: 'G', voice_states: [{ user_id: '7', channel_id: 'V' }, { user_id: '8', channel_id: 'V' }, { user_id: '9', channel_id: 'W' }] };
+    M.onGuild(guildData); T.onGuild(guildData);
+    const it = (uid, extra = {}) => ({ guild_id: 'G', channel_id: 'T', member: Object.assign({ user: { id: uid, username: 'u' + uid }, roles: [], permissions: '0' }, extra) });
+    let no = 0;
+    const msg = (uid, content, extra = {}) => Object.assign({ id: 'msg' + (++no), guild_id: 'G', channel_id: 'T', content, type: 0, author: { id: uid, username: 'user' + uid }, member: { nick: uid === '7' ? 'Anna 🌸' : 'Ben', roles: [] } }, extra);
+    const on = () => T.saveSettings('G', { on: true, channels: ['T'] }, ['T', 'T2']);
+    const close = () => { T.stop(); M.stop(); L.close(); S.close(); };
+    return { L, S, M, T, F, store, logs, voice, sent, channels, members, state, it, msg, on, close };
+}
+const fails = async (p, re) => { const r = await p; assert.ok(/^⚠ /.test(r.content), JSON.stringify(r)); assert.match(r.content, re); };
+const ask = (h, uid, sprachen, extra) => h.T.H.ttts(h.it(uid, extra), { sprachen });
+
+test('Vorlesen: Text säubern – Links, Erwähnungen, Emojis, Code, Spoiler, Wiederholungen, Länge', () => {
+    const s = (t, o) => vorlesen.sanitize(t, o).text;
+    assert.strictEqual(s('schau https://example.org/a?b=c und www.x.de'), 'schau Link und Link');
+    assert.strictEqual(s('[hier klicken](https://example.org)'), 'hier klicken');
+    assert.strictEqual(s('Hi <@7>, <@!8> <@&3> <#4>', { names: new Map([['7', 'Anna']]) }), 'Hi Anna, jemand eine Rolle ein Kanal');
+    assert.strictEqual(s('Hi <@5>', { lang: 'en' }), 'Hi someone');
+    assert.strictEqual(s('super <:party_cat:123> <a:wow:5> 🎉👩‍👩‍👧 <t:123:R>'), 'super party cat wow');
+    assert.strictEqual(s('a ```js\ngeheim\n``` b ||spoiler|| c `code` d ```offen'), 'a b c code d');
+    assert.strictEqual(s('jaaaaaaaaaa!!!!!!!!'), 'jaaa!!!');
+    assert.strictEqual(s('ha ha ha ha ha ha ha'), 'ha ha ha');
+    assert.strictEqual(s('x\u0000\u200B\u202Ey **fett** _kursiv_\n> Zitat'), 'x y fett kursiv Zitat');
+    assert.strictEqual(s('🎉 !!! ... ||nur spoiler||'), '');
+    const long = vorlesen.sanitize('wort '.repeat(1) + Array.from({ length: 200 }, (_, i) => 'w' + i).join(' '));
+    assert.ok(long.cut && Array.from(long.text).length <= 300);
+    assert.strictEqual(vorlesen.cleanName('✨🌸✨', 'jemand'), 'jemand');
+    assert.strictEqual(vorlesen.cleanName('Anna | ★ <@1>', 'x'), 'Anna 1');
+    assert.deepStrictEqual(vorlesen.parsePair(' DE-en '), { from: 'de', to: 'en' });
+    for (const bad of ['de', 'deu-en', 'de_en', '../..', '']) assert.strictEqual(vorlesen.parsePair(bad), null);
+});
+
+test('Vorlesen: Befehl – Schalter, Sprachkanal Pflicht, Paare, Autovervollständigung, fehlende Dienste', async () => {
+    const h = await setup();
+    try {
+        await fails(ask(h, '7', 'de-en'), /ausgeschaltet/);
+        assert.throws(() => h.T.saveSettings('G', { on: true }, ['T']), /mindestens einen Textkanal/);
+        assert.throws(() => h.T.saveSettings('G', { channels: ['N'] }, ['T']), /altersbeschränkt/);
+        assert.strictEqual(h.store.get('G').tts.on, false, 'Standard aus');
+        h.on();
+        await fails(ask(h, '99', 'de-en'), /Tritt erst einem Sprachkanal bei/);
+        await fails(ask(h, '7', 'de-xx'), /Sprachpaar gibt es hier nicht.*de-en/);
+        await fails(ask(h, '7', 'de-ja'), /Sprachpaar/);   // keine Stimme
+        h.state('7', 'X'); await fails(ask(h, '7', 'de-en'), /altersbeschränkt/);
+        h.state('7', 'B'); await fails(ask(h, '7', 'de-en'), /Bühne/);
+        h.state('7', 'V', { mute: true }); await fails(ask(h, '7', 'de-en'), /stummgeschaltet/);
+        h.state('7', 'V');
+        await fails(ask(h, '7', 'de-en', { communication_disabled_until: new Date(Date.now() + 60000).toISOString() }), /stummgeschaltet/);
+        const auto = async q => (await h.T.autocomplete({ guild_id: 'G', data: { name: 'ttts', options: [{ name: 'sprachen', value: q, focused: true }] } })).map(x => x.value);
+        assert.deepStrictEqual((await auto('')).slice(0, 7), ['aus', 'status', 'skip', 'stopp', 'de-en', 'en-de', 'de-de']);
+        assert.ok((await auto('fr')).includes('fr-de') && !(await auto('')).some(v => v.includes('ja-en') || v.endsWith('-ja')));
+        h.T.saveSettings('G', { langs: ['de', 'en'] }, ['T']);
+        assert.ok(!(await auto('fr')).length, 'Sprachen-Auswahl des Servers');
+        h.T.saveSettings('G', { langs: [] }, ['T']);
+        const r = await ask(h, '7', 'de-en');
+        assert.match(r.content, /an: \*\*Deutsch → Englisch\*\* in <#V>/);
+        assert.match(r.content, /auf dem GhostNode-Server übersetzt und vorgelesen, nichts wird gespeichert/);
+        assert.deepStrictEqual(h.voice[0], ['G', 'V']);
+        // anderer Sprachkanal, während der Bot beschäftigt ist
+        await fails(ask(h, '9', 'de-en'), /Ich bin gerade in <#V>/);
+        assert.match((await ask(h, '7', 'status')).embeds[0].description, /Du: Deutsch → Englisch/);
+        assert.match((await ask(h, '7', 'aus')).content, /für dich aus/);
+        await wait(() => h.voice.some(v => v[1] === null));   // niemand mehr aktiv → Bot geht
+    } finally { h.close(); }
+    for (const [opts, re] of [[{ ttsUrl: '' }, /ghostnode tts install/], [{ translateKey: '' }, /ghostnode translate install.*de-de|en-en/]]) {
+        const x = await setup(opts);
+        try {
+            x.on();
+            await fails(ask(x, '7', 'de-en'), re);
+            if (!opts.ttsUrl && opts.ttsUrl !== '') assert.match((await ask(x, '7', 'de-de')).content, /an: \*\*Deutsch \(ohne Übersetzung\)/);
+        } finally { x.close(); }
+    }
+    const off = vorlesen.create({ rest: async () => ({}), log: () => {}, store: h.store, music: { enabled: () => false, hooks: {} }, botId: () => '42' });
+    await fails(off.H.ttts({ guild_id: 'G', member: { user: { id: '7' } } }, { sprachen: 'de-de' }), /Lavalink/);
+});
+
+test('Vorlesen: Nachricht → übersetzt, gesprochen, über 127.0.0.1 abgespielt; Name nur beim Wechsel; Adresse verfällt', async () => {
+    const h = await setup();
+    try {
+        h.on(); await ask(h, '7', 'de-en'); await ask(h, '8', 'de-de');
+        await h.F.onMessage(h.msg('7', 'Hallo <@8> schau https://x.de', { mentions: [{ id: '8', username: 'ben', member: { nick: 'Ben' } }] }));
+        await wait(() => h.L.fetched.length === 1);
+        await wait(() => h.L.patches().some(p => p.track && p.track.userData));
+        assert.deepStrictEqual([h.S.translated[0].q, h.S.translated[0].source, h.S.translated[0].target], ['Hallo Ben schau Link', 'de', 'en']);
+        assert.deepStrictEqual(h.S.spoken[0], { lang: 'en', text: 'Anna says: [en] Hallo Ben schau Link' });
+        const f = h.L.fetched[0];
+        assert.match(f.url, /^http:\/\/127\.0\.0\.1:\d+\/v\/[0-9a-f]{64}\.wav$/);
+        assert.deepStrictEqual([f.status, f.type, f.size, f.range], [200, 'audio/wav', 2044, [206, 'RIFF']]);
+        await h.F.onMessage(h.msg('7', 'noch was'));
+        await wait(() => h.S.spoken.length === 2);
+        assert.strictEqual(h.S.spoken[1].text, '[en] noch was', 'gleiche Person: kein Name');
+        await h.F.onMessage(h.msg('8', 'ohne Übersetzung'));
+        await wait(() => h.S.spoken.length === 3);
+        assert.deepStrictEqual(h.S.spoken[2], { lang: 'de', text: 'Ben sagt: ohne Übersetzung' });
+        assert.strictEqual(h.S.translated.length, 2);
+        await h.F.onMessage(h.msg('8', 'a'.repeat(100) + ' ' + Array.from({ length: 80 }, (_, i) => 'b' + i).join(' ')));
+        await wait(() => h.S.spoken.length === 4);
+        assert.match(h.S.spoken[3].text, /… gekürzt\.$/);
+        await wait(() => h.T._test.audio.size === 0);
+        assert.strictEqual((await fetch(f.url).catch(() => ({ status: 0 }))).status, 404, 'nach dem Abspielen weg');
+        // Verlassen des Sprachkanals schaltet aus; ohne aktive Personen geht der Bot
+        h.state('7', 'W');
+        assert.strictEqual(h.T._test.guild('G').people.has('7'), false);
+        h.state('8', null);
+        await wait(() => h.voice.some(v => v[1] === null));
+        await h.F.onMessage(h.msg('7', 'nach dem Verlassen'));
+        await sleep(40);
+        assert.strictEqual(h.S.spoken.length, 4);
+    } finally { h.close(); }
+});
+
+test('Vorlesen: Schutzregeln – Bots, Webhooks, Kanäle, Altersbeschränkung, stumm, Timeout, gebannt, AutoMod, gelöscht, bearbeitet', async () => {
+    const h = await setup();
+    try {
+        h.on(); h.T.saveSettings('G', { channels: ['T', 'TH'], voicechat: true }, ['T', 'TH']);
+        await ask(h, '7', 'de-de');
+        const none = async (m, extra) => { const n = h.S.spoken.length; await h.F.onMessage(m); if (extra) extra(); await sleep(60); assert.strictEqual(h.S.spoken.length, n, JSON.stringify(m)); };
+        await none(h.msg('7', 'x1', { author: { id: '7', bot: true } }));
+        await none(h.msg('7', 'x2', { webhook_id: '1' }));
+        await none(h.msg('7', 'x3', { type: 6 }));
+        await none(h.msg('7', 'x4', { channel_id: 'T2' }));              // nicht freigegeben
+        await none(h.msg('7', 'x5', { channel_id: 'TH' }));              // Thread eines altersbeschränkten Kanals
+        await none(h.msg('7', 'x6', { member: { communication_disabled_until: new Date(Date.now() + 60000).toISOString() } }));
+        await none(h.msg('8', 'x7'));                                    // hat es nicht eingeschaltet
+        h.store.get('G').cfg.automod.words = ['verboten'];
+        await none(h.msg('7', 'das ist verboten'));
+        await none(h.msg('7', '🎉🎉'));
+        h.state('7', 'V', { mute: true }); await none(h.msg('7', 'x8')); h.state('7', 'V');
+        h.members['7'] = { communication_disabled_until: new Date(Date.now() + 60000).toISOString() }; await none(h.msg('7', 'x9'));
+        delete h.members['7']; await none(h.msg('7', 'x10')); h.members['7'] = {};
+        // gelöscht bzw. bearbeitet, während übersetzt wird
+        const frisch = () => { const g = h.T._test.guild('G'); g.userTimes.clear(); g.times = []; };
+        frisch();
+        h.T.saveSettings('G', {}, []); await ask(h, '7', 'de-en');
+        h.S.delay = 60;
+        const del = h.msg('7', 'weg damit'); await none(del, () => h.T.onDelete({ guild_id: 'G', id: del.id }));
+        const bulk = h.msg('7', 'weg damit 2'); await none(bulk, () => h.T.onDelete({ guild_id: 'G', ids: [bulk.id] }));
+        const ed = h.msg('7', 'alt'); await none(ed, () => h.T.onUpdate({ guild_id: 'G', id: ed.id, content: 'neu' }));
+        const early = h.msg('7', 'schon gelöscht'); h.T.onDelete({ guild_id: 'G', id: early.id }); await none(early);
+        h.S.delay = 0; frisch();
+        // Text-Chat des Sprachkanals nur mit der Option
+        await h.F.onMessage(h.msg('7', 'im Sprachchat', { channel_id: 'V' }));
+        await wait(() => h.S.spoken.length === 1);
+        // Sprachkanal bzw. Textkanal inzwischen altersbeschränkt: nichts (neuer Bot, damit nichts zwischengespeichert ist)
+        const x = await setup();
+        try {
+            x.on(); await ask(x, '7', 'de-de');
+            x.channels.T.nsfw = true;
+            await x.F.onMessage(x.msg('7', 'nicht hier'));
+            await sleep(60);
+            assert.strictEqual(x.S.spoken.length, 0);
+        } finally { x.close(); }
+    } finally { h.close(); }
+});
+
+test('Vorlesen: Takt, Warteschlange, Überspringen und Stopp', async () => {
+    const h = await setup();
+    try {
+        h.on(); await ask(h, '7', 'de-de'); await ask(h, '8', 'de-de');
+        h.L.auto = false;
+        for (let i = 0; i < 8; i++) await h.F.onMessage(h.msg('7', 'nachricht ' + i));
+        const g = h.T._test.guild('G');
+        await wait(() => h.L.hold);
+        assert.strictEqual(g.queue.length + 1, 3, 'höchstens 3 je Person');
+        await fails(h.T.H.vorlesen(h.it('7'), { text: 'noch eins', sprachen: 'de-de' }), /warten schon 3/);
+        assert.match((await ask(h, '8', 'skip')).content, /nur deine eigene/);
+        let n = h.S.spoken.length; h.L.hold = null;
+        assert.match((await ask(h, '7', 'skip')).content, /Übersprungen/);
+        await wait(() => h.L.hold); assert.strictEqual(h.S.spoken.length, n + 1);
+        assert.match((await ask(h, '8', 'stopp')).content, /Von dir wartet nichts/);
+        assert.ok(g.people.size === 2);
+        assert.match((await ask(h, '8', 'stopp', { permissions: String(1n << 22n) })).content, /angehalten/);
+        assert.strictEqual(g.people.size, 0); assert.strictEqual(g.queue.length, 0);
+        await wait(() => h.voice.some(v => v[1] === null));
+        // je Person höchstens 6 in 30 s
+        h.L.auto = true;
+        await ask(h, '7', 'de-de');
+        n = h.S.spoken.length;
+        for (let i = 0; i < 6; i++) { await h.F.onMessage(h.msg('7', 'm ' + i)); await wait(() => !g.cur && !g.queue.length); }
+        assert.ok(h.S.spoken.length - n <= 3, 'die ersten drei zählten schon: ' + (h.S.spoken.length - n));
+    } finally { h.close(); }
+});
+
+test('Vorlesen: Musik wird pausiert und an gleicher Stelle fortgesetzt, ohne neue „Jetzt läuft“-Nachricht', async () => {
+    const h = await setup();
+    try {
+        h.on();
+        await h.M.H.play(h.it('8'), { suche: 'lied' });
+        h.L.push({ op: 'event', type: 'TrackStartEvent', guildId: 'G', track: { encoded: 'SONG' } });
+        await wait(() => h.sent.some(s => s[0] === 'POST' && s[1] === '/channels/T/messages'));
+        h.L.push({ op: 'playerUpdate', guildId: 'G', state: { position: 42000 } });
+        await sleep(20);
+        h.M._test.st('G').volume = 70;
+        await h.M.H.musik(h.it('8'), {}, null, 'effekt').catch(() => {});
+        h.M._test.st('G').effect = 'nightcore';
+        await ask(h, '7', 'de-de');
+        h.L.auto = false;
+        const before = h.L.patches().length, posts = h.sent.filter(s => s[1] === '/channels/T/messages').length;
+        await h.F.onMessage(h.msg('7', 'kurz dazwischen'));
+        await wait(() => h.L.hold);
+        const tts = h.L.patches()[before];
+        assert.ok(tts.track.userData.gnTts); assert.strictEqual(tts.volume, 100); assert.deepStrictEqual(tts.filters, {}); assert.strictEqual(tts.paused, false);
+        // während der Ansage: Fortschritt der Ansage zählt nicht, Musik-Befehle warten
+        h.L.push({ op: 'playerUpdate', guildId: 'G', state: { position: 500 } });
+        let paused = false;
+        const p = h.M.H.musik(h.it('8'), {}, null, 'pause').then(r => { paused = true; return r; });
+        await sleep(40); assert.strictEqual(paused, false);
+        h.L.hold();
+        await wait(() => h.L.patches().length > before + 1);
+        const back = h.L.patches()[before + 1];
+        assert.strictEqual(back.track.encoded, 'SONG'); assert.strictEqual(back.volume, 70); assert.ok(back.position >= 42000 && back.position < 44000, String(back.position));
+        assert.ok(back.filters.timescale, 'Effekt wieder da');
+        h.L.push({ op: 'event', type: 'TrackStartEvent', guildId: 'G', track: { encoded: 'SONG' } });
+        assert.match((await p).content, /Pausiert/);
+        await sleep(30);
+        assert.strictEqual(h.sent.filter(s => s[1] === '/channels/T/messages').length, posts);
+        assert.strictEqual(h.M.status('G').current.title, 'Lied');
+        // Vorlesen aus: Musik läuft weiter, der Bot bleibt
+        await ask(h, '7', 'aus'); await sleep(30);
+        assert.ok(!h.voice.some(v => v[1] === null));
+        // /musik verlassen: Vorlesen ist für alle aus
+        await ask(h, '7', 'de-de');
+        await h.M.dashControl('G', 'leave');
+        assert.strictEqual(h.T._test.guild('G').people.size, 0);
+    } finally { h.close(); }
+});
+
+test('Vorlesen: /vorlesen – Kanalregeln, AutoMod, danach geht der Bot wieder', async () => {
+    const h = await setup();
+    try {
+        h.on();
+        const read = (text, extra = {}, uid = '7') => h.T.H.vorlesen(Object.assign(h.it(uid), extra), { text, sprachen: 'de-en' });
+        await fails(read('x', { channel_id: 'T2' }), /In diesem Kanal geht Vorlesen nicht/);
+        await fails(read('x', {}, '99'), /Sprachkanal/);
+        h.store.get('G').cfg.automod.links = true;
+        await fails(read('https://x.de'), /AutoMod/);
+        await fails(read('🎉'), /nichts zum Vorlesen/);
+        const r = await read('Guten Abend');
+        assert.match(r.content, /Wird in <#V> vorgelesen/);
+        await wait(() => h.S.spoken.length === 1);
+        assert.strictEqual(h.S.spoken[0].text, 'u7 says: [en] Guten Abend');
+        await wait(() => h.voice.some(v => v[1] === null));
+    } finally { h.close(); }
+});
+
+test('Vorlesen: keine Texte in Protokoll oder Speicher, auch wenn Dienste scheitern', async () => {
+    const h = await setup();
+    try {
+        h.on(); await ask(h, '7', 'de-en');
+        for (const fail of ['translate', 'speak']) {
+            h.S.fail = fail;
+            const n = h.logs.length;
+            await h.F.onMessage(h.msg('7', 'streng vertraulich ' + fail));
+            await wait(() => h.logs.length > n);
+        }
+        h.S.fail = '';
+        await h.F.onMessage(h.msg('7', 'streng vertraulich gut'));
+        await wait(() => h.S.spoken.length === 1);
+        await sleep(40);
+        h.store.flushAll && h.store.flushAll();
+        assert.ok(h.logs.some(l => /Schritt Übersetzen fehlgeschlagen \(500\)/.test(l)) && h.logs.some(l => /Schritt Sprechen fehlgeschlagen \(500\)/.test(l)), h.logs.join('\n'));
+        assert.ok(!h.logs.some(l => /vertraulich|GEHEIM/i.test(l)), h.logs.join('\n'));
+        const files = fs.readdirSync(h.store.dir).map(f => fs.readFileSync(path.join(h.store.dir, f), 'utf8')).join('');
+        assert.ok(!/vertraulich|"people"/.test(files));
+        assert.deepStrictEqual(Object.keys(h.store.get('G').tts).sort(), ['channels', 'langs', 'names', 'on', 'voicechat', 'volume']);
+    } finally { h.close(); }
+});
+
+test('Vorlesen: im Bot eingebunden (Befehle, Autovervollständigung)', async () => {
+    process.env.BOT_NO_AUTOSTART = '1';
+    process.env.BOT_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'gn-vlb-'));
+    const bot = require('../bot');
+    const names = bot.COMMANDS.map(c => c.name);
+    assert.ok(names.includes('ttts') && names.includes('vorlesen') && names.length <= 100 && new Set(names).size === names.length);
+    assert.ok(bot.F.EPH.has('ttts') && bot.F.EPH.has('vorlesen') && typeof bot.F.H.ttts === 'function' && typeof bot.F.hooks.allowed === 'function');
+});

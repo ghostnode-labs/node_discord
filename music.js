@@ -5,6 +5,8 @@
  *  - Der Bot meldet sich per Gateway (op 4) im Sprachkanal an und reicht Sitzung/Token/Endpunkt an Lavalink weiter.
  *  - Warteschlange, Wiederholen, Mischen, Lautstärke, Effekte, „Jetzt läuft“-Nachricht mit Knöpfen, DJ-Rolle, 24/7.
  *  - Verlässt den Kanal von selbst, wenn niemand mehr zuhört oder nichts mehr läuft (außer 24/7 ist an).
+ *  - Vorlesen (vorlesen.js) nutzt dieselbe Sprachverbindung: acquire/release halten den Kanal, announce() pausiert die Musik für eine
+ *    Ansage und setzt sie an derselben Stelle fort. Solange eine Ansage läuft, warten die Musik-Befehle.
  * core = { rest, log, store, voice(gid, channelId|null), botId(), url, password, search }
  */
 const COLOR = 0x38d5e6, GOLD = 0xf3c262;
@@ -75,10 +77,11 @@ function create(core) {
     const enabled = () => !!(base && core.password);
     const S = new Map();   // guildId → Zustand
     const VS = new Map();  // guildId → Map(userId → { ch, bot })
-    let ws = null, sid = '', wsOk = false, retry = 1000, stopped = false, stats = null;
+    let ws = null, sid = '', wsOk = false, retry = 1000, stopped = false, stats = null, annNo = 0;
+    const hooks = {};   // gone(gid): die Sprachverbindung eines Servers wurde beendet (vorlesen.js)
 
     const st = gid => {
-        if (!S.has(gid)) S.set(gid, { gid, vc: '', text: '', queue: [], cur: null, loop: 'off', paused: false, pos: 0, posAt: 0, volume: 0, effect: 'aus', voice: {}, np: null, idle: null, alone: null, joined: false });
+        if (!S.has(gid)) S.set(gid, { gid, vc: '', text: '', queue: [], cur: null, loop: 'off', paused: false, pos: 0, posAt: 0, volume: 0, effect: 'aus', voice: {}, np: null, idle: null, alone: null, joined: false, hold: false, ann: null, resume: false });
         return S.get(gid);
     };
     const cfg = gid => { const d = store.get(gid); d.music = Object.assign({ dj: '', volume: 80, stay: false, announce: true, channel: '' }, d.music || {}); return d.music; };
@@ -113,13 +116,23 @@ function create(core) {
             const resumed = !!m.resumed; sid = m.sessionId; wsOk = true; retry = 1000;
             log('Lavalink verbunden' + (resumed ? ' (fortgesetzt)' : ''));
             await ll('PATCH', '/sessions/' + sid, { resuming: true, timeout: 90 }).catch(() => {});
-            if (!resumed) for (const s of S.values()) if (s.cur && s.voice.token) await restore(s).catch(e => log('Musik wiederherstellen:', e.message));
+            if (!resumed) for (const s of S.values()) { if (s.ann) s.ann.end('abgebrochen'); if (s.cur && s.voice.token) await restore(s).catch(e => log('Musik wiederherstellen:', e.message)); }
             return;
         }
         if (m.op === 'stats') { stats = { players: m.players, playing: m.playingPlayers, uptime: m.uptime, cpu: m.cpu && m.cpu.lavalinkLoad }; return; }
-        if (m.op === 'playerUpdate') { const s = S.get(m.guildId); if (s && m.state) { s.pos = m.state.position || 0; s.posAt = Date.now(); if (s.pos > 3000) s.fails = s.skips = 0; } return; }
+        if (m.op === 'playerUpdate') { const s = S.get(m.guildId); if (s && m.state && !s.ann) { s.pos = m.state.position || 0; s.posAt = Date.now(); if (s.pos > 3000) s.fails = s.skips = 0; } return; }
         if (m.op !== 'event') return;
         const s = S.get(m.guildId); if (!s) return;
+        // Ansage: ihre Ereignisse beenden nur die Ansage und rühren die Warteschlange nie an (Fehlermeldungen nicht protokollieren)
+        const ann = m.track && m.track.userData && m.track.userData.gnTts;
+        if (ann) {
+            if (s.ann && s.ann.id === ann) {
+                if (m.type === 'TrackEndEvent' && m.reason !== 'replaced') s.ann.end(m.reason === 'finished' ? 'ok' : 'fehler');
+                else if (m.type === 'TrackExceptionEvent' || m.type === 'TrackStuckEvent') { log('Vorlesen: Wiedergabe fehlgeschlagen', s.gid); s.ann.end('fehler'); }
+            }
+            return;
+        }
+        if (m.type === 'TrackStartEvent' && s.resume) { s.resume = false; return; }   // fortgesetzter Titel: keine neue „Jetzt läuft“-Nachricht
         switch (m.type) {
             case 'TrackStartEvent': s.pos = 0; s.posAt = Date.now(); s.paused = false; clearTimeout(s.idle); s.idle = null; if (cfg(s.gid).announce) await nowPlaying(s).catch(() => {}); return;
             case 'TrackEndEvent':
@@ -220,9 +233,19 @@ function create(core) {
             .catch(e => log('Musik Sprachverbindung:', e.message));
     }
     function join(s, ch) {
+        if (s.joining && s.vc === ch) return s.joining;   // gleichzeitig: auf denselben Beitritt warten
         if (s.vc === ch && s.joined && s.voice.pushed) return Promise.resolve();
+        if (s.joinFail) s.joinFail();
         s.joined = true; s.vc = ch;
-        const p = new Promise((res, rej) => { s.waitVoice = res; setTimeout(() => { if (s.waitVoice === res) { s.waitVoice = null; rej(new Error('Sprachkanal: keine Antwort von Discord (Rechte „Verbinden“/„Sprechen“?).')); } }, 12000); });
+        const no = () => new Error('Sprachkanal: keine Antwort von Discord (Rechte „Verbinden“/„Sprechen“?).');
+        const p = new Promise((res, rej) => {
+            const done = () => { clearTimeout(timer); s.joining = s.joinFail = null; };
+            const ok = () => { done(); res(); };
+            const fail = () => { if (s.waitVoice === ok) s.waitVoice = null; done(); rej(no()); };
+            const timer = setTimeout(fail, 12000);
+            s.waitVoice = ok; s.joinFail = fail;
+        });
+        s.joining = p;
         core.voice(s.gid, ch);
         return p;
     }
@@ -234,12 +257,77 @@ function create(core) {
     }
     async function cleanup(s, leave) {
         clearTimeout(s.idle); clearTimeout(s.alone); s.idle = s.alone = null;
-        s.queue = []; s.cur = null; s.paused = false; s.joined = false;
+        s.queue = []; s.cur = null; s.paused = false; s.joined = false; s.hold = false; s.resume = false;
+        if (s.ann) s.ann.end('weg');
+        if (hooks.gone) hooks.gone(s.gid);
         if (sid) await ll('DELETE', '/sessions/' + sid + '/players/' + s.gid).catch(() => {});
         if (leave) core.voice(s.gid, null);
         s.voice = {}; s.vc = '';
         await dropNp(s);
     }
+
+    // ---------------- Vorlesen (gleiche Sprachverbindung) ----------------
+    const quiet = async s => { while (s.ann) await s.ann.done; };
+    /** Kanal, in dem der Bot gerade gebraucht wird, falls nicht ch (sonst '') – Musik, Warteschlange, 24/7 oder Vorlesen */
+    function busyElsewhere(gid, ch) {
+        const s = S.get(gid);
+        return s && s.joined && s.vc && s.vc !== ch && (s.cur || s.queue.length || s.hold || cfg(gid).stay) ? s.vc : '';
+    }
+    /** Fürs Vorlesen in ch beitreten und den Kanal halten */
+    async function acquire(gid, ch) {
+        if (!enabled() || !sid) throw new Error('Der Musik-Dienst (Lavalink) ist gerade nicht bereit.');
+        const other = busyElsewhere(gid, ch);
+        if (other) throw Object.assign(new Error('Ich bin gerade in <#' + other + '>.'), { busy: other });
+        const s = st(gid);
+        clearTimeout(s.idle); s.idle = null; s.hold = true;
+        try { await join(s, ch); }
+        catch (e) { if (!s.cur) await cleanup(s, true); throw e; }
+    }
+    /** Vorlesen braucht den Kanal nicht mehr: ohne Musik verlässt der Bot ihn (außer 24/7) */
+    async function release(gid) {
+        const s = S.get(gid); if (!s || !s.hold) return;
+        await quiet(s);
+        if (!s.hold) return;
+        s.hold = false;
+        if (s.joined && !s.cur && !s.queue.length && !cfg(gid).stay) await cleanup(s, true);
+    }
+    /** Ansage von einer kurzlebigen Adresse abspielen. Rückgabe 'ok' | 'fehler' | 'zeit' | 'abgebrochen' | 'weg'. */
+    async function announce(gid, url, volume, maxMs = 60000) {
+        const s = S.get(gid);
+        if (!s || !s.joined) return 'weg';
+        const r = await ll('GET', '/loadtracks?identifier=' + encodeURIComponent(url));
+        if (!r || r.loadType !== 'track') return 'fehler';
+        await quiet(s);
+        if (!s.joined) return 'weg';
+        const had = s.cur ? { track: s.cur, pos: position(s), paused: s.paused } : null;
+        const id = 'a' + (++annNo);
+        let finish, finished;
+        const result = new Promise(res => { finish = res; });
+        const done = new Promise(res => { finished = res; });
+        const timer = setTimeout(() => finish('zeit'), maxMs);
+        s.ann = { id, done, end: finish };
+        clearTimeout(s.idle); s.idle = null;
+        let out = 'fehler';
+        try {
+            await player(gid, { track: { encoded: r.data.encoded, userData: { gnTts: id } }, paused: false, volume, filters: {} });
+            out = await result;
+        } finally {
+            clearTimeout(timer);
+            try {
+                if (out !== 'weg' && s.joined && sid) {
+                    const vol = s.volume || cfg(gid).volume, filters = EFFECTS[s.effect] ? EFFECTS[s.effect].f : {};
+                    if (had && s.cur === had.track) {   // Musik an derselben Stelle fortsetzen (Live-Streams ohne Sprung)
+                        s.resume = true; s.pos = had.pos; s.posAt = Date.now(); s.paused = had.paused;
+                        await player(gid, Object.assign({ track: { encoded: s.cur.encoded }, paused: had.paused, volume: vol, filters }, s.cur.length && s.cur.seek ? { position: Math.round(had.pos) } : {}));
+                    } else await player(gid, { track: { encoded: null }, volume: vol, filters });
+                }
+            } catch (e) { log('Musik fortsetzen:', e.message); s.resume = false; }
+            s.ann = null; finished();
+        }
+        return out;
+    }
+    const abortAnnounce = gid => { const s = S.get(gid); if (s && s.ann) s.ann.end('abgebrochen'); };
+    const channelOf = gid => { const s = S.get(gid); return s && s.joined ? s.vc : ''; };
 
     // ---------------- Abspielen ----------------
     async function resolve(q, uid) {
@@ -261,23 +349,26 @@ function create(core) {
         }
     }
     async function start(s, t) {
+        await quiet(s);
+        s.resume = false;
         s.cur = t; s.pos = 0; s.posAt = Date.now(); s.paused = false;
         await player(s.gid, { track: { encoded: t.encoded }, paused: false, volume: s.volume || cfg(s.gid).volume, filters: EFFECTS[s.effect] ? EFFECTS[s.effect].f : {} });
     }
     async function next(s, failed) {
+        await quiet(s);
         const prev = s.cur;
         if (prev && !failed) { if (s.loop === 'track') return start(s, prev); if (s.loop === 'queue') s.queue.push(prev); }
         const t = s.queue.shift();
         if (!t) {
             s.cur = null; await dropNp(s);
-            if (!cfg(s.gid).stay) { clearTimeout(s.idle); s.idle = setTimeout(() => { if (!s.cur) { if (s.text) send(s.text, { content: '⏹ Warteschlange leer – bis später!' }); cleanup(s, true).catch(() => {}); } }, IDLE_MS); }
+            if (!cfg(s.gid).stay) { clearTimeout(s.idle); s.idle = setTimeout(() => { if (!s.cur && !s.hold) { if (s.text) send(s.text, { content: '⏹ Warteschlange leer – bis später!' }); cleanup(s, true).catch(() => {}); } }, IDLE_MS); }
             return;
         }
         return start(s, t);
     }
     async function play(gid, uid, ch, q, textCh, front) {
         const s = st(gid);
-        if (s.vc && s.joined && s.vc !== ch && s.cur) throw new Error('Ich spiele schon in <#' + s.vc + '> – komm dorthin.');
+        if (s.vc && s.joined && s.vc !== ch && (s.cur || s.hold)) throw new Error('Ich spiele schon in <#' + s.vc + '> – komm dorthin.');
         const r = await resolve(q, uid);
         if (!r.tracks.length) throw new Error('Nichts gefunden für „' + cut(q, 80) + '“.');
         if (s.queue.length + r.tracks.length > MAX_QUEUE) throw new Error('Warteschlange voll (höchstens ' + MAX_QUEUE + ').');
@@ -285,6 +376,7 @@ function create(core) {
         if (!s.volume) s.volume = cfg(gid).volume;
         await join(s, ch);
         if (front) s.queue.unshift(...r.tracks); else s.queue.push(...r.tracks);
+        await quiet(s);
         const started = !s.cur;
         if (started) await next(s);
         return { r, started, s };
@@ -351,6 +443,7 @@ function create(core) {
     async function control(gid, act, arg) {
         const s = st(gid);
         const need = () => { if (!s.cur) throw new Error('Gerade läuft nichts.'); };
+        if (act !== 'leave') await quiet(s);
         switch (act) {
             case 'pause': need(); s.pos = position(s); s.posAt = Date.now(); s.paused = !s.paused; await player(gid, { paused: s.paused }); return s.paused ? '⏸ Pausiert.' : '▶ Weiter geht’s.';
             case 'skip': {
@@ -446,7 +539,8 @@ function create(core) {
     function stop() { stopped = true; try { if (ws) ws.close(1000); } catch (e) { /* egal */ } }
     function health() { return { enabled: enabled(), online: wsOk, players: stats ? stats.players : 0, playing: stats ? stats.playing : 0, ytdlp: !!ytdlp }; }
 
-    return { COMMANDS, H, EPH, onComponent, onVoiceState, onVoiceServer, onGuild, connect, stop, status, dashPlay, dashControl, health, EFFECTS,
+    return { hooks, acquire, release, announce, abortAnnounce, busyElsewhere, channelOf, enabled, local: () => { try { return ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(base).hostname); } catch (e) { return false; } },
+        COMMANDS, H, EPH, onComponent, onVoiceState, onVoiceServer, onGuild, connect, stop, status, dashPlay, dashControl, health, EFFECTS,
         _test: { st, onLL, resolve, fmt, parseTime, setSid: v => { sid = v; } } };
 }
 

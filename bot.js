@@ -2,7 +2,7 @@
 /*
  * GhostNode-Discord-Bot für VRC Nexus – ohne Pakete (Node ≥ 22: eingebauter WebSocket-Client und fetch).
  *  - Gateway (WebSocket) mit Heartbeat, Wiederaufnahme (RESUME) und Neuverbindung mit Wartezeit
- *  - Slash-Befehle: /status, /release, /poster, /marktplatz, /puls, /hilfe (+ Module: features, extras, clubs, music, website, adult, nexuslink: /welt, /wer-online, /melden)
+ *  - Slash-Befehle: /status, /release, /poster, /marktplatz, /puls, /hilfe (+ Module: features, extras, clubs, music, website, adult, nexuslink: /welt, /wer-online, /melden; vorlesen: /ttts, /vorlesen)
  *  - 2.8: einziger GhostNode-Bot – die Funktionen des früheren Website-Bots laufen hier über das Gateway (website.js)
  *  - Neue VRC-Nexus-Releases automatisch in einen Kanal posten
  * Das Token steht nur in der Umgebungsvariable DISCORD_TOKEN (nie im Repo). Siehe README.md.
@@ -90,6 +90,12 @@ const M = require('./music').create({ rest: (...a) => rest(...a), log: (...a) =>
     url: env('LAVALINK_URL'), password: env('LAVALINK_PASSWORD'), search: env('MUSIC_SEARCH', 'ytsearch'), ytdlpBin: env('YTDLP'), ytdlpCookies: env('YTDLP_COOKIES'),
     voice: (gid, ch) => { if (GW) GW.send(4, { guild_id: gid, channel_id: ch, self_mute: false, self_deaf: true }); } });
 COMMANDS.push(...M.COMMANDS); Object.assign(F.H, M.H); for (const n of M.EPH) F.EPH.add(n);
+// Vorlese-Übersetzer (vorlesen.js): eigener LibreTranslate und eigener Sprach-Dienst nur auf diesem Server; ohne sie sagen die Befehle, was fehlt
+const T = require('./vorlesen').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, music: M, botId: () => BOT_ID, now: () => Date.now(),
+    contentIntent: () => !!(INTENTS & I.CONTENT), automodWhy: (g, t, r) => F.automodWhy(g, t, r),
+    translateUrl: env('LIBRETRANSLATE_URL'), translateKey: env('LIBRETRANSLATE_KEY'), ttsUrl: env('TTS_URL'), ttsKey: env('TTS_KEY') });
+COMMANDS.push(...T.COMMANDS); Object.assign(F.H, T.H); for (const n of T.EPH) F.EPH.add(n);
+F.hooks.allowed = m => T.onMessage(m);
 // Extras: Info, Erinnerungen, Vorschläge, Starboard, Temp-Sprachkanäle, Spaß
 const X = require('./extras').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, botId: () => BOT_ID });
 COMMANDS.push(...X.COMMANDS); Object.assign(F.H, X.H); for (const n of X.EPH) F.EPH.add(n);
@@ -249,7 +255,7 @@ async function answerFiles(it, name, run) {
 
 async function onInteraction(it) {
     if (it.type === 4 && it.data) {   // 2.8: Tag-Vorschläge (/bild, /nsfw)
-        const choices = await (it.data.name === 'reddit' ? SO : W).autocomplete(it).catch(() => []);
+        const choices = await (it.data.name === 'reddit' ? SO : T.EPH.has(it.data.name) ? T : W).autocomplete(it).catch(() => []);
         return rest('POST', '/interactions/' + it.id + '/' + it.token + '/callback', { type: 8, data: { choices } });
     }
     if (it.type === 3 && it.data) {   // Knöpfe
@@ -359,13 +365,15 @@ class Gateway {
                 else if (m.t === 'MESSAGE_CREATE') await F.onMessage(m.d);
                 else if (m.t === 'GUILD_MEMBER_ADD') { PV.onMemberAdd(m.d); await F.onMemberAdd(m.d); await NL.onMemberAdd(m.d).catch(e => log('Warnliste:', e.message)); }
                 else if (m.t === 'GUILD_MEMBER_REMOVE') { PV.onMemberRemove(m.d); await F.onMemberRemove(m.d); }
-                else if (m.t === 'GUILD_CREATE') { F.onGuild(m.d); M.onGuild(m.d); X.onGuild(m.d); }
-                else if (m.t === 'VOICE_STATE_UPDATE') { M.onVoiceState(m.d); await X.onVoiceState(m.d); }
+                else if (m.t === 'GUILD_CREATE') { F.onGuild(m.d); M.onGuild(m.d); X.onGuild(m.d); T.onGuild(m.d); }
+                else if (m.t === 'VOICE_STATE_UPDATE') { M.onVoiceState(m.d); T.onVoiceState(m.d); await X.onVoiceState(m.d); }
                 else if (m.t === 'VOICE_SERVER_UPDATE') M.onVoiceServer(m.d);
                 else if (m.t === 'MESSAGE_REACTION_ADD' || m.t === 'MESSAGE_REACTION_REMOVE') await X.onReaction(m.d, m.t === 'MESSAGE_REACTION_ADD');
                 else if (m.t === 'GUILD_DELETE' && !m.d.unavailable) { const d = store.get(m.d.id); d.meta.left = true; d.meta.left_at = CLOCK.now() || 0; store.save(m.d.id); }
-                else if (m.t === 'MESSAGE_DELETE') F.onMessageDelete(m.d);
-                else if (m.t === 'MESSAGE_UPDATE') F.onMessageUpdate(m.d);
+                else if (m.t === 'MESSAGE_DELETE') { T.onDelete(m.d); F.onMessageDelete(m.d); }
+                else if (m.t === 'MESSAGE_DELETE_BULK') T.onDelete(m.d);
+                else if (m.t === 'MESSAGE_UPDATE') { T.onUpdate(m.d); F.onMessageUpdate(m.d); }
+                else if (m.t === 'GUILD_MEMBER_UPDATE') T.onMemberUpdate(m.d);
         }
     }
     stop() { this.stopped = true; clearInterval(this.hb); try { if (this.ws) this.ws.close(1000); } catch (e) { /* egal */ } }
@@ -423,17 +431,17 @@ async function start() {
     // Web-Dashboard + /health (Plesk/Passenger erwartet ohnehin einen HTTP-Dienst – dort immer lauschen)
     const port = CFG.port || (process.env.IN_PASSENGER === '1' || typeof PhusionPassenger !== 'undefined' ? 3000 : 0);
     if (port) {
-        const dash = require('./dashboard').createDashboard({ CFG, rest, store, log, botGuilds, music: M, extras: X, server: S, siteListener: SITE_IN, roleGuard: RG, platforms: platformStatus, privacy: PV });
+        const dash = require('./dashboard').createDashboard({ CFG, rest, store, log, botGuilds, music: M, tts: T, extras: X, server: S, siteListener: SITE_IN, roleGuard: RG, platforms: platformStatus, privacy: PV });
         http.createServer((q, s) => { if (q.url === '/health' || q.url.startsWith('/health?')) { s.writeHead(200, { 'Content-Type': 'application/json' }); return s.end(JSON.stringify({ ok: gw.ready, service: 'ghostnode-discord-bot', version: require('./package.json').version, uptime_s: Math.round((Date.now() - gw.started) / 1000), connected_s: gw.ready ? Math.round((Date.now() - gw.readyAt) / 1000) : 0, reconnects: gw.closes, last_close: gw.lastClose, privileged_intents: !!(INTENTS & I.CONTENT), music: M.health(), servers: botGuilds().length, platforms: Object.fromEntries(Object.entries(platformStatus()).map(([k, v]) => [k, v.state])) })); }
             dash.handle(q, s).catch(e => { log('Dashboard:', e.message); try { s.writeHead(500); s.end(); } catch (x) { /* schon gesendet */ } }); }).listen(...listenArgs(port), () => log('Web-Dashboard und /health auf Port', port));
     }
-    const bye = () => { gw.stop(); MX.stop(); TG.stop(); PL.flush(); store.flushAll(); process.exit(0); };
+    const bye = () => { gw.stop(); T.stop(); MX.stop(); TG.stop(); PL.flush(); store.flushAll(); process.exit(0); };
     process.on('SIGTERM', bye); process.on('SIGINT', bye);
     return gw;
 }
 
 if (process.env.BOT_NO_AUTOSTART !== '1') start();
-module.exports = { CFG, COMMANDS, HANDLERS, PL, MX, TG, platformStatus, F, C, M, X, S, A, W, CK, SO, LY, NL, PV, SITE_IN, registerGuild, store, botGuilds, Gateway, onInteraction, checkRelease, registerCommands, firstHeartRate, start };
+module.exports = { CFG, COMMANDS, HANDLERS, PL, MX, TG, platformStatus, F, C, M, T, X, S, A, W, CK, SO, LY, NL, PV, SITE_IN, registerGuild, store, botGuilds, Gateway, onInteraction, checkRelease, registerCommands, firstHeartRate, start };
 
 /** HOST (optional): z. B. 127.0.0.1 hinter einem Reverse-Proxy (ghostnode-root.sh); ohne HOST wie bisher auf allen Adressen (Plesk/Passenger) */
 function listenArgs(port) { return process.env.HOST ? [port, process.env.HOST] : [port]; }

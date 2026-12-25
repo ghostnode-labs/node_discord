@@ -915,6 +915,41 @@
     ]
   },
   {
+    "name": "ttts",
+    "description": "Vorlese-Übersetzer: deine Nachrichten übersetzt im Sprachkanal vorlesen lassen",
+    "options": [
+      {
+        "type": 3,
+        "name": "sprachen",
+        "description": "z. B. de-en (deine Sprache – vorgelesene Sprache), aus, status, skip, stopp",
+        "required": true,
+        "max_length": 10,
+        "autocomplete": true
+      }
+    ]
+  },
+  {
+    "name": "vorlesen",
+    "description": "Einen Text übersetzt in deinem Sprachkanal vorlesen",
+    "options": [
+      {
+        "type": 3,
+        "name": "text",
+        "description": "Der Text (höchstens 300 Zeichen werden vorgelesen)",
+        "required": true,
+        "max_length": 1000
+      },
+      {
+        "type": 3,
+        "name": "sprachen",
+        "description": "z. B. de-en oder de-de (ohne Übersetzung)",
+        "required": true,
+        "max_length": 10,
+        "autocomplete": true
+      }
+    ]
+  },
+  {
     "name": "info",
     "description": "Infos über den Server oder ein Mitglied",
     "options": [

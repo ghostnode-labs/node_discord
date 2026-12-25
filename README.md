@@ -14,7 +14,7 @@ Your **GhostID** is your permanent account number across GhostNode services.
 
 Run `node scripts/export-commands.js` offline to rebuild [the public slash command list](docs/commands.json). It includes built-in commands and their Discord options. Server-specific commands are excluded.
 
-Files: `bot.js` (gateway, REST, VRC Nexus commands), `features.js` (community features), `server.js` (server management in the dashboard), `siteapi.js` (signed calls to and from the website), `website.js` (functions of the former website bot), `adult.js` (🔞 ***), `music.js` (music via Lavalink), `extras.js` (info, reminders, suggestions, starboard, temp voice, fun), `clubs.js` (VRC Nexus club sync), `store.js` (storage), `dashboard.js` + `dashboard.html` (web dashboard), `test/` (`npm test`, no dependencies).
+Files: `bot.js` (gateway, REST, VRC Nexus commands), `features.js` (community features), `server.js` (server management in the dashboard), `siteapi.js` (signed calls to and from the website), `website.js` (functions of the former website bot), `adult.js` (🔞 ***), `music.js` (music via Lavalink), `vorlesen.js` (read-aloud translator), `extras.js` (info, reminders, suggestions, starboard, temp voice, fun), `clubs.js` (VRC Nexus club sync), `store.js` (storage), `dashboard.js` + `dashboard.html` (web dashboard), `test/` (`npm test`, no dependencies).
 
 | Area | Commands / behaviour |
 |---|---|
@@ -35,6 +35,7 @@ Files: `bot.js` (gateway, REST, VRC Nexus commands), `features.js` (community fe
 | 🏠 Nexus clubs | `/club verbinden <club> <channel> [role] [reminder]` – posts new public events of a VRC Nexus club, a reminder before the start (5 min – 1 day) and cancellations; `/club liste`, `/club jetzt`, `/club trennen`. Up to 5 clubs per server, read-only feed `nexusclubs.php?discord=<club>` (members-only events are never posted), polled every 10 min and every minute shortly before an event. Already planned events are not reposted when connecting. |
 | 🥽 VRC Nexus | `/status`, `/release`, `/poster`, `/marktplatz`, `/puls`, automatic release posts |
 | 🎵 Music | `/play <title or link>` (YouTube, SoundCloud, Bandcamp, Twitch, Vimeo, radio/HTTP streams, playlists up to 200 tracks) · `/musik jetzt, warteschlange, pause, skip, stopp, lautstaerke, wiederholen, mischen, entfernen, springen, effekt, verlassen` · "now playing" message with buttons (pause, skip, stop, loop, shuffle, volume, queue) · effects: bass boost, nightcore, vaporwave, 8D, karaoke, slow · optional DJ role, music text channel, default volume, 24/7 mode · leaves by itself after 2 min alone / 3 min idle · live control in the dashboard |
+| 🗣 Read aloud | `/ttts de-en` reads your own text messages, translated, in your voice channel until `/ttts aus` · `/vorlesen text sprachen` for a single text · off by default per server – see *Read-aloud translator* |
 | 💡 Suggestions | `/vorschlag` – 👍/👎 voting (changeable), team accepts/rejects, optional suggestion channel |
 | ⭐ Starboard | messages with N× ⭐ (configurable emoji/threshold) are reposted to a hall-of-fame channel, count kept up to date |
 | 🔊 Temp voice | joining the "➕ create" voice channel creates an own voice channel (name `{name}`, optional user limit, owner may manage it); deleted when empty, orphans cleaned after restart |
@@ -71,6 +72,15 @@ Discord requires end-to-end encryption (DAVE) in voice channels since March 2026
 - **Elsewhere:** run Lavalink yourself and set `LAVALINK_URL` (e.g. `http://127.0.0.1:2333`) and `LAVALINK_PASSWORD`. Optional `MUSIC_SEARCH` (default `ytsearch`; falls back to YouTube Music and SoundCloud search).
 - Plesk/Passenger cannot run Lavalink; the bot then answers music commands with "not set up".
 - YouTube playback depends on the community YouTube plugin and may break when YouTube changes things; SoundCloud, Bandcamp, Twitch and direct streams keep working. Only play content you are allowed to share with your server.
+
+## Read-aloud translator
+
+`/ttts <your language>-<spoken language>` (for example `/ttts de-en`; `de-de` reads without translating) switches it on for **you**: your text messages are translated and read out in your voice channel. You must be in a voice channel; leaving or switching it turns it off. `/ttts aus` turns it off, `/ttts status` shows the state, `/ttts skip` and `/ttts stopp` skip or stop your own announcements (everything with the *Mute Members* permission). `/vorlesen` reads one text.
+
+- **Own services only:** translation by [LibreTranslate](https://github.com/LibreTranslate/LibreTranslate) and speech by [piper-tts](https://github.com/OHF-voice/piper1-gpl) (GPL-3.0-or-later, separate program) running on the same server, bound to `127.0.0.1`. No third-party web API. Set up with `ghostnode translate install` and `ghostnode tts install`; the root script writes `LIBRETRANSLATE_URL`, `LIBRETRANSLATE_KEY`, `TTS_URL` and `TTS_KEY` into the bot's environment. Playback uses Lavalink on the same machine (music is paused for an announcement and resumed at the same position).
+- **Per server (dashboard → Vorlesen):** off by default, list of allowed text channels (optionally the voice channel's text chat), languages, announce names, volume.
+- **Limits:** one voice channel per server, 300 characters per message, queue of 10 (3 per person), rate limits. Links are read as "Link", mentions as names, code blocks and spoilers are left out. Never: bots, webhooks, messages blocked by AutoMod or deleted before playback, muted or timed-out members, age-restricted channels (text or voice).
+- **Data:** no text or translation is logged or stored; audio stays in memory and is served once per announcement from a random, short-lived local address. Only the server setting is saved; who switched it on is kept in memory only.
 
 ## Web dashboard
 
@@ -174,6 +184,9 @@ The image is Node.js 22, and no npm packages are installed. The console shows `W
   - *your Discord account is not a member* → check which Discord account is linked on the GhostNode website (Mein Bereich),
   - *no "Manage Server" right* → you need "Manage Server", "Administrator" or be the owner.
   After inviting the bot or changing roles, click **⟳ Server neu prüfen** – no new sign-in needed.
+
+### Unreleased – read-aloud translator
+- `/ttts` and `/vorlesen`: text messages translated and read out in the voice channel, with the server's own translator and speech service; per-server switch in the dashboard (off by default).
 
 ### New in 2.20.0 – supporter area
 - Dashboard → Nexus: one button creates what is missing – the role "Supporter" (no permissions, own colour, listed separately) and a text channel only this role and the server admins can see. Existing roles and channels are not changed.
