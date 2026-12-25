@@ -175,6 +175,10 @@ The image is Node.js 22, and no npm packages are installed. The console shows `W
   - *no "Manage Server" right* → you need "Manage Server", "Administrator" or be the owner.
   After inviting the bot or changing roles, click **⟳ Server neu prüfen** – no new sign-in needed.
 
+### New in 2.20.0 – supporter area
+- Dashboard → Nexus: one button creates what is missing – the role "Supporter" (no permissions, own colour, listed separately) and a text channel only this role and the server admins can see. Existing roles and channels are not changed.
+- Supporter thanks exist **only on Discord**; the website has no supporter benefits. The role is still given only with the person's consent on the website.
+
 ### New in 2.19.0 – privacy
 - `/meine-daten anzeigen` and `/meine-daten loeschen`: members see and delete their own data; managers can delete a member's data in the dashboard.
 - Data of members who left is removed after 30 days, warnings expire after 12 months (both per server, with a 30 day grace period for existing warnings).

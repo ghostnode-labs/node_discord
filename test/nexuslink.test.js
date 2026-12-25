@@ -260,3 +260,32 @@ test('Befehle registriert, 18+ nie in diesem Modul', () => {
     const bot = fs.readFileSync(path.join(__dirname, '..', 'bot.js'), 'utf8');
     assert.ok(/require\('\.\/nexuslink'\)/.test(bot) && /NL\.onMemberAdd/.test(bot) && /NL\.tick/.test(bot));
 });
+
+test('Supporter-Bereich: Rolle ohne Rechte und Kanal nur für Supporter; Vorhandenes bleibt, kein Doppeltes, nur mit Freigabe', async () => {
+    const x = setup(), { nl, S, roles } = x; const chans = [], posts = []; let kaputt = false;
+    const NEU_R = '300000000000000055', NEU_C = '400000000000000055';
+    const P = { ROLES: 1n << 28n, CHANNELS: 1n << 4n };
+    const rest = async (m, route, body) => {
+        posts.push([route, body]);
+        if (route.endsWith('/roles')) { const r = Object.assign({ id: NEU_R, position: 1 }, body); roles.set(NEU_R, r); return r; }
+        if (m === 'PUT') return null;
+        if (kaputt) throw new Error('HTTP 500');
+        const c = Object.assign({ id: NEU_C }, body); chans.push(c); return c;
+    };
+    const nl2 = NL.create({ rest, log: () => {}, store: x.store, site: { call: async (a, d) => (S.calls.push([a, d]), S.allowed ? { allowed: true, members: [] } : { allowed: false }) }, roleGuard: { guild: async () => ({ roles }), botTop: async () => 10 }, adult: { cfg: () => ({ role: R_18, pings: [] }) }, botId: () => BOT });
+    const hp = { P, bad: m => { throw new Error(m); }, str: (v, n) => String(v || '').slice(0, n), need: (w, bits) => { if ((w.perm & bits) !== bits) throw new Error('Recht fehlt'); }, channels: async () => chans };
+    const A = nl2.actions(hp), w = { gid: G, uid: U1, perm: P.ROLES | P.CHANNELS, owner: false, top: 9, roles }, los = () => A.nexus_sup_setup({ w, b: {}, who: 'x' });
+    await assert.rejects(A.nexus_sup_setup({ w: Object.assign({}, w, { perm: P.ROLES }), b: {}, who: 'x' }), /Recht/);
+    S.allowed = false; await assert.rejects(los(), /freigegeben/); S.allowed = true; assert.strictEqual(posts.length, 0);
+    kaputt = true; await assert.rejects(los(), /500/); kaputt = false;
+    assert.strictEqual(nl.cfg(G).supporter_role, NEU_R, 'Rolle gemerkt, obwohl der Kanal scheiterte');
+    const [a, b2] = await Promise.allSettled([los(), los()]);
+    assert.ok(a.status === 'fulfilled' && b2.status === 'rejected', 'Doppelklick');
+    assert.strictEqual(posts.filter(p => p[0].endsWith('/roles')).length, 1);
+    assert.strictEqual(posts[0][1].permissions, '0');
+    const c = chans[0], ow = id => c.permission_overwrites.find(o => o.id === id);
+    assert.ok(chans.length === 1 && ow(G).deny === String(1n << 10n) && (BigInt(ow(NEU_R).allow) & (1n << 10n)) && (BigInt(ow(BOT).allow) & (1n << 10n)) && c.permission_overwrites.length === 3);
+    assert.match((await los()).msg, /schon eingerichtet/); assert.strictEqual(chans.length, 1);
+    nl.cfg(G).supporter_role = R_SUP; assert.match((await los()).msg, /Zugang/); assert.ok(posts[posts.length - 1][0] === '/channels/' + NEU_C + '/permissions/' + R_SUP && chans.length === 1, 'andere Rolle gewählt: bekommt Zugang');
+    nl.cfg(G).supporter_role = R_ADMIN; await assert.rejects(los(), /Verwaltungs/); nl.cfg(G).supporter_role = R_TOP; await assert.rejects(los(), /Bot-Rolle/);
+});

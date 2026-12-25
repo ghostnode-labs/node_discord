@@ -47,8 +47,9 @@ const COMMANDS = [
         { type: O.STR, name: 'link', description: 'Link zur Nachricht (optional)', required: false, max_length: 200 }] },
 ];
 const EPH = new Set(['melden']);
+const B_VIEW = 1n << 10n, B_SEND = 1n << 11n, B_HISTORY = 1n << 16n;
 
-const DEF = () => ({ supporter_role: '', sup_granted: {}, sup_at: 0, sup_cursor: 0, warn_join: false,
+const DEF = () => ({ supporter_role: '', supporter_channel: '', sup_granted: {}, sup_at: 0, sup_cursor: 0, warn_join: false,
     vs: { linked: false, granted: {}, log: [], at: 0, cursor: 0, last_err: '', backoff: 0 } });
 const clip = (v, n) => { const s = String(v == null ? '' : v).replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
 const noPing = s => String(s).replace(/@(everyone|here)/gi, '@​$1').replace(/<@([!&]?)(\d+)>/g, '<@​$1$2>');
@@ -302,6 +303,7 @@ function create(core) {
     };
 
     // ---------- Dashboard ----------
+    const setupBusy = new Set();   // Server, auf denen gerade eingerichtet wird (Doppelklick → sonst zwei Rollen)
     function actions(hp) {
         const { need, P, bad, str } = hp;
         const s = () => site() || bad('Die Verbindung zur GhostNode-Webseite ist nicht eingerichtet (BOT_SSO_SECRET).');
@@ -319,7 +321,7 @@ function create(core) {
         return {
             async nexus({ w }) {
                 const n = cfg(w.gid);
-                return { supporter_role: n.supporter_role, supporter_count: Object.keys(n.sup_granted).length, warn_join: !!n.warn_join, modlog: store.get(w.gid).cfg.modlog_channel || '', site: !!site() };
+                return { supporter_role: n.supporter_role, supporter_channel: n.supporter_channel || '', supporter_count: Object.keys(n.sup_granted).length, warn_join: !!n.warn_join, modlog: store.get(w.gid).cfg.modlog_channel || '', site: !!site() };
             },
             async nexus_cfg({ w, b, s: sess }) {
                 need(w, P.ROLES);
@@ -332,6 +334,42 @@ function create(core) {
                 if (b.warn_join !== undefined) n.warn_join = b.warn_join === true;
                 store.save(w.gid); log('Dashboard', sess && sess.user && sess.user.name, w.gid, 'Nexus-Einstellungen gespeichert');
                 return { msg: 'Gespeichert.' };
+            },
+            /**
+             * Supporter-Bereich einrichten (Besitzerin 2026-12-25: Vorteile für Supporter nur auf Discord – eigene Rolle und eigener Kanal):
+             * legt an, was fehlt – Rolle ohne Rechte, Textkanal nur für diese Rolle und den Bot. Vorhandenes wird nicht verändert.
+             */
+            async nexus_sup_setup({ w, b, who }) {
+                need(w, P.ROLES | P.CHANNELS);
+                if (setupBusy.has(w.gid)) bad('Wird gerade eingerichtet – bitte kurz warten.');
+                setupBusy.add(w.gid);
+                try {
+                    const bot = String(core.botId() || ''); if (!SNOW.test(bot)) bad('Der Bot ist noch nicht mit Discord verbunden – bitte gleich nochmal.');
+                    const a = await s().call('dc_members', { guild: w.gid, ids: [] });
+                    if (!a || a.allowed !== true) bad(a && a.paused ? 'Zurzeit pausiert (Not-Aus auf der Webseite).' : 'Dieser Server ist auf der GhostNode-Webseite nicht für die Supporter-Rolle freigegeben.');
+                    const n = cfg(w.gid), hdr = reason('Supporter-Bereich eingerichtet von ' + clip(who, 60)), neu = [];
+                    let roles = (await core.roleGuard.guild(w.gid, true)).roles, role = roles.get(String(n.supporter_role));
+                    if (role) { const why = await grantProblem(w.gid, role.id); if (why) bad(why); if (!w.owner && !(Number(role.position) < w.top)) bad('Die Rolle steht über oder gleich deiner höchsten Rolle.'); }
+                    else {
+                        const r = await rest('POST', '/guilds/' + w.gid + '/roles', { name: 'Supporter', permissions: '0', color: 0xf3c262, hoist: true, mentionable: false }, 0, hdr);
+                        if (!r || !SNOW.test(String(r.id))) bad('Discord hat die Rolle nicht angelegt.');
+                        role = r; n.supporter_role = String(r.id); n.sup_granted = {}; n.sup_at = 0; neu.push('Rolle „Supporter“'); store.save(w.gid);   // sofort merken: scheitert der Kanal, entsteht beim nächsten Mal keine zweite Rolle
+                        if (core.roleGuard.clear) core.roleGuard.clear(w.gid);
+                    }
+                    const chans = await hp.channels(w.gid, true);
+                    const sicht = B_VIEW | B_SEND | B_HISTORY, da = chans.find(c => String(c.id) === n.supporter_channel);
+                    if (da) {   // Rolle inzwischen gewechselt: der neuen Rolle den Kanal öffnen, sonst nichts ändern
+                        if (!(da.permission_overwrites || []).some(o => String(o.id) === String(role.id))) { await rest('PUT', '/channels/' + da.id + '/permissions/' + role.id, { type: 0, allow: String(sicht), deny: '0' }, 0, hdr); neu.push('Zugang für „' + clip(role.name, 60) + '“ zu #' + clip(da.name, 60)); }
+                    } else {
+                        const c = await rest('POST', '/guilds/' + w.gid + '/channels', { name: str(b.name, 100) || 'supporter', type: 0, topic: 'Danke für eure Unterstützung! Diesen Kanal sehen nur Supporter und das Team.',
+                            permission_overwrites: [{ id: w.gid, type: 0, allow: '0', deny: String(B_VIEW) }, { id: String(role.id), type: 0, allow: String(sicht), deny: '0' }, { id: bot, type: 1, allow: String(sicht), deny: '0' }] }, 0, hdr);
+                        if (!c || !SNOW.test(String(c.id))) bad('Discord hat den Kanal nicht angelegt.');
+                        n.supporter_channel = String(c.id); neu.push('Kanal #' + (c.name || 'supporter')); store.save(w.gid);
+                        await hp.channels(w.gid, true).catch(() => null);
+                    }
+                    log('Dashboard', clip(who, 60), w.gid, 'Supporter-Bereich eingerichtet');
+                    return { msg: neu.length ? 'Eingerichtet: ' + neu.join(' und ') + '.' : 'Rolle und Kanal sind schon eingerichtet.' };
+                } finally { setupBusy.delete(w.gid); }
             },
             async vrcsync({ w }) {
                 const n = cfg(w.gid);
