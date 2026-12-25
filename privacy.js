@@ -74,6 +74,7 @@ function countExpired(d, now, months = warnMonths(d.cfg)) {
 }
 /** erster Lauf je Server: gibt es schon abgelaufene Verwarnungen, passiert ihnen 30 Tage nichts. true = neu gesetzt */
 function ensureGrace(d, now) {
+    d.meta = d.meta || {};
     if (d.meta.warn_from) return false;
     d.meta.warn_from = countExpired(d, now) ? now + GRACE_DAYS * DAY : now;
     return true;
