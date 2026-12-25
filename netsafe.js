@@ -122,61 +122,120 @@ function once(url, { headers, lookup, maxBytes, timeout, transport }) {
 }
 
 // ---------------- Adressen, die ein anderer Dienst abruft (Musik über Lavalink) ----------------
+// Grenze: Lavalink löst den Namen selbst noch einmal auf, ruft die Adresse selbst ab und lädt HLS-Listen beim Abspielen immer wieder neu. Wer uns und
+// Lavalink verschieden antwortet (DNS oder Inhalt), kommt an dieser Prüfung vorbei – ganz schließen lässt sich das nur im Netz des Dienstes.
+// Listenformate gelesen in lavalink-devs/lavaplayer (Apache-2.0, container/playlists/*Probe.java), nichts übernommen.
 const PORT_NO = new Set([2049, 2375, 2376, 3306, 3389, 5432, 5672, 5900, 5984, 6000, 6379, 6443, 6667, 9042, 9200, 9300, 10250, 11211, 27017]);
 const portOk = p => p === 443 || (p >= 80 && p <= 90) || (p >= 1024 && !PORT_NO.has(p));
 const defPort = url => Number(url.port) || (url.protocol === 'https:' ? 443 : 80);
 const ownIps = () => new Set(Object.values(os.networkInterfaces()).flat().map(a => String(a.address).split('%')[0].toLowerCase()));
+const LIST_BYTES = 16384, LIST_LINES = 200, LIST_HOSTS = 10, HOPS = 5;
+
+/** Versprechen mit Zeitgrenze; was danach noch eintrifft, zählt nicht mehr */
+const within = (p, ms) => new Promise((res, rej) => { const t = setTimeout(() => rej(new Error('Zeitüberschreitung.')), Math.max(1, ms)); p.then(v => { clearTimeout(t); res(v); }, e => { clearTimeout(t); rej(e); }); });
+/** dns.lookup lässt sich nicht abbrechen und belegt einen der wenigen Arbeitsfäden: hängen zu viele, sofort ablehnen statt weitere anzustellen */
+let pending = 0;
+const sysResolver = (host, cb) => { if (pending >= 8) return cb(new Error('Namensauflösung ausgelastet.')); pending++; dns.lookup(host, { all: true, verbatim: true }, (e, l) => { pending--; cb(e, l); }); };
 
 /** Nur prüfen, nichts abrufen: Schema, Zugangsdaten, Port, alle A/AAAA öffentlich; eigene Adresse des Servers nur über 80/443. → URL */
 async function checkTarget(u, o = {}) {
     const url = checkUrl(u), port = defPort(url), host = url.hostname.replace(/^\[|\]$/g, '');
     if (!portOk(port)) throw blocked('Dieser Port ist nicht erlaubt.');
     const list = net.isIP(host) ? [{ address: host }]
-        : await new Promise((res, rej) => makeLookup(o.resolver)(host, { all: true }, (e, l) => (e ? rej(e) : res(l))));
+        : await within(new Promise((res, rej) => makeLookup(o.resolver || sysResolver)(host, { all: true }, (e, l) => (e ? rej(e) : res(l)))), o.timeout || 5000);
     const own = o.ownIps || ownIps();
     if (port !== 80 && port !== 443 && list.some(a => own.has(String(a.address).toLowerCase()))) throw blocked();
     return url;
 }
-/** Kopf und Anfang der Antwort holen (auch von Endlos-Streams), dann trennen */
-function peek(url, { lookup, timeout, transport, max = 65536 }) {
+const isList = s => /^\uFEFF?\s{0,20}(#EXTM3U|#EXTINF|\[.laylist\]|(https?|icy):\/\/)/i.test(s);
+/** Kopf und, bei Listen, den Anfang der Antwort holen (auch von Endlos-Streams), dann trennen. → { status, headers, list (Text oder ''), full } */
+function peek(url, { lookup, timeout, transport }) {
     return new Promise((resolve, reject) => {
         const mod = transport || (url.protocol === 'https:' ? https : http);
-        let done = false, n = 0; const chunks = [];
-        const end = (err, v) => { if (done) return; done = true; clearTimeout(timer); req.destroy(); if (err) reject(err); else resolve(v); };
+        let done = false, n = 0, kind = null, soft = null; const chunks = [];
+        const end = (err, v) => { if (done) return; done = true; clearTimeout(timer); clearTimeout(soft); req.destroy(); if (err) reject(err); else resolve(v); };
         const timer = setTimeout(() => end(new Error('Zeitüberschreitung.')), timeout);
         const req = mod.request(url, { method: 'GET', headers: { Accept: '*/*', 'User-Agent': 'GhostNode-Bot' }, lookup, agent: false }, res => {
-            const out = () => ({ status: res.statusCode || 0, headers: res.headers || {}, start: Buffer.concat(chunks).toString('utf8') });
-            if (res.statusCode >= 300 && res.statusCode < 400) return end(null, out());
-            const kurz = setTimeout(() => end(null, out()), Math.min(1500, timeout));
-            res.on('data', c => { chunks.push(c); n += c.length; if (n >= max || (n >= 16 && !isList(Buffer.concat(chunks).toString('utf8')))) { clearTimeout(kurz); end(null, out()); } });
-            res.on('end', () => { clearTimeout(kurz); end(null, out()); });
-            res.on('error', e => { clearTimeout(kurz); end(e); });
+            const text = () => Buffer.concat(chunks).toString('utf8', 0, LIST_BYTES);
+            const out = full => { if (kind === null) kind = isList(text()); end(null, { status: res.statusCode || 0, headers: res.headers || {}, list: kind ? text() : '', full }); };
+            if (res.statusCode >= 300 && res.statusCode < 400) { kind = false; return out(true); }
+            res.on('data', c => {
+                if (done) return;
+                chunks.push(c); n += c.length;
+                if (kind === null && n >= 40) { kind = isList(text()); if (kind) soft = setTimeout(() => out(false), 1500); }   // nur einmal, am Anfang
+                if (kind === false) out(false); else if (n > LIST_BYTES) out(false);
+            });
+            res.on('end', () => out(true));
+            res.on('error', e => end(e));
         });
         // Ältere Radio-Server antworten mit „ICY 200 OK“ statt HTTP – das ist schon der Stream, eine Weiterleitung gibt es dort nicht
-        req.on('error', e => (e && /^HPE_/.test(e.code || '') && /^ICY 200/.test(String(e.rawPacket || '')) ? end(null, { status: 200, headers: {}, start: '' }) : end(e)));
+        req.on('error', e => {
+            const raw = e && /^HPE_/.test(e.code || '') ? String(e.rawPacket || '').slice(0, 4096) : '';
+            if (!/^ICY 200/.test(raw)) return end(e);
+            const at = raw.indexOf('\r\n\r\n');
+            if (at >= 0 && isList(raw.slice(at + 4))) return end(blocked('Liste in unerwarteter Form.'));
+            end(null, { status: 200, headers: {}, list: '', full: true });
+        });
         req.end();
     });
 }
-const isList = s => /^\uFEFF?\s*(#EXTM3U|#EXTINF|\[playlist\]|https?:\/\/)/i.test(s);
+/** Liste zeilenweise lesen: { hls, variant (Hauptliste), urls (alle Einträge, aufgelöst), first (erster Eintrag), cut (nicht vollständig gelesen) } */
+function readList(text, base, full) {
+    const all = text.replace(/^\uFEFF/, '').split(/\r?\n|\r/, LIST_LINES + 1), cut = !full || all.length > LIST_LINES;
+    if (!full && all.length <= LIST_LINES) all.pop();   // letzte Zeile ist vielleicht nur halb da
+    const abs = s => { try { return new URL(s.replace(/^icy:/i, 'http:'), base).toString(); } catch (e) { return ''; } };
+    const out = { hls: false, variant: false, urls: [], first: '', cut }, pls = /^\s*\[/.test(all[0] || ''); let rel = '';
+    for (const line of all.slice(0, LIST_LINES)) {
+        const l = line.trim(); if (!l) continue;
+        if (l[0] === '#') {
+            if (/^#EXT-X-/i.test(l)) { out.hls = true; if (/^#EXT-X-STREAM-INF/i.test(l)) out.variant = true; }
+            const m = /URI=(?:"([^"]*)"|'([^']*)')/i.exec(l); if (m) out.urls.push(abs(m[1] || m[2] || ''));
+            continue;
+        }
+        const m = pls ? /^File\d+\s*=\s*(\S.*)$/i.exec(l) : [l, l]; if (!m) continue;
+        const u = abs(m[1]); out.urls.push(u);
+        if (/^(https?|icy):\/\//i.test(m[1])) out.first = out.first || u; else rel = rel || u;
+    }
+    out.first = out.first || (pls ? '' : rel);
+    return out;
+}
 /**
  * Endadresse für einen fremden Abrufer: Weiterleitungen und einfache Sender-Listen (M3U/PLS) einzeln verfolgen (zusammen höchstens 5), jede Station
- * mit checkTarget prüfen. HLS-Listen bleiben, wie sie sind; ihre Adressen müssen alle erlaubt sein. → Adresse (Text)
+ * mit checkTarget prüfen. HLS-Listen bleiben, wie sie sind: vollständig gelesen, alle Einträge erlaubt, höchstens 10 verschiedene Hosts, bei einer
+ * Hauptliste dazu die erste Unterliste (die nimmt Lavalink). o.timeout gilt für alles zusammen, auch für die Namensauflösung. → Adresse (Text)
  */
 async function safeTarget(u, o = {}) {
-    const until = Date.now() + (o.timeout || 10000), lookup = makeLookup(o.resolver);
-    let url = await checkTarget(u, o);
+    const until = Date.now() + (o.timeout || 10000), opt = Object.assign({}, o, { resolver: o.resolver || sysResolver });
+    const left = () => { const ms = until - Date.now(); if (ms <= 0) throw new Error('Zeitüberschreitung.'); return ms; };
+    const check = x => checkTarget(x, Object.assign({}, opt, { timeout: left() }));
+    const look = x => peek(x, { lookup: makeLookup(opt.resolver), transport: o.transport, timeout: left() });
+    const hosts = async l => {
+        if (l.cut) throw blocked('Liste zu lang oder unvollständig.');
+        const o1 = new Map(); for (const x of l.urls) { const url = checkUrl(x); o1.set(url.origin, url); }
+        if (new Set([...o1.values()].map(x => x.hostname)).size > LIST_HOSTS) throw blocked('Liste mit zu vielen verschiedenen Adressen.');
+        for (const x of o1.values()) await check(x);
+    };
+    let url = await check(u);
     for (let hop = 0; ; hop++) {
-        const r = await peek(url, { lookup, transport: o.transport, timeout: Math.max(1, until - Date.now()) });
+        const r = await look(url);
         let to = [301, 302, 303, 307, 308].includes(r.status) && r.headers.location;
-        if (!to && isList(r.start)) {
-            const ziele = [...r.start.matchAll(/(?:^|\n)\s*(?:File\d+=)?(https?:\/\/[^\s"']+)|URI="(https?:\/\/[^"]+)"/gi)].map(m => m[1] || m[2]);
-            if (/#EXT-X-/i.test(r.start)) { for (const z of new Set(ziele)) await checkTarget(z, o); return url.toString(); }
-            if (!ziele.length) return url.toString();
-            to = ziele[0];
+        if (!to && r.list) {
+            const l = readList(r.list, url, r.full);
+            if (l.hls) {
+                await hosts(l);
+                if (l.variant) {
+                    const s = l.first ? await look(new URL(l.first)) : null, sub = s && s.status === 200 && s.list ? readList(s.list, new URL(l.first), s.full) : null;
+                    if (!sub || sub.variant) throw blocked('Unterliste nicht prüfbar.');
+                    await hosts(sub);
+                }
+                return url.toString();
+            }
+            to = l.first;
+            if (!to) throw blocked('Liste ohne brauchbare Adresse.');
         }
         if (!to) return url.toString();
-        if (hop >= 5) throw new Error('Zu viele Weiterleitungen.');
-        url = await checkTarget(new URL(String(to), url).toString(), o);
+        if (hop >= HOPS) throw new Error('Zu viele Weiterleitungen.');
+        url = await check(new URL(String(to), url).toString());
     }
 }
 
