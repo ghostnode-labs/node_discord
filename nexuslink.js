@@ -61,7 +61,7 @@ function create(core) {
     /** Einstellungen des Servers – immer dasselbe Objekt (es wird über await hinweg gehalten), nur fehlende Vorgaben kommen dazu */
     const cfg = gid => {
         const d = store.get(gid), v = DEF(), fill = (o, def) => { for (const k of Object.keys(def)) if (o[k] === undefined) o[k] = def[k]; return o; };
-        d.nexus = fill(d.nexus || {}, v); fill(d.nexus.vs, v.vs);
+        d.nexus = fill(d.nexus || {}, v); if (!d.nexus.vs) d.nexus.vs = v.vs; fill(d.nexus.vs, v.vs);
         return d.nexus;
     };
     const mcache = new Map();   // gid:uid → { at, m (Mitglied oder null) }
