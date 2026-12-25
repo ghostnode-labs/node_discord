@@ -25,7 +25,8 @@ const MAX_OWN = 3;                // davon je Person
 const RATE_USER = [6, 30000];     // höchstens 6 Nachrichten in 30 s je Person
 const RATE_GUILD = [15, 30000];   // und 15 je Server
 const MAX_AGE = 90000;            // was länger wartet, entfällt
-const T_TRANSLATE = 10000, T_SPEAK = 20000, T_PLAY = 60000;
+const T_TRANSLATE = 20000, T_SPEAK = 20000, T_PLAY = 60000;   // inklusive Kaltstart (Dienste starten bei Bedarf)
+const T_LIST = 2500, T_LIST_WAIT = 15000;   // Sprachlisten: Vorschläge müssen schnell antworten, Befehle dürfen auf den Start warten
 const MAX_AUDIO = 8 * 1024 * 1024;
 const AUDIO_TTL = 60000, AUDIO_USES = 6;   // Lavalink holt die Adresse beim Laden und beim Abspielen (ggf. mit Range)
 const CACHE_MS = 60000, CHANNEL_MS = 30000;
@@ -106,23 +107,24 @@ function create(core) {
     const configured = () => !!(core.ttsUrl && core.ttsKey);
     const translator = () => !!(core.translateUrl && core.translateKey);
     const trim = u => String(u || '').replace(/\/+$/, '');
-    async function getJson(url, headers) {
-        const r = await fetch(url, { headers: headers || {}, signal: AbortSignal.timeout(2500), redirect: 'error' });
+    async function getJson(url, headers, ms) {
+        const r = await fetch(url, { headers: headers || {}, signal: AbortSignal.timeout(ms), redirect: 'error' });
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();
     }
-    /** Welche Stimmen und Übersetzungssprachen gibt es gerade? (1 min gemerkt, Fehler nur 10 s) */
-    async function available() {
-        if (langCache && now() - langCache.at < (langCache.ok ? CACHE_MS : 10000)) return langCache;
+    /** Welche Stimmen und Übersetzungssprachen gibt es? 1 min gemerkt; antwortet ein Dienst gerade nicht, gilt die letzte Liste. */
+    async function available(ms = T_LIST) {
+        const c = langCache;
+        if (c && now() - c.at < (c.ok ? CACHE_MS : 10000) && (c.ok || ms <= c.ms)) return c;
         const [v, t] = await Promise.all([
-            configured() ? getJson(trim(core.ttsUrl) + '/stimmen', { 'X-Api-Key': core.ttsKey }).then(j => (j.sprachen || []).filter(c => LANGS[c]), () => null) : null,
-            translator() ? getJson(trim(core.translateUrl) + '/languages').then(j => j.map(x => x.code).filter(c => LANGS[c]), () => null) : null]);
-        langCache = { at: now(), ok: v !== null && (!translator() || t !== null), voices: v || [], translate: t || [] };
+            configured() ? getJson(trim(core.ttsUrl) + '/stimmen', { 'X-Api-Key': core.ttsKey }, ms).then(j => (j.sprachen || []).filter(x => LANGS[x]), () => null) : null,
+            translator() ? getJson(trim(core.translateUrl) + '/languages', null, ms).then(j => j.map(x => x.code).filter(x => LANGS[x]), () => null) : null]);
+        langCache = { at: now(), ms, ok: v !== null && (!translator() || t !== null), voices: v || (c && c.voices) || [], translate: t || (c && c.translate) || [] };
         return langCache;
     }
     /** Alle Paare, die es auf diesem Server gerade gibt */
-    async function pairs(gid) {
-        const a = await available(), c = cfg(gid), allow = x => !c.langs.length || c.langs.includes(x), out = [];
+    async function pairs(gid, ms) {
+        const a = await available(ms), c = cfg(gid), allow = x => !c.langs.length || c.langs.includes(x), out = [];
         for (const to of a.voices.filter(allow)) {
             out.push({ from: to, to });
             for (const from of a.translate.filter(allow)) if (from !== to && a.translate.includes(to)) out.push({ from, to });
@@ -139,7 +141,7 @@ function create(core) {
         return '';
     }
     async function checkPair(gid, value) {
-        const p = parsePair(value), list = await pairs(gid), a = await available();
+        const p = parsePair(value), list = await pairs(gid, T_LIST_WAIT), a = await available(T_LIST_WAIT);
         if (!a.voices.length) throw new Error('Der Sprach-Dienst antwortet gerade nicht – bitte gleich nochmal.');
         if (p && list.some(x => x.from === p.from && x.to === p.to)) return p;
         if (p && p.from !== p.to && LANGS[p.from] && a.voices.includes(p.to)) {

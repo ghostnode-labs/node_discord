@@ -382,6 +382,23 @@ test('Vorlesen: keine Texte in Protokoll oder Speicher, auch wenn Dienste scheit
     } finally { h.close(); }
 });
 
+test('Vorlesen: schläft ein Dienst, warten Befehle auf den Start und die letzte Liste gilt weiter', async () => {
+    let time = 1e12, slow = false;
+    const h = await setup({ now: () => time });
+    try {
+        const orig = h.S.srv.listeners('request')[0];
+        h.S.srv.removeAllListeners('request');
+        h.S.srv.on('request', (q, s) => { if (slow && q.url === '/languages') return setTimeout(() => orig(q, s), 2700); orig(q, s); });
+        h.on();
+        slow = true;
+        assert.match((await ask(h, '7', 'de-en')).content, /an: \*\*Deutsch → Englisch/);
+        time += 120000;
+        const t0 = Date.now();
+        const list = await h.T.autocomplete({ guild_id: 'G', data: { name: 'vorlesen', options: [{ name: 'sprachen', value: 'de-', focused: true }] } });
+        assert.ok(Date.now() - t0 < 2900 && list.some(x => x.value === 'de-en'), 'Vorschläge antworten rechtzeitig mit der letzten Liste');
+    } finally { h.close(); }
+});
+
 test('Vorlesen: im Bot eingebunden (Befehle, Autovervollständigung)', async () => {
     process.env.BOT_NO_AUTOSTART = '1';
     process.env.BOT_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'gn-vlb-'));
