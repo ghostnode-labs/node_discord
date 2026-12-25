@@ -11,6 +11,7 @@
  */
 const COLOR = 0x38d5e6, GOLD = 0xf3c262;
 const { execFile } = require('child_process');
+const netsafe = require('./netsafe');
 /** yt-dlp: nur die direkte Audio-Adresse holen (Streamen über Lavalink, es wird nichts gespeichert). bin/cookies kommen aus der Umgebung. */
 function ytdlpResolver(bin, cookies) {
     if (!bin) return null;
@@ -67,12 +68,19 @@ const COMMANDS = [
 const fmt = ms => { if (!ms || ms < 0 || ms > 1e12) return 'LIVE'; const s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = String(s % 60).padStart(2, '0'); return h ? h + ':' + String(m).padStart(2, '0') + ':' + x : m + ':' + x; };
 const parseTime = t => { t = String(t || '').trim(); if (/^\d+$/.test(t)) return Number(t) * 1000; const p = t.split(':').map(Number); if (p.some(n => !Number.isFinite(n) || n < 0)) return -1; return p.reduce((a, n) => a * 60 + n, 0) * 1000; };
 const isUrl = s => /^https?:\/\/\S+$/i.test(s);
+/** Links, die Lavalink sicher mit der eigenen Quelle des Dienstes öffnet: nur diese Pfade gehen ohne Prüfung durch, alles andere wird geprüft */
+const KNOWN = [/^https?:\/\/((www|m|music)\.)?youtube\.com\/(watch\?(\S*&)?(v=[\w-]{11}|list=[\w-]+)|playlist\?(\S*&)?list=[\w-]+|(shorts|live|embed)\/[\w-]{11}([/?#]|$))/, /^https?:\/\/(www\.)?youtu\.be\/[\w-]{11}([/?#]|$)/,
+    /^https?:\/\/((www|m)\.)?soundcloud\.com\/[\w-]+\/(sets\/)?[\w:-]+(\/s-[\w-]+)?\/?(\?\S*)?$/, /^https:\/\/on\.soundcloud\.com\/[\w-]+\/?(\?\S*)?$/,
+    /^https?:\/\/([\w-]+\.)?bandcamp\.com\/(track|album)\/[\w-]+\/?(\?\S*)?$/, /^https:\/\/((www|go|m)\.)?twitch\.tv\/\w+$/, /^https?:\/\/vimeo\.com\/\d+(\?\S*)?$/];
+const known = q => { try { const u = new URL(q); return !u.port && !u.username && !u.password && KNOWN.some(r => r.test(u.href)); } catch (e) { return false; } };
+const NO_LINK = 'Dieser Link lässt sich nicht abspielen. Erlaubt sind öffentlich erreichbare http- und https-Adressen.';
 const cut = (s, n) => { s = String(s || ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
 const bar = (pos, len, n = 18) => { if (!len || len > 1e12) return '🔴 LIVE'; const k = Math.max(0, Math.min(n - 1, Math.round(pos / len * (n - 1)))); return '▬'.repeat(k) + '🔘' + '▬'.repeat(n - 1 - k); };
 
 function create(core) {
     const { rest, log, store } = core;
     const ytdlp = core.ytdlp || ytdlpResolver(core.ytdlpBin, core.ytdlpCookies);
+    const net = Object.assign({ target: netsafe.safeTarget, check: netsafe.checkTarget }, core.netsafe);   // Prüfung fremder Adressen (Tests: Attrappe)
     const base = String(core.url || '').replace(/\/+$/, '');
     const enabled = () => !!(base && core.password);
     const S = new Map();   // guildId → Zustand
@@ -94,7 +102,7 @@ function create(core) {
         catch (e) { throw new Error('Musik-Server (Lavalink) nicht erreichbar.'); }
         if (r.status === 204) return null;
         const j = await r.json().catch(() => null);
-        if (!r.ok) throw new Error('Musik-Server: ' + ((j && (j.message || j.error)) || 'HTTP ' + r.status));
+        if (!r.ok) { log('Lavalink:', 'HTTP ' + r.status, cut(j && (j.message || j.error), 200)); throw new Error('Der Musik-Server meldet einen Fehler – bitte gleich nochmal.'); }
         return j;
     }
     const player = (gid, body, noReplace) => { if (!sid) throw new Error('Musik-Server verbindet gerade – bitte gleich nochmal.'); return ll('PATCH', '/sessions/' + sid + '/players/' + gid + (noReplace ? '?noReplace=true' : ''), body); };
@@ -159,14 +167,13 @@ function create(core) {
     /** Titel ließ sich nicht abspielen: YouTube → gleicher Titel über SoundCloud; Meldungen gebündelt statt eine pro Titel */
     const LOGIN = /requires login|sign in|confirm you.?re not a bot|login required/i;
     function shortErr(e) {
-        const first = String(e || '?').split('\n').map(x => x.trim()).find(x => x && !/^at /.test(x)) || '?';
         if (LOGIN.test(e || '')) return 'YouTube verlangt eine Anmeldung';
-        return cut(first.replace(/^\(yts\.version: [^)]*\)\s*/, ''), 160);
+        return 'nicht abspielbar';   // Einzelheiten stehen nur im Protokoll
     }
     async function failed(s) {
         const prev = s.cur, err = s.lastErr || ''; s.lastErr = '';
         if (prev && !prev.alt && prev.src === 'youtube' && prev.uri && ytdlp) {
-            const y = await ytdlp(prev.uri).catch(e => { log('yt-dlp:', e.message); return null; });
+            const y = await ytdlp(prev.uri).then(async v => { await net.check(v.url); return v; }).catch(e => { log('yt-dlp:', e.message); return null; });
             const r = y && await ll('GET', '/loadtracks?identifier=' + encodeURIComponent(y.url)).catch(() => null);
             const t = r && r.loadType === 'track' && r.data;
             if (t) {
@@ -197,9 +204,41 @@ function create(core) {
         }
         return next(s, true);
     }
+    /** Frei angegebene Adressen unmittelbar vor dem Abspielen noch einmal prüfen (sie können inzwischen woandershin zeigen) */
+    async function trackOk(t) {
+        if (t.src !== 'http') return true;
+        for (let i = 0; ; i++) {
+            try { await net.check(t.uri); return true; }
+            catch (e) {
+                if (!e.blocked && i < 1) { await new Promise(r => setTimeout(r, 1000)); continue; }   // Namensauflösung kurz gestört: ein zweiter Versuch
+                log('Musik: Adresse nicht erlaubt:', e.message); return false;
+            }
+        }
+    }
+    /** gehört der Titel nach einer Wartezeit noch hierher? (Stopp, Überspringen, Verlassen inzwischen) */
+    const still = (s, t) => s.cur === t && s.joined;
+    function skipped(s, t, go) {   // go: in der Titelwechsel-Kette „advance“, sonst „next“ (sonst wartet die Kette auf sich selbst)
+        s.skips = (s.skips || 0) + 1;
+        if (s.text && s.skips <= 1) send(s.text, { content: '⚠ Übersprungen: **' + cut(t.title, 80) + '** – gerade nicht abspielbar.' });
+        return go(s, true);
+    }
+    /** höchstens 1 Link-Prüfung je Person, 2 je Server, 4 insgesamt */
+    const busy = new Map();
+    async function limited(gid, uid, fn) {
+        const keys = [['u' + uid, 1], ['g' + gid, 2], ['alle', 4]];
+        if (keys.some(([k, max]) => (busy.get(k) || 0) >= max)) throw new Error('Gerade werden schon Links geprüft – bitte gleich nochmal.');
+        for (const [k] of keys) busy.set(k, (busy.get(k) || 0) + 1);
+        try { return await fn(); } finally { for (const [k] of keys) { const n = busy.get(k) - 1; if (n > 0) busy.set(k, n); else busy.delete(k); } }
+    }
     const voiceData = s => ({ token: s.voice.token, endpoint: s.voice.endpoint, sessionId: s.voice.sessionId, channelId: s.voice.channelId });
     async function restore(s) {
-        await player(s.gid, { voice: voiceData(s) });
+        const t = s.cur;
+        await player(s.gid, { voice: voiceData(s) });   // zuerst die Sprachverbindung: auch der nächste Titel braucht sie
+        const ok = await trackOk(t);
+        await quiet(s);   // eine während der Prüfung begonnene Ansage zu Ende sprechen lassen
+        if (!still(s, t)) return;
+        if (!ok) return skipped(s, t, next);
+        s.live = t;
         await player(s.gid, { track: { encoded: s.cur.encoded }, position: s.pos, paused: s.paused, volume: s.volume || cfg(s.gid).volume, filters: EFFECTS[s.effect] ? EFFECTS[s.effect].f : {} });
     }
 
@@ -308,7 +347,7 @@ function create(core) {
         await quiet(s);
         if (stillWanted && !(await stillWanted())) return 'abgebrochen';   // gelöscht, übersprungen, verlassen … während des Ladens
         if (!s.joined) return 'weg';
-        const had = s.cur ? { track: s.cur, pos: position(s), paused: s.paused } : null;
+        const had = s.cur && s.live === s.cur ? { track: s.cur, pos: position(s), paused: s.paused } : null;
         const id = 'a' + (++annNo);
         let finish, finished;
         const result = new Promise(res => { finish = res; });
@@ -339,10 +378,19 @@ function create(core) {
     const channelOf = gid => { const s = S.get(gid); return s && s.joined ? s.vc : ''; };
 
     // ---------------- Abspielen ----------------
-    async function resolve(q, uid) {
+    async function resolve(q, uid, gid) {
         const tryLoad = async id => { const r = await ll('GET', '/loadtracks?identifier=' + encodeURIComponent(id)); return r; };
         let r;
-        if (isUrl(q)) r = await tryLoad(q);
+        if (isUrl(q) && known(q)) r = await tryLoad(new URL(q).href);
+        else if (isUrl(q)) r = await limited(gid, uid, async () => {
+            let id;
+            try { id = await net.target(q); } catch (e) { log('Musik: Adresse abgelehnt:', e.message); throw new Error(NO_LINK); }
+            const r = await tryLoad(id);
+            // was Lavalink als einfache Adresse geöffnet hat, muss am Ende auch eine erlaubte sein
+            for (const t of r && r.loadType === 'track' ? [r.data] : r && r.loadType === 'playlist' ? r.data.tracks.slice(0, MAX_PLAYLIST) : [])
+                if (t.info.sourceName === 'http' && !await trackOk({ src: 'http', uri: t.info.uri })) throw new Error(NO_LINK);
+            return r;
+        });
         else {
             const order = [...new Set([core.search || 'ytsearch', 'ytmsearch', 'scsearch'])];
             for (const src of order) { r = await tryLoad(src + ':' + q).catch(() => null); if (r && r.loadType === 'search' && r.data && r.data.length) break; }
@@ -353,7 +401,7 @@ function create(core) {
             case 'track': return { tracks: [mk(r.data)] };
             case 'search': return { tracks: r.data.length ? [mk(r.data[0])] : [] };
             case 'playlist': return { tracks: r.data.tracks.slice(0, MAX_PLAYLIST).map(mk), playlist: r.data.info && r.data.info.name, total: r.data.tracks.length };
-            case 'error': throw new Error('Nicht ladbar: ' + cut(r.data && r.data.message || '?', 200));
+            case 'error': log('Musik nicht ladbar:', cut(r.data && r.data.message || '?', 200)); throw new Error(isUrl(q) ? NO_LINK : 'Das ließ sich nicht laden – bitte anders suchen.');
             default: return { tracks: [] };
         }
     }
@@ -361,6 +409,11 @@ function create(core) {
         await quiet(s);
         s.resume = false;
         s.cur = t; s.pos = 0; s.posAt = Date.now(); s.paused = false;
+        const no = s.no = (s.no || 0) + 1, ok = await trackOk(t);
+        await quiet(s);
+        if (!still(s, t) || s.no !== no) return;
+        if (!ok) return skipped(s, t, advance);
+        s.live = t;   // ab hier darf eine Ansage diesen Titel fortsetzen (vorher ist er nicht geprüft bzw. nicht gestartet)
         await player(s.gid, { track: { encoded: t.encoded }, paused: false, volume: s.volume || cfg(s.gid).volume, filters: EFFECTS[s.effect] ? EFFECTS[s.effect].f : {} });
     }
     // Titelwechsel je Server nacheinander: sonst starten zwei gleichzeitige Aufrufe zwei Titel und einer geht verloren
@@ -382,7 +435,7 @@ function create(core) {
         const s = st(gid);
         const free = () => { if (s.vc && s.joined && s.vc !== ch && (s.cur || s.queue.length || s.hold || s.joining)) throw new Error('Ich bin gerade in <#' + s.vc + '> – komm dorthin.'); };
         free();
-        const r = await resolve(q, uid);
+        const r = await resolve(q, uid, gid);
         free();   // die Suche dauert: inzwischen kann der Bot anderswo gebraucht werden
         if (!r.tracks.length) throw new Error('Nichts gefunden für „' + cut(q, 80) + '“.');
         if (s.queue.length + r.tracks.length > MAX_QUEUE) throw new Error('Warteschlange voll (höchstens ' + MAX_QUEUE + ').');

@@ -34,7 +34,7 @@ function fakeLavalink() {
                 } catch (e) { return sendJson(s, { loadType: 'error', data: {} }); }   // Test schon zu Ende
                 return sendJson(s, { loadType: 'track', data: { encoded: 'TTS:' + fetched.length, info: { title: 'wav', author: '', length: 1000, uri: id, isSeekable: true, isStream: false, sourceName: 'http' } } });
             }
-            return sendJson(s, { loadType: 'search', data: [{ encoded: 'SONG', info: { title: 'Lied', author: 'A', length: 180000, uri: 'https://yt/1', isSeekable: true, isStream: false, sourceName: 'youtube' } }] });
+            return sendJson(s, { loadType: 'search', data: [{ encoded: 'SONG', info: { title: 'Lied', author: 'A', length: 180000, uri: 'https://yt/1', isSeekable: true, isStream: false, sourceName: L.src || 'youtube' } }] });
         }
         if (q.method === 'DELETE') { s.writeHead(204); return s.end(); }
         sendJson(s, {});
@@ -102,7 +102,7 @@ async function setup(opts = {}) {
     };
     const log = (...a) => logs.push(a.join(' '));
     let T;
-    const M = music.create({ rest, log, store, botId: () => '42', url: llUrl, password: 'pw', voice: (gid, ch) => {
+    const M = music.create({ rest, log, store, botId: () => '42', url: llUrl, password: 'pw', netsafe: opts.netsafe, voice: (gid, ch) => {
         voice.push([gid, ch]);
         setTimeout(() => {
             const v = { guild_id: gid, user_id: '42', channel_id: ch, session_id: 'sess' };
@@ -540,6 +540,57 @@ test('Vorlesen: /vorlesen verlangt „Nachrichten senden“, Vorschläge bei aus
         h.S.srv.on('request', (q, s) => { if (q.url === '/sprechen' && busy-- > 0) { q.resume(); return sendJson(s, { error: 'beschäftigt' }, 503); } orig(q, s); });
         await h.T.H.vorlesen(h.it('7'), { text: 'hallo', sprachen: 'de-de' });
         await wait(() => h.S.spoken.length === 1, 5000);
+    } finally { h.close(); }
+});
+
+// Link-Prüfung (netsafe) dauert, während eine Ansage beginnt
+function slowCheck() {
+    const g = { wait: null, ok: true };
+    const gate = () => new Promise((res, rej) => { g.wait = () => (g.ok ? res() : rej(Object.assign(new Error('gesperrt'), { blocked: true }))); });
+    return { g, netsafe: { target: async u => u, check: gate } };
+}
+const songs = h => h.L.patches().filter(p => p.track && p.track.encoded && !p.track.userData);
+
+test('Musik: die Link-Prüfung eines Titels endet während einer Ansage – die Ansage wird nicht abgeschnitten (start und restore)', async () => {
+    for (const where of ['start', 'restore']) {
+        const c = slowCheck(), h = await setup({ netsafe: c.netsafe });
+        try {
+            h.L.src = 'http'; h.on(); await ask(h, '7', 'de-en');
+            const p = h.M.H.play(h.it('7'), { suche: 'lied' });
+            await wait(() => c.g.wait);
+            if (where === 'restore') {
+                c.g.wait(); await p; c.g.wait = null;
+                h.L.push({ op: 'ready', resumed: false, sessionId: 'S1' });
+                await wait(() => c.g.wait);
+            }
+            const before = songs(h).length;
+            h.L.auto = false;
+            h.T.onMessage(h.msg('7', 'dazwischen'));
+            await wait(() => h.L.hold);
+            c.g.wait(); await sleep(80);
+            assert.strictEqual(songs(h).length, before, where + ': kein Titel während der Ansage');
+            h.L.hold(); await p; await sleep(80);
+            assert.ok(songs(h).length > before, where + ': danach läuft der Titel');
+        } finally { h.close(); }
+    }
+});
+
+test('Musik: ein noch nicht geprüfter Titel wird nach einer Ansage nicht gestartet; ein abgelehnter blockiert die Warteschlange nicht', async () => {
+    const c = slowCheck(), h = await setup({ netsafe: c.netsafe });
+    try {
+        h.L.src = 'http'; h.on(); await ask(h, '7', 'de-en');
+        const p = h.M.H.play(h.it('7'), { suche: 'boese' });
+        await wait(() => c.g.wait);
+        h.L.auto = false;
+        h.T.onMessage(h.msg('7', 'dazwischen')); await wait(() => h.L.hold);
+        h.L.hold(); await sleep(80);
+        assert.strictEqual(songs(h).length, 0, 'vor dem Ende der Prüfung läuft nichts');
+        c.g.ok = false; c.g.wait(); await p; await sleep(80);
+        assert.strictEqual(songs(h).length, 0);
+        c.g.ok = true; c.g.wait = null;
+        const q = h.M.H.play(h.it('7'), { suche: 'gut' });
+        await wait(() => c.g.wait, 2000); c.g.wait(); await q; await sleep(50);
+        assert.strictEqual(songs(h).length, 1);
     } finally { h.close(); }
 });
 
