@@ -133,9 +133,23 @@ const LIST_BYTES = 16384, LIST_LINES = 200, LIST_HOSTS = 10, HOPS = 5;
 
 /** Versprechen mit Zeitgrenze; was danach noch eintrifft, zählt nicht mehr */
 const within = (p, ms) => new Promise((res, rej) => { const t = setTimeout(() => rej(new Error('Zeitüberschreitung.')), Math.max(1, ms)); p.then(v => { clearTimeout(t); res(v); }, e => { clearTimeout(t); rej(e); }); });
-/** dns.lookup lässt sich nicht abbrechen und belegt einen der wenigen Arbeitsfäden: hängen zu viele, sofort ablehnen statt weitere anzustellen */
+/**
+ * Auflösung direkt über den Nameserver statt dns.lookup: das belegt keinen der wenigen Arbeitsfäden, langsame Namen bremsen also nicht die übrigen
+ * Verbindungen des Bots. A und AAAA müssen beide klar beantwortet sein („gibt es nicht“ zählt als Antwort), sonst wird abgelehnt.
+ */
 let pending = 0;
-const sysResolver = (host, cb) => { if (pending >= 8) return cb(new Error('Namensauflösung ausgelastet.')); pending++; dns.lookup(host, { all: true, verbatim: true }, (e, l) => { pending--; cb(e, l); }); };
+function dnsResolver(servers) {
+    return (host, cb) => {
+        if (pending >= 32) return cb(new Error('Namensauflösung ausgelastet.'));
+        pending++;
+        const r = new dns.promises.Resolver({ timeout: 2000, tries: 1 });
+        const ask = (fn, family) => r[fn](host).then(l => l.map(address => ({ address, family })), e => { if (e && (e.code === 'ENODATA' || e.code === 'ENOTFOUND')) return []; throw e; });
+        Promise.resolve().then(() => { if (servers) r.setServers(servers); return Promise.all([ask('resolve4', 4), ask('resolve6', 6)]); })
+            .then(([a, b]) => { pending--; r.cancel(); return [null, [...a, ...b]]; }, e => { pending--; r.cancel(); return [e]; })
+            .then(x => cb(...x));
+    };
+}
+const sysResolver = dnsResolver();
 
 /** Nur prüfen, nichts abrufen: Schema, Zugangsdaten, Port, alle A/AAAA öffentlich; eigene Adresse des Servers nur über 80/443. → URL */
 async function checkTarget(u, o = {}) {
@@ -239,4 +253,4 @@ async function safeTarget(u, o = {}) {
     }
 }
 
-module.exports = { safeFetch, isBlockedIp, makeLookup, checkUrl, checkTarget, safeTarget };
+module.exports = { safeFetch, isBlockedIp, makeLookup, checkUrl, checkTarget, safeTarget, dnsResolver };

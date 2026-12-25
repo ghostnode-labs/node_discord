@@ -234,3 +234,40 @@ test('Musik: übersprungener Titel wird gemeldet; bei gestörter Namensauflösun
         assert.deepStrictEqual(tracks(patches), ['4'], 'gesperrt: ohne zweiten Versuch weiter'); const m = JSON.stringify(sent); assert.match(m, /Übersprungen: \*\*Titel 3\*\*/); assert.ok(!/10\.0|intern/.test(m));
     });
 });
+
+// ---------------- Namensauflösung über einen eigenen Resolver ----------------
+const dgram = require('node:dgram');
+/** Kleiner Nameserver auf 127.0.0.1: answer(typ) → { rcode, ip } oder null (keine Antwort) */
+async function nameserver(answer) {
+    const s = dgram.createSocket('udp4');
+    s.on('message', (q, from) => {
+        let i = 12; while (q[i]) i += q[i] + 1;
+        const a = answer(q.readUInt16BE(i + 1)); if (!a) return;
+        const h = Buffer.from([q[0], q[1], 0x81, 0x80 | (a.rcode || 0), 0, 1, 0, a.ip ? 1 : 0, 0, 0, 0, 0]);
+        const rr = a.ip ? Buffer.concat([Buffer.from([0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 5, 0, 4]), Buffer.from(a.ip.split('.').map(Number))]) : Buffer.alloc(0);
+        s.send(Buffer.concat([h, q.subarray(12, i + 5), rr]), from.port, from.address);
+    });
+    await new Promise(r => s.bind(0, '127.0.0.1', r));
+    return { resolver: netsafe.dnsResolver(['127.0.0.1:' + s.address().port]), close: () => new Promise(r => s.close(r)) };
+}
+const target = (u, r) => netsafe.checkTarget(u, { resolver: r, ownIps: new Set() });
+
+test('Auflösung: A ohne AAAA geht, interne Adresse und unklare Antwort nicht', async () => {
+    let n = await nameserver(t => (t === 1 ? { ip: '93.184.216.34' } : {}));
+    assert.equal((await target('http://radio.example/', n.resolver)).hostname, 'radio.example'); await n.close();
+    n = await nameserver(t => (t === 1 ? { ip: '10.0.0.5' } : {}));
+    await assert.rejects(target('http://radio.example/', n.resolver), /interne/); await n.close();
+    n = await nameserver(() => ({ rcode: 3 }));
+    await assert.rejects(target('http://radio.example/', n.resolver), /nicht auflösbar/); await n.close();
+    n = await nameserver(t => (t === 1 ? { ip: '93.184.216.34' } : { rcode: 2 }));
+    await assert.rejects(target('http://radio.example/', n.resolver)); await n.close();
+});
+test('Auflösung: hängende Namen bremsen dns.lookup nicht', async () => {
+    const n = await nameserver(() => null), t0 = Date.now();
+    const hang = Array.from({ length: 12 }, (_, i) => target('http://h' + i + '.example/', n.resolver).then(() => 'ok', () => 'nein'));
+    await new Promise(r => setTimeout(r, 50));
+    const t1 = Date.now(); await require('node:dns').promises.lookup('localhost');
+    assert.ok(Date.now() - t1 < 500, 'dns.lookup wartet');
+    assert.deepEqual([...new Set(await Promise.all(hang))], ['nein']);
+    assert.ok(Date.now() - t0 < 6000); await n.close();
+});

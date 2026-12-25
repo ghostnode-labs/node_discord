@@ -175,6 +175,11 @@ The image is Node.js 22, and no npm packages are installed. The console shows `W
   - *no "Manage Server" right* → you need "Manage Server", "Administrator" or be the owner.
   After inviting the bot or changing roles, click **⟳ Server neu prüfen** – no new sign-in needed.
 
+### New in 2.21.0 – safer links in /play
+- Links from members (radio, playlists) are checked before playback: only public addresses, every redirect and every list entry, with fixed limits for time and size. Known services work as before.
+- Very long HLS lists are rejected and Twitch clips are now checked like any other link.
+- Music continues correctly after a restart of the music service, even if a track is skipped or stopped during the check.
+
 ### New in 2.20.0 – supporter area
 - Dashboard → Nexus: one button creates what is missing – the role "Supporter" (no permissions, own colour, listed separately) and a text channel only this role and the server admins can see. Existing roles and channels are not changed.
 - Supporter thanks exist **only on Discord**; the website has no supporter benefits. The role is still given only with the person's consent on the website.
