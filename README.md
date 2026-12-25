@@ -54,11 +54,11 @@ Everything can be configured in the **web dashboard** or in Discord with `/einst
 
 Data is kept per server in `data/<server-id>.json` (XP, warnings, birthdays, reminders, suggestions, polls, giveaways, tickets, check-ins and the settings).
 
-- **Members:** `/meine-daten anzeigen` returns everything stored about them on this server; `/meine-daten loeschen` deletes it after a confirmation.
-- **Members who leave:** their data is removed after **30 days** (per server 0–365, dashboard → Moderation); rejoining cancels this. Leaves the bot missed are picked up by a daily check of a few members (only Discord's "Unknown Member" answer counts).
-- **Warnings** expire after **12 months** (per server 1–60).
+- **Members:** `/meine-daten anzeigen` returns what is stored about them on this server; `/meine-daten loeschen` deletes it after a confirmation. 🔞 ***
+- **Members who leave:** their data is removed after **30 days** (per server 0–365, dashboard → Moderation); rejoining cancels this. Right before deleting, the bot asks Discord whether the person is still gone (only "Unknown Member" counts). Leaves the bot missed are found through a daily member list check (needs the Server Members Intent).
+- **Warnings** expire after **12 months** (per server 1–60). On the first run after an update servers with older warnings get a **30 day grace period** (notice in the dashboard and once in the mod log channel). Shortening a period asks for confirmation and takes effect after 7 days.
 - **Managers** (*Manage Server*) can delete all data of a member in the dashboard.
-- **What stays, on purpose:** warnings that have not expired and running GhostNode bans (active sanctions), moderation log entries, a member's own safety pause, and the note that the bot gave a role (only while the member is on the server). Messages posted in Discord (mod log, polls, check-in summaries) are not deleted by the bot.
+- **What stays:** open tickets, warnings until they expire, GhostNode bans until they are lifted, the note that the bot gave a role (only while the member is on the server), a command history capped at 80 entries, sync and ban logs capped at 100/50 entries. Some protection settings and records are kept; full information via the privacy contact. Messages posted in Discord are not deleted by the bot.
 - Server backups may still contain deleted data until they expire.
 
 ## Music (Lavalink)

@@ -95,6 +95,11 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
     // ---------- Einstellungen prüfen & übernehmen ----------
     async function applyCfg(gid, p, w) {
         const d = store.get(gid), c = d.cfg, m = await meta(gid);
+        // Fristen zuerst: verlangen sie eine Bestätigung oder sind sie ungültig, wird nichts gespeichert
+        if (p.retain_left_days !== undefined || p.warn_months !== undefined) {
+            if (!privacy) throw new Error('Nicht verfügbar');
+            privacy.changeRetention(gid, p);
+        }
         if (!w) w = { gid, owner: false, top: 0, roles: new Map() };
         /** 9.4: neu eingetragene, automatisch vergebene Rollen (Auto-Rollen, Level-Belohnungen): Hierarchie + keine Verwaltungsrechte */
         let bt = null;
@@ -116,7 +121,6 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
         if (p.goodbye_text !== undefined) txt('goodbye_text', p.goodbye_text, 1000);
         if (p.level_text !== undefined) txt('level_text', p.level_text, 500);
         if (p.levels !== undefined) c.levels = !!p.levels;
-        for (const [k, lo, hi] of [['retain_left_days', 0, 365], ['warn_months', 1, 60]]) if (p[k] !== undefined) { const n = Math.round(Number(p[k])); if (!(n >= lo && n <= hi)) throw new Error((k === 'warn_months' ? 'Verfall der Verwarnungen: ' : 'Frist für Ausgetretene: ') + lo + '–' + hi); c[k] = n; }
         if (p.autoroles !== undefined) { const l = roles(p.autoroles, 10); for (const v of l) await assignOk(v, c.autoroles || []); c.autoroles = l; }
         if (p.ticket_roles !== undefined) c.ticket_roles = roles(p.ticket_roles, 10);
         if (p.xp_ignore_channels !== undefined) { const l = (Array.isArray(p.xp_ignore_channels) ? p.xp_ignore_channels : []).map(String); if (!l.every(chOk)) throw new Error('Unbekannter Kanal'); c.xp_ignore_channels = l.slice(0, 50); }
@@ -145,11 +149,12 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
         const d = store.get(gid), now = Date.now();
         const xp = Object.entries(d.xp).sort((a, b) => b[1].xp - a[1].xp);
         return {
+            warn_grace: privacy ? privacy.grace(gid) : null,
             name: d.meta.name || '', members: d.meta.count || 0, cfg: d.cfg, cmds: d.cmds, adult_on: !!(d.adult && d.adult.on),
             leaderboard: xp.slice(0, 100).map(([id, u], i) => ({ rank: i + 1, id, xp: u.xp, msgs: u.msgs || 0, level: levelOf(u.xp).level })),
-            stats: { ranked: xp.length, messages: xp.reduce((a, [, u]) => a + (u.msgs || 0), 0), warns: Object.values(d.warns).reduce((a, l) => a + l.length, 0), cmds: Object.keys(d.cmds).length,
+            stats: { ranked: xp.length, messages: xp.reduce((a, [, u]) => a + (u.msgs || 0), 0), warns: Object.values(d.warns).reduce((a, l) => a + (Array.isArray(l) ? l.length : 0), 0), cmds: Object.keys(d.cmds).length,
                 birthdays: Object.keys(d.bdays).length, open_tickets: Object.values(d.tickets).filter(t => !t.closed).length },
-            warns: Object.entries(d.warns).map(([id, l]) => ({ id, count: l.length, last: l[l.length - 1] })).sort((a, b) => b.last.at - a.last.at).slice(0, 100),
+            warns: Object.entries(d.warns).filter(([, l]) => Array.isArray(l) && l.length).map(([id, l]) => ({ id, count: l.length, last: l[l.length - 1] })).sort((a, b) => b.last.at - a.last.at).slice(0, 100),
             giveaways: Object.entries(d.giveaways).filter(([, w]) => !w.done && w.end > now).map(([id, w]) => ({ id, prize: w.prize, end: w.end, entrants: w.entrants.length, winners: w.winners })),
             clubs: Object.entries(d.clubs || {}).map(([slug, c]) => ({ slug, name: c.name || slug, channel: c.channel, role: c.role || '', remind: c.remind, last: c.last || 0, err: c.err || '' })),
             polls: Object.entries(d.polls).slice(-20).map(([id, p]) => ({ id, q: p.q, votes: Object.keys(p.votes).length })),
@@ -345,7 +350,8 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
                     const id = String(b.user || ''); if (!/^\d{15,22}$/.test(id)) throw new Error('Ungültige ID');
                     if (b.confirm !== 'LÖSCHEN') throw new Error('Bestätigung fehlt');
                     if (!privacy) throw new Error('Nicht verfügbar');
-                    const r = privacy.eraseMember(gid, id, 'admin'); audit('Daten gelöscht ' + id); return send(res, 200, Object.assign({ ok: true }, r));
+                    const r = privacy.eraseMember(gid, id, 'admin'); audit('Daten gelöscht ' + id);
+                    return send(res, 200, { ok: true, removed: Object.keys(r.removed), hinweis: require('./privacy').NEUTRAL });   // nie Angaben aus dem geschützten Bereich
                 }
                 case 'xp': {
                     if (b.all) { if (b.confirm !== 'ZURÜCKSETZEN') throw new Error('Bestätigung fehlt'); d.xp = {}; }
@@ -385,7 +391,7 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
                 }
             }
             return send(res, 404, { error: 'Unbekannte Aktion' });
-        } catch (e) { return send(res, 400, { error: e.message.replace(/^Discord \S+ \S+: /, '') }); }
+        } catch (e) { return send(res, 400, Object.assign({ error: e.message.replace(/^Discord \S+ \S+: /, '') }, e.confirm ? { confirm: e.confirm } : {})); }
     }
     return { handle, sessions, applyCfg, liveWho, _states: states };
 }

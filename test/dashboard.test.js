@@ -88,7 +88,23 @@ test('Dashboard – Discord-Login (state), nur verwaltbare Server mit Bot, CSRF,
         assert.strictEqual((await post('/member_delete', { user: '700000000000000009' })).status, 400, 'ohne Bestätigung');
         assert.strictEqual((await post('/member_delete', { user: '700000000000000009', confirm: 'LÖSCHEN' }, 'falsch')).status, 403);
         r = await post('/member_delete', { user: '700000000000000009', confirm: 'LÖSCHEN' });
-        assert.ok(r.status === 200 && (await r.json()).removed.Geburtstag === 1 && !store.get(G).bdays['700000000000000009']);
+        { const j = await r.json(); assert.ok(r.status === 200 && j.removed.includes('Geburtstag') && !j.hidden && !j.kept && /Datenschutz-Kontakt/.test(j.hinweis) && !store.get(G).bdays['700000000000000009'], JSON.stringify(j)); }
+        // nie Angaben aus dem geschützten Bereich in der Antwort an die Verwaltung
+        store.get(G).adult = { cards: { '700000000000000009': { text: 'x', at: Date.now() } }, lights: { '700000000000000009': 'rot' }, safe: { '700000000000000009': Date.now() + 1e6 }, granted: { '700000000000000009': 1 }, events: {}, audit: [{ at: Date.now(), by: '700000000000000009', what: 'Safeword genutzt' }] };
+        r = await post('/member_delete', { user: '700000000000000009', confirm: 'LÖSCHEN' });
+        assert.ok(!/gesch|Rot|Safeword|18|Protokoll|Rolle/i.test(await r.text()));
+        // Fristen: leer abgelehnt, 0 nur mit Bestätigung, Verkürzung mit Anzahl, Bestätigung und Vorlauf
+        for (const bad of [{ retain_left_days: '' }, { warn_months: '' }, { retain_left_days: null }]) assert.strictEqual((await post('/cfg', bad)).status, 400, JSON.stringify(bad));
+        assert.strictEqual(store.get(G).cfg.retain_left_days, 14);
+        r = await post('/cfg', { retain_left_days: 0 }); assert.ok(r.status === 400 && (await r.json()).confirm === 'confirm_zero' && store.get(G).cfg.retain_left_days === 14);
+        assert.strictEqual((await post('/cfg', { retain_left_days: 0, confirm_zero: true })).status, 200);
+        store.get(G).meta.warn_from = 1;
+        store.get(G).warns['700000000000000009'] = [{ by: 'x', reason: 'a', at: Date.now() - 100 * 86400000 }];
+        r = await post('/cfg', { warn_months: 1 }); { const j = await r.json(); assert.ok(r.status === 400 && j.confirm === 'confirm_shorten' && /1 Verwarnung/.test(j.error), j.error); }
+        assert.strictEqual(store.get(G).cfg.warn_months, 6);
+        assert.strictEqual((await post('/cfg', { warn_months: 1, confirm_shorten: true })).status, 200);
+        assert.ok(store.get(G).meta.warn_from > Date.now() + 6 * 86400000, '7 Tage Vorlauf');
+        { const o = await (await go('/api/guild/' + G, { headers: { cookie } })).json(); assert.strictEqual(o.warn_grace.count, 1); }
         // Abmelden
         await go('/logout', { headers: { cookie } });
         assert.strictEqual((await go('/api/me', { headers: { cookie } })).status, 401);

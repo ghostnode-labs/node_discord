@@ -5,12 +5,16 @@ const fs = require('fs'), os = require('os'), path = require('path');
 const { Store } = require('../store');
 const P = require('../privacy');
 
-const G = '100', A = '111111111111111111', B = '222222222222222222', DAY = 86400000;
+const G = '100', A = '111111111111111111', B = '222222222222222222', U = '999999999999999999', DAY = 86400000;
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'nx-pv-'));
+/** was ohne Tor nie auftauchen darf – weder als Schlüssel noch als Zahl oder Bezeichnung */
+const VERRAET = /nsfw|SEXTAG|KARTENTEXT|geschützt|geschuetzt|Safeword|\bRot\b|Pause|18\s*\+|🔞|ampel|karte/i;
+const unknown = () => Promise.reject(Object.assign(new Error('Unknown Member'), { status: 404, code: 10007 }));
+
 /** Server mit Daten von zwei Personen; T = „jetzt“ */
 function seed(store, T) {
     const d = store.get(G);
-    d.meta = { name: 'Testserver' };
+    d.meta = { name: 'Testserver', warn_from: T - DAY };
     d.xp[A] = { xp: 120, msgs: 3, last: T }; d.xp[B] = { xp: 5, msgs: 1, last: T };
     d.bdays[A] = '24.12';
     d.warns[A] = [{ by: B, reason: 'alt', at: T - 400 * DAY }, { by: B, reason: 'neu', at: T - 5 * DAY }];
@@ -20,109 +24,179 @@ function seed(store, T) {
     d.giveaways.g1 = { prize: 'Hut', entrants: [A, B], by: B, end: T + DAY, winners: 1 };
     d.tickets.t1 = { thread: 't1', user: A, at: T }; d.tickets.t2 = { thread: 't2', user: A, at: T, closed: T };
     d.checkins = { items: { c1: { name: 'Abend', resp: { [A]: { s: 'p', name: 'Anna', note: 'geheim', at: T }, [B]: { s: 'n', name: 'Ben', at: T } } } } };
-    d.adult = { cards: { [A]: { text: 'KARTENTEXT', at: T } }, lights: { [A]: 'rot' }, safe: { [A]: T + 3600000 }, granted: { [A]: T }, events: {}, audit: [{ at: T, by: A, what: 'Safeword genutzt' }] };
-    d.nexus = { sup_granted: { [A]: T }, vs: { granted: { [A]: { r1: T } } } };
-    d.wsite = { log: [{ uid: A, user: 'Anna', what: 'wetter' }, { uid: B, user: 'Ben', what: 'wetter' }] };
+    d.temp = { ch9: A };
+    d.adult = { on: true, cards: { [A]: { text: 'KARTENTEXT', at: T } }, lights: { [A]: 'rot' }, safe: { [A]: T + 3600000 }, granted: { [A]: T }, events: {}, audit: [{ at: T, by: A, what: 'Safeword genutzt' }] };
+    d.nexus = { sup_granted: { [A]: T }, vs: { granted: { [A]: { r1: T } }, log: [{ at: T, what: 'Rolle 5 an ' + A + ' vergeben' }] } };
+    d.wsite = { log: [{ at: T, uid: A, user: 'Anna', what: 'wetter' }, { at: T, uid: A, user: 'Anna', what: 'nsfw', note: 'quelle SEXTAG_x' }, { at: T, uid: B, user: 'Ben', what: 'wetter' }] };
+    d.gnban = { bans: { [A]: { ref: 'gn-ban-1', reason: 'GhostNode: Belästigung', until: 0, at: T } }, log: [{ at: T, what: 'Bann ' + A + ' (gn-ban-1) dauerhaft' }] };
     return d;
 }
-const it = (uid, extra = {}) => Object.assign({ guild_id: G, channel_id: 'c1', member: { user: { id: uid, username: 'Anna' }, roles: [] } }, extra);
+const it = (uid, extra = {}, name = 'Anna') => Object.assign({ guild_id: G, channel_id: 'c1', member: { user: { id: uid, username: name }, roles: [] } }, extra);
+const mk = (store, T, extra = {}) => P.create(Object.assign({ rest: async () => ({}), log: () => {}, store, now: () => (typeof T === 'function' ? T() : T) }, extra));
+const fileOf = r => JSON.parse(r.files[0].data.toString());
 
-test('/meine-daten: eigene Daten als Datei, fremde nie, geschützter Bereich nur hinter dem Tor', async () => {
-    const store = new Store(tmp()), T = Date.now(); const d = seed(store, T);
-    d.adult.on = true;
+test('/meine-daten: eigene Daten als Datei, fremde nie; ohne Tor verrät nichts den geschützten Bereich', async () => {
+    const store = new Store(tmp()), T = Date.now(); seed(store, T);
     let gate = '🔞 nein';
-    const pv = P.create({ rest: async () => ({}), log: () => {}, store, now: () => T, adult: { check: async () => gate } });
-    const r = await pv.command(it(A), 'anzeigen');
+    const pv = mk(store, T, { adult: { check: async () => gate } });
+    const r = await pv.command(it(A), 'anzeigen'), file = fileOf(r);
     assert.strictEqual(r.data.flags, 64);
-    const file = JSON.parse(r.files[0].data.toString());
-    assert.strictEqual(file.daten.level.xp, 120);
-    assert.strictEqual(file.daten.verwarnungen.length, 2);
-    assert.strictEqual(file.daten.check_ins[0].grund, 'geheim');
-    const raw = r.files[0].data.toString();
-    assert.ok(!raw.includes('Ben') && !raw.includes(B), 'nichts über andere Personen (auch nicht, wer verwarnt hat)');
-    assert.ok(!raw.includes('KARTENTEXT') && file.daten.geschuetzter_bereich.eintraege > 0, 'ohne Tor nur die Anzahl');
-    gate = '';
-    assert.ok((await pv.command(it(A), 'anzeigen')).files[0].data.toString().includes('KARTENTEXT'), 'hinter dem Tor mit Inhalt');
+    assert.ok(file.daten.level.xp === 120 && file.daten.verwarnungen.length === 2 && file.daten.check_ins[0].grund === 'geheim');
+    assert.ok(file.daten.bann.aktenzeichen === 'gn-ban-1' && /Belästigung/.test(file.daten.bann.grund) && file.daten.bann_verlauf.length === 1 && file.daten.rollen_abgleich_verlauf.length === 1);
+    const raw = JSON.stringify(file.daten) + r.data.content;
+    assert.ok(!raw.includes('Ben') && !raw.includes(B), 'nichts über andere Personen');
+    assert.ok(!VERRAET.test(JSON.stringify(file.daten)) && !VERRAET.test(r.data.content), raw);
+    assert.ok(r.data.content.includes(P.NEUTRAL) && file.hinweis.includes(P.NEUTRAL));
+    // der neutrale Satz steht für alle gleich da – auch ohne jede Angabe
     const none = await pv.command(it('333333333333333333'), 'anzeigen');
-    assert.ok(/nichts gespeichert/.test(none.data.content) && !none.files.length);
+    assert.ok(none.data.content.includes(P.NEUTRAL) && !none.files.length);
+    gate = '';
+    const open = JSON.stringify(fileOf(await pv.command(it(A), 'anzeigen')).daten);
+    assert.ok(open.includes('KARTENTEXT') && open.includes('SEXTAG_x'), 'hinter dem Tor mit Inhalt');
 });
 
-test('/meine-daten loeschen: erst Rückfrage, nur die eigene; aktive Sanktionen und Schutz-Pausen bleiben', async () => {
+test('/meine-daten loeschen: erst Rückfrage, nur die eigene; Antwort ohne Tor neutral', async () => {
     const dir = tmp(), store = new Store(dir), T = Date.now(); seed(store, T);
-    const pv = P.create({ rest: async () => ({}), log: () => {}, store, now: () => T });
+    const pv = mk(store, T);
     const ask = await pv.command(it(A), 'loeschen');
+    assert.ok(!VERRAET.test(ask.data.content) && ask.data.content.includes(P.NEUTRAL), ask.data.content);
     const id = ask.data.components[0].components[0].custom_id;
     assert.strictEqual(id, 'pv:del:' + A);
-    assert.strictEqual(store.get(G).xp[A].xp, 120, 'vor der Bestätigung passiert nichts');
-    const foreign = await pv.onComponent(it(B, { data: { custom_id: id } }));
-    assert.ok(/nicht deine/.test(foreign.data.content) && store.get(G).xp[A]);
-    const no = await pv.onComponent(it(A, { data: { custom_id: 'pv:no:' + A } }));
-    assert.ok(/nichts gelöscht/.test(no.data.content) && store.get(G).xp[A]);
+    assert.ok(/nicht deine/.test((await pv.onComponent(it(B, { data: { custom_id: id } }))).data.content) && store.get(G).xp[A]);
+    assert.ok(/nichts gelöscht/.test((await pv.onComponent(it(A, { data: { custom_id: 'pv:no:' + A } }))).data.content) && store.get(G).xp[A]);
     const done = await pv.onComponent(it(A, { data: { custom_id: id } }));
-    assert.strictEqual(done.type, 7);
-    assert.match(done.data.content, /Erhalten bleibt/);
+    assert.ok(done.type === 7 && done.data.content.includes(P.NEUTRAL) && !VERRAET.test(done.data.content), done.data.content);
     const d = JSON.parse(fs.readFileSync(path.join(dir, G + '.json'), 'utf8'));   // sofort auf der Platte
     assert.ok(!d.xp[A] && !d.bdays[A] && !d.sugg.m1 && !d.polls.p1.votes[A] && d.polls.p1.by === '' && !d.checkins.items.c1.resp[A] && !d.adult.cards[A]);
     assert.deepStrictEqual(d.giveaways.g1.entrants, [B]); assert.deepStrictEqual(d.sugg.m2.up, []);
     assert.deepStrictEqual(d.reminders.map(x => x.uid), [B]);
     assert.ok(d.tickets.t1 && !d.tickets.t2, 'offenes Ticket bleibt, geschlossenes weg');
-    assert.deepStrictEqual(d.warns[A].map(w => w.reason), ['neu'], 'laufende Verwarnung bleibt, abgelaufene weg');
+    assert.deepStrictEqual(d.warns[A].map(w => w.reason), ['neu']);
     assert.ok(d.adult.lights[A] === 'rot' && d.adult.safe[A] && d.adult.granted[A] && d.nexus.sup_granted[A]);
     assert.deepStrictEqual(d.wsite.log.map(l => l.uid), [B]);
-    assert.strictEqual(d.xp[B].xp, 5);
 });
 
-test('Ausgetretene: nach der Frist entfernt, Rückkehr hebt auf; Frist je Server', async () => {
+test('Zuordnung nur über die ID: gleicher Anzeigename sieht und löscht nichts; alte Einträge ohne ID verfallen', async () => {
+    const store = new Store(tmp()); let T = Date.now();
+    const d = store.get(G); d.meta = { name: 'S' };
+    d.wsite = { log: [{ at: T - 40 * DAY, user: 'Anna', what: 'wetter', note: 'alt' }, { at: T - DAY, user: 'Anna', what: 'wetter', note: 'Musterstadt' }] };
+    const pv = mk(store, () => T);
+    const r = await pv.command(it(B), 'anzeigen');
+    assert.ok(!r.files.length && !r.data.content.includes('Musterstadt'));
+    await pv.onComponent(it(B, { data: { custom_id: 'pv:del:' + B } }));
+    assert.strictEqual(d.wsite.log.length, 2);
+    await pv.tick(); assert.deepStrictEqual(d.wsite.log.map(l => l.note), ['Musterstadt']);
+    T += 30 * DAY; await pv.tick(); assert.strictEqual(d.wsite.log.length, 0);
+});
+
+test('Ausgetretene: vor dem Löschen fragt der Bot Discord; nur „Unknown Member“ löscht', async () => {
     const store = new Store(tmp()); let T = Date.now(); seed(store, T);
-    const pv = P.create({ rest: async () => ({}), log: () => {}, store, now: () => T });
-    store.get(G).meta.recon_at = T + 1000 * DAY;   // Abgleich hier aus
+    let member = unknown, calls = 0;
+    const rest = async (m, route) => { if (route.includes('?limit=')) throw Object.assign(new Error('403'), { status: 403 }); calls++; return member(); };
+    const pv = mk(store, () => T, { rest });
     pv.onMemberRemove({ guild_id: G, user: { id: A } });
-    pv.onMemberRemove({ guild_id: G, user: { id: '999999999999999999' } });
+    pv.onMemberRemove({ guild_id: G, user: { id: U } });
     assert.deepStrictEqual(Object.keys(store.get(G).left), [A], 'ohne gespeicherte Daten wird nichts gemerkt');
-    T += 29 * DAY; await pv.tick();
-    assert.ok(store.get(G).xp[A]);
-    pv.onMemberAdd({ guild_id: G, user: { id: A } });
-    T += 5 * DAY; await pv.tick();
-    assert.ok(store.get(G).xp[A] && !store.get(G).left[A], 'Rückkehr hebt auf');
-    store.get(G).cfg.retain_left_days = 2;
-    pv.onMemberRemove({ guild_id: G, user: { id: A } });
-    T += 3 * DAY; await pv.tick();
+    T += 29 * DAY; await pv.tick(); assert.ok(store.get(G).xp[A] && calls === 0);
+    T += 2 * DAY;
+    for (const e of [{ status: 404, code: 10004 }, { status: 403, code: 50001 }, { status: 429 }, { status: 404 }, { status: 500 }, {}]) {
+        member = () => Promise.reject(Object.assign(new Error('x'), e)); T += 2 * 3600000; await pv.tick();
+        assert.ok(store.get(G).xp[A] && store.get(G).left[A], 'verschoben bei ' + JSON.stringify(e));
+    }
+    member = unknown; T += 2 * 3600000; await pv.tick();
     const d = store.get(G);
     assert.ok(!d.xp[A] && !d.adult.lights[A] && !d.adult.granted[A] && !d.nexus.sup_granted[A] && !d.tickets.t1 && !d.left[A]);
-    assert.strictEqual(d.warns[A].length, 1, 'laufende Verwarnung bleibt (Austritt umgeht keine Sanktion)');
-    assert.ok(d.xp[B]);
+    assert.strictEqual(d.temp.ch9, '0', 'Platzhalter, damit der Kanal noch aufgeräumt wird');
+    assert.ok(d.xp[B] && d.gnban.bans[A]);
 });
 
-test('Verwarnungen verfallen (Vorgabe 12 Monate, einstellbar); alte Einträge ohne Datum bleiben lesbar', async () => {
-    const dir = tmp(); let T = Date.now();
-    fs.writeFileSync(path.join(dir, G + '.json'), JSON.stringify({ cfg: { levels: false }, warns: { [A]: [{ by: B, reason: 'ohne Datum' }], [B]: [{ by: A, reason: 'alt', at: T - 366 * DAY }, { by: A, reason: 'frisch', at: T - 40 * DAY }] } }));
-    const store = new Store(dir), pv = P.create({ rest: async () => ({}), log: () => {}, store, now: () => T });
-    assert.strictEqual(store.get(G).cfg.warn_months, 12); assert.strictEqual(store.get(G).cfg.retain_left_days, 30);
-    await pv.tick();
-    assert.ok(store.get(G).warns[A][0].at === T);
-    assert.deepStrictEqual(store.get(G).warns[B].map(w => w.reason), ['frisch']);
-    store.get(G).cfg.warn_months = 1; await pv.tick();
-    assert.ok(!store.get(G).warns[B]);
+test('Rückkehr während eines Ausfalls: wer laut Discord Mitglied ist, wird nie gelöscht', async () => {
+    const store = new Store(tmp()); let T = Date.now();
+    const d = store.get(G); d.meta = { name: 'S' };
+    for (let i = 0; i < 2000; i++) d.xp['1' + String(i).padStart(17, '0')] = { xp: 1 };
+    d.xp[U] = { xp: 99999, msgs: 5000 };
+    const pages = [], ids = Object.keys(d.xp).sort();
+    const rest = async (m, route) => {
+        const after = /after=(\d+)/.exec(route);
+        if (!after) return { user: { id: U } };
+        pages.push(route);
+        return ids.filter(x => after[1] === '0' || x > after[1]).slice(0, 1000).map(id => ({ user: { id } }));
+    };
+    const pv = mk(store, () => T, { rest });
+    pv.onMemberRemove({ guild_id: G, user: { id: U } });
+    for (let i = 0; i < 31 * 4; i++) { T += DAY / 4; await pv.tick(); }
+    assert.ok(d.xp[U] && d.xp[U].xp === 99999 && !d.left[U]);
+    assert.ok(pages.length >= 3 && pages.length <= 3 * 32, 'seitenweise, höchstens einmal am Tag: ' + pages.length);
 });
 
-test('verpasste Austritte: nur „Unknown Member“ merkt vor, andere Fehler nie; höchstens 1× täglich', async () => {
+test('Abgleich über die Mitgliederliste: merkt Fehlende vor, unvollständige oder unlesbare Liste nie', async () => {
     const store = new Store(tmp()); let T = Date.now(); seed(store, T);
-    let mode = 'boom', calls = 0;
-    const rest = async () => { calls++; if (mode === 'boom') throw Object.assign(new Error('500'), { status: 500 }); if (mode === 'gone') throw Object.assign(new Error('404'), { status: 404, code: 10007 }); return {}; };
-    const pv = P.create({ rest, log: () => {}, store, now: () => T });
-    await pv.tick();
-    assert.ok(calls === 2 && !Object.keys(store.get(G).left || {}).length);
-    await pv.tick(); assert.strictEqual(calls, 2, 'nicht öfter als täglich');
-    mode = 'gone'; T += 2 * DAY; await pv.tick();
-    assert.deepStrictEqual(Object.keys(store.get(G).left).sort(), [A, B]);
-    mode = 'ok'; T += 2 * DAY; await pv.tick();
+    let list = () => Promise.reject(Object.assign(new Error('429'), { status: 429, retryAfter: 120 })), lists = 0;
+    const rest = async (m, route) => { if (route.includes('?limit=')) { lists++; return list(); } return unknown(); };
+    const pv = mk(store, () => T, { rest });
+    await pv.tick(); assert.ok(!Object.keys(store.get(G).left || {}).length);
+    T += 60000; await pv.tick(); assert.strictEqual(lists, 1, 'Ratenbegrenzung abwarten');
+    T += 120000; list = async () => ({}); await pv.tick(); assert.ok(lists === 2 && !Object.keys(store.get(G).left || {}).length);
+    T += 2 * DAY; list = async () => [{ user: { id: B } }]; await pv.tick();
+    assert.deepStrictEqual(Object.keys(store.get(G).left), [A]);
+    T += 2 * DAY; list = async () => [{ user: { id: B } }, { user: { id: A } }]; await pv.tick();
     assert.deepStrictEqual(Object.keys(store.get(G).left), []);
 });
 
-test('Dashboard: „Alle Daten eines Mitglieds löschen“ braucht Bestätigung, nimmt auch Verwarnungen', async () => {
+test('Schonfrist: Tag 0 und 29 bleibt alles, Tag 31 verfällt – auch über einen Neustart; einmalige Meldung', async () => {
+    const dir = tmp(); let T = Date.now();
+    fs.writeFileSync(path.join(dir, G + '.json'), JSON.stringify({ meta: { name: 'S' }, cfg: { modlog_channel: 'mod' }, warns: { [A]: [{ by: B, reason: 'Bannandrohung', at: T - 366 * DAY }, { by: B, reason: 'ohne Datum' }] } }));
+    const posts = [], rest = async (m, route, body) => { if (route === '/channels/mod/messages') posts.push(body); if (route.includes('?limit=')) return []; return {}; };
+    let store = new Store(dir), pv = mk(store, () => T, { rest });
+    await pv.tick();
+    assert.strictEqual(store.get(G).warns[A].length, 2);
+    assert.ok(store.get(G).meta.warn_from === T + 30 * DAY && JSON.parse(fs.readFileSync(path.join(dir, G + '.json'))).meta.warn_from === T + 30 * DAY, 'sofort gespeichert');
+    assert.ok(posts.length === 1 && /1 ältere/.test(posts[0].embeds[0].description));
+    // Selbstlöschung und Austritt ändern in der Schonfrist nichts an Verwarnungen
+    await pv.onComponent(it(A, { data: { custom_id: 'pv:del:' + A } }));
+    P.erase(store.get(G), A, 'left', T);
+    assert.strictEqual(store.get(G).warns[A].length, 2);
+    store.flushAll(); T += 29 * DAY; store = new Store(dir); pv = mk(store, () => T, { rest }); await pv.tick();
+    assert.ok(store.get(G).warns[A].length === 2 && posts.length === 1, 'Tag 29, nach Neustart');
+    T += 2 * DAY; await pv.tick();
+    assert.deepStrictEqual(store.get(G).warns[A].map(w => w.reason), ['ohne Datum']);
+    // Server ohne alte Verwarnungen: keine Schonfrist
+    const s2 = new Store(tmp()); s2.get(G).warns[A] = [{ at: T }]; await mk(s2, () => T).tick();
+    assert.strictEqual(s2.get(G).meta.warn_from, T);
+});
+
+test('Monatsende: „1 Monat“ am 31.3. entfernt nichts von Anfang März', () => {
+    const t = new Date(2027, 2, 31, 12).getTime(), d = { cfg: { warn_months: 1 }, meta: { warn_from: 1 }, warns: { a: [{ at: new Date(2027, 2, 2, 12).getTime() }] } };
+    P.pruneWarns(d, t);
+    assert.strictEqual(d.warns.a.length, 1);
+    assert.strictEqual(new Date(P.monthsBefore(t, 1)).getDate(), 28);
+});
+
+test('ein kaputter Server hält die anderen nicht auf; unlesbare Datei wird nie spurlos ersetzt', async () => {
+    const dir = tmp(), T = Date.now();
+    fs.writeFileSync(path.join(dir, '1.json'), JSON.stringify({ meta: { warn_from: 1 }, warns: { x: { at: 1 } }, wsite: { log: [null] } }));
+    fs.writeFileSync(path.join(dir, '2.json'), JSON.stringify({ meta: { warn_from: 1 }, warns: { y: [{ at: 1, reason: 'alt' }] } }));
+    fs.writeFileSync(path.join(dir, '3.json'), '{"xp":{"' + A + '":{"xp":5}},"cfg":{');
+    const errors = console.error; console.error = () => {};
+    try {
+        const store = new Store(dir); await mk(store, T).tick(); store.flushAll();
+        assert.ok(!store.get('2').warns.y, 'Server 2 bereinigt');
+    } finally { console.error = errors; }
+    const kopie = fs.readdirSync(dir).find(f => f.startsWith('3.json.defekt-'));
+    assert.ok(kopie && fs.readFileSync(path.join(dir, kopie), 'utf8').includes(A));
+});
+
+test('Protokoll des geschützten Bereichs: höchstens 12 Monate', async () => {
+    const store = new Store(tmp()), T = Date.now();
+    const d = store.get(G); d.adult = { audit: [{ at: T - 400 * DAY, what: 'alt' }, { at: T - DAY, what: 'neu' }] };
+    await mk(store, T).tick();
+    assert.deepStrictEqual(d.adult.audit.map(x => x.what), ['neu']);
+});
+
+test('Dashboard-Löschen nimmt auch Verwarnungen; Schutz-Einstellungen bleiben', () => {
     const store = new Store(tmp()), T = Date.now(); seed(store, T);
-    const pv = P.create({ rest: async () => ({}), log: () => {}, store, now: () => T });
-    const r = pv.eraseMember(G, A, 'admin');
+    const r = mk(store, T).eraseMember(G, A, 'admin');
     assert.ok(!store.get(G).warns[A] && r.removed['Verwarnungen'] === 2);
-    assert.ok(store.get(G).adult.lights[A] === 'rot', 'Schutz-Pause bleibt auch für das Team');
+    assert.ok(store.get(G).adult.lights[A] === 'rot');
+    assert.ok(!VERRAET.test(JSON.stringify([r.removed, r.kept])), JSON.stringify([r.removed, r.kept]));
 });
