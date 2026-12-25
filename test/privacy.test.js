@@ -92,7 +92,7 @@ test('Zuordnung nur über die ID: gleicher Anzeigename sieht und löscht nichts;
 test('Ausgetretene: vor dem Löschen fragt der Bot Discord; nur „Unknown Member“ löscht', async () => {
     const store = new Store(tmp()); let T = Date.now(); seed(store, T);
     let member = unknown, calls = 0;
-    const rest = async (m, route) => { if (route.includes('?limit=')) throw Object.assign(new Error('403'), { status: 403 }); calls++; return member(); };
+    const rest = async (m, route) => { if (route.includes('?limit=')) throw Object.assign(new Error('500'), { status: 500 }); calls++; return member(); };
     const pv = mk(store, () => T, { rest });
     pv.onMemberRemove({ guild_id: G, user: { id: A } });
     pv.onMemberRemove({ guild_id: G, user: { id: U } });
@@ -199,4 +199,55 @@ test('Dashboard-Löschen nimmt auch Verwarnungen; Schutz-Einstellungen bleiben',
     assert.ok(!store.get(G).warns[A] && r.removed['Verwarnungen'] === 2);
     assert.ok(store.get(G).adult.lights[A] === 'rot');
     assert.ok(!VERRAET.test(JSON.stringify([r.removed, r.kept])), JSON.stringify([r.removed, r.kept]));
+});
+
+test('Uhr: gesicherte Zeit folgt Discord, nicht der Systemuhr; ohne sie wird nichts gelöscht', async () => {
+    const { createClock } = require('../zeit'); let mono = 1000;
+    const c = createClock(() => mono); assert.strictEqual(c.now(), null);
+    for (const h of [null, '', 'quatsch', 'Thu, 01 Jan 1970 00:00:10 GMT']) { c.note(h); assert.strictEqual(c.now(), null, 'unbrauchbar: ' + h); }
+    c.note('Fri, 25 Dec 2026 12:00:00 GMT'); mono += 5000;
+    assert.strictEqual(c.now(), Date.UTC(2026, 11, 25, 12, 0, 5), 'läuft mit der monotonen Uhr weiter');
+    // der Bot nutzt sie wirklich
+    const bot = fs.readFileSync(path.join(__dirname, '..', 'bot.js'), 'utf8');
+    assert.ok(/CLOCK\.note\(r\.headers\.get\('date'\)\)/.test(bot) && /require\('\.\/privacy'\)\.create\(\{[^\n]*now: \(\) => CLOCK\.now\(\)/.test(bot));
+
+    const store = new Store(tmp()), T = Date.now(); seed(store, T); store.get(G).left = { [A]: T - 400 * DAY };
+    const before = JSON.stringify(store.get(G)); let rests = 0;
+    const pv = mk(store, () => null, { rest: async () => { rests++; return unknown(); } });
+    await pv.tick(); pv.onMemberRemove({ guild_id: G, user: { id: B } });
+    assert.ok(JSON.stringify(store.get(G)) === before && rests === 0 && pv.grace(G) === null);
+    const r = await pv.onComponent(it(A, { data: { custom_id: 'pv:del:' + A } }));
+    assert.ok(/Uhrzeit/.test(r.data.content) && JSON.stringify(store.get(G)) === before);
+    assert.throws(() => pv.changeRetention(G, { warn_months: 1 }), /Uhrzeit/); assert.throws(() => pv.eraseMember(G, A, 'admin'), /Uhrzeit/);
+});
+
+test('Ohne Mitgliederliste (403): Einzelabfragen in kleinen Portionen, Störung löscht und merkt nichts', async () => {
+    const store = new Store(tmp()); let T = Date.now(); const d = store.get(G); d.meta = { name: 'S' };
+    const ids = Array.from({ length: 60 }, (_, i) => '4' + String(i).padStart(17, '0')); for (const i of ids) d.xp[i] = { xp: 1 };
+    let single = 0, down = true; const gone = ids[40];
+    const rest = async (m, route) => {
+        if (route.includes('?limit=')) throw Object.assign(new Error('403'), { status: 403 });
+        single++; if (down) throw Object.assign(new Error('500'), { status: 500 });
+        return route.endsWith(gone) ? unknown() : { user: {} };
+    };
+    const pv = mk(store, () => T, { rest });
+    await pv.tick(); assert.ok(single === 1 && !d.left, 'Störung: sofort aufhören');
+    down = false; single = 0;
+    for (let i = 0; i < 3; i++) { T += 3600000; const s = single; await pv.tick(); assert.ok(single - s <= 25); }
+    assert.ok(d.left[gone] && Object.keys(d.left).length === 1 && single === 60, 'einmal durch: ' + single);
+    T += 3600000; await pv.tick(); assert.strictEqual(single, 60, 'danach erst am nächsten Tag wieder');
+    for (let i = 0; i < 31; i++) { T += DAY; await pv.tick(); }
+    assert.ok(!d.xp[gone] && Object.keys(d.xp).length === 59);
+});
+
+test('Bot vom Server entfernt: Daten nach 90 Tagen weg, erneute Einladung hebt es auf; alte Kopien aufgeräumt', async () => {
+    const dir = tmp(), store = new Store(dir); let T = Date.now(); seed(store, T); store.flush(G);
+    const f = path.join(dir, G + '.json'), alt = f + '.defekt-' + (T - 31 * DAY), neu = f + '.defekt-' + (T - DAY); fs.writeFileSync(alt, 'x'); fs.writeFileSync(neu, 'x');
+    const pv = mk(store, () => T);
+    store.get(G).meta.left = true; await pv.tick();
+    assert.ok(!fs.existsSync(alt) && fs.existsSync(neu));
+    T += 89 * DAY; await pv.tick(); assert.ok(fs.existsSync(f));
+    store.get(G).meta.left = false; delete store.get(G).meta.left_at; T += 40 * DAY; await pv.tick(); assert.ok(fs.existsSync(f), 'wieder da');
+    store.get(G).meta.left = true; await pv.tick(); T += 91 * DAY; await pv.tick();
+    assert.ok(!fs.existsSync(f) && !store.guilds().includes(G));
 });

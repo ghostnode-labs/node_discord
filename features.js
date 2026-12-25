@@ -144,7 +144,7 @@ function create(core) {
         if (c.goodbye_channel) await send(c.goodbye_channel, { content: fill(c.goodbye_text, { name: ev.user.username, server: d.meta.name || '', count: d.meta.count || '' }), allowed_mentions: { parse: [] } }).catch(e => log('Abschied:', e.message));
         evlog(g, { embeds: [{ description: '📤 **' + ev.user.username + '** hat den Server verlassen', color: COLOR }] });
     }
-    function onGuild(gd) { const d = store.get(gd.id); d.meta.left = false; d.meta.name = gd.name; d.meta.count = gd.member_count || d.meta.count || 0; store.save(gd.id); }
+    function onGuild(gd) { const d = store.get(gd.id); d.meta.left = false; delete d.meta.left_at; d.meta.name = gd.name; d.meta.count = gd.member_count || d.meta.count || 0; store.save(gd.id); }
     function onMessageDelete(ev) { if (ev.guild_id) evlog(ev.guild_id, { embeds: [{ description: '🗑 Nachricht in <#' + ev.channel_id + '> gelöscht', color: RED }] }); }
     function onMessageUpdate(m) {
         if (!m.guild_id || !m.author || m.author.bot || m.content === undefined) return;

@@ -93,7 +93,12 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
     }
 
     // ---------- Einstellungen prüfen & übernehmen ----------
+    /** Ist eine Angabe ungültig, bleibt alles beim Alten (auch schon übernommene Felder und Fristen) */
     async function applyCfg(gid, p, w) {
+        const d = store.get(gid), cfg = structuredClone(d.cfg), fristen = ['warn_from', 'left_from', 'warn_noticed'].map(k => [k, d.meta[k]]);
+        try { return await applyCfgFields(gid, p, w); } catch (e) { d.cfg = cfg; for (const [k, v] of fristen) { if (v === undefined) delete d.meta[k]; else d.meta[k] = v; } throw e; }
+    }
+    async function applyCfgFields(gid, p, w) {
         const d = store.get(gid), c = d.cfg, m = await meta(gid);
         // Fristen zuerst: verlangen sie eine Bestätigung oder sind sie ungültig, wird nichts gespeichert
         if (p.retain_left_days !== undefined || p.warn_months !== undefined) {
@@ -194,7 +199,7 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
                     for (const g of page) {
                         ids.push(String(g.id));
                         const d = store.get(String(g.id));   // Speicher nachziehen, damit auch die übrigen Bot-Funktionen den Server kennen
-                        if (!d.meta.name || d.meta.left) { d.meta.name = g.name; d.meta.left = false; store.save(String(g.id)); }
+                        if (!d.meta.name || d.meta.left) { d.meta.name = g.name; d.meta.left = false; delete d.meta.left_at; store.save(String(g.id)); }
                     }
                     if (page.length < 200) break;
                     after = String(page[page.length - 1].id);

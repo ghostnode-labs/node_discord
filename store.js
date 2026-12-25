@@ -46,6 +46,17 @@ class Store {
         try { fs.writeFileSync(tmp, JSON.stringify(d)); fs.renameSync(tmp, f); } catch (e) { console.error('Speichern fehlgeschlagen:', e.message); }
     }
     flushAll() { for (const g of this.cache.keys()) { clearTimeout(this.timers.get(g)); this.flush(g); } }
+    /** Daten eines ganzen Servers entfernen (privacy.js: Bot seit langem entfernt) */
+    remove(g) {
+        clearTimeout(this.timers.get(g)); this.timers.delete(g); this.cache.delete(g);
+        try { fs.unlinkSync(this.file(g)); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    }
+    /** Kopien unlesbarer Dateien, älter als „days“ (gerechnet ab now): enthalten Personendaten und werden nicht ewig gebraucht */
+    cleanBroken(now, days) {
+        let n = 0;
+        try { for (const f of fs.readdirSync(this.dir)) { const m = /^\d+\.json\.defekt-(\d{13})$/.exec(f); if (m && now - Number(m[1]) > days * 86400000) { fs.unlinkSync(path.join(this.dir, f)); n++; } } } catch (e) { console.error('Aufräumen fehlgeschlagen:', e.message); }
+        return n;
+    }
     guilds() { const s = new Set(this.cache.keys()); try { for (const f of fs.readdirSync(this.dir)) if (/^\d+\.json$/.test(f)) s.add(f.slice(0, -5)); } catch (e) { /* leer */ } return [...s]; }
 }
 

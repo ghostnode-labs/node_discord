@@ -8,12 +8,16 @@
  *  - Schutz-Pausen der Person selbst – Löschen darf keinen Schutz aufheben,
  *  - Zuordnungen „diese Rolle hat der Bot vergeben“, solange die Person da ist (sonst bliebe die Rolle für immer).
  * Alles zum geschützten Bereich erscheint ausschließlich hinter dessen Tor; sonst steht nur der neutrale Satz NEUTRAL da.
- * core = { rest, log, store, adult?, now? }
+ * core = { rest, log, store, adult?, now? } – now() liefert die gesicherte Zeit (zeit.js) oder null; ohne gesicherte Zeit wird nichts gelöscht.
  */
 const DAY = 86400000;
 const LEFT_DAYS = 30, WARN_MONTHS = 12;
 const GRACE_DAYS = 30;          // beim ersten Lauf: so lange passiert alten Verwarnungen nichts
 const SHORTEN_DAYS = 7;         // Vorlauf, wenn jemand eine Frist verkürzt
+const GUILD_DAYS = 90;          // Bot vom Server entfernt: so lange bleiben dessen Daten (erneute Einladung hebt es auf)
+const BROKEN_DAYS = 30;         // Kopien unlesbarer Dateien
+const SOLO_CHECKS = 25;         // ohne Mitgliederliste: so viele Einzelabfragen je Stunde und Server
+const NO_TIME = 'Die Uhrzeit ist gerade nicht gesichert – bitte in ein paar Minuten noch einmal.';
 const AUDIT_MONTHS = 12, OLD_LOG_DAYS = 30;
 const RECON_MS = DAY, PAGE = 1000, MAX_PAGES = 100, CHECKS_PER_TICK = 10, RETRY_MS = 3600000;
 const GONE = 'ehemaliges Mitglied';
@@ -242,7 +246,9 @@ function create(core) {
     const boardChanged = async gid => { if (core.adult && core.adult.boardChanged && store.get(gid).adult) await Promise.resolve(core.adult.boardChanged(gid)).catch(e => log('Ampel:', e.message)); };
     /** Löschen samt sofortigem Schreiben auf die Platte */
     function eraseMember(gid, uid, scope) {
-        const d = store.get(gid), r = erase(d, uid, scope, now());
+        const t = now();
+        if (t === null) throw new Error(NO_TIME);
+        const d = store.get(gid), r = erase(d, uid, scope, t);
         if (d.left) delete d.left[uid];
         save(gid);
         boardChanged(gid);
@@ -264,13 +270,14 @@ function create(core) {
         const data = userData(d, uid, { full: await gateOpen(it, d) }), keys = Object.keys(data);
         const head = keys.length ? 'Zu dir ist auf diesem Server gespeichert: ' + keys.map(k => LABEL[k] || k).join(', ') + '. Alles steht in der Datei.' : 'In dieser Übersicht gibt es keine Einträge zu dir.';
         const text = head + '\nVerwarnungen verfallen nach ' + warnMonths(d.cfg) + ' Monaten; verlässt du den Server, werden deine Daten nach ' + leftDays(d.cfg) + ' Tagen entfernt. Löschen: `/meine-daten loeschen`.\n' + NEUTRAL;
-        const file = { hinweis: 'Daten von GhostBot zu dir auf diesem Discord-Server. ' + NEUTRAL, server: d.meta.name || gid, deine_id: uid, erstellt: new Date(now()).toISOString(), daten: data };
+        const file = { hinweis: 'Daten von GhostBot zu dir auf diesem Discord-Server. ' + NEUTRAL, server: d.meta.name || gid, deine_id: uid, erstellt: new Date(now() || Date.now()).toISOString(), daten: data };
         return { data: eph(text), files: keys.length ? [{ name: 'meine-daten.json', type: 'application/json', data: Buffer.from(JSON.stringify(file, null, 2)) }] : [] };
     }
     async function onComponent(it) {
         const m = /^pv:(del|no):(\w+)$/.exec(String(it.data.custom_id || '')), uid = uidOf(it), gid = it.guild_id;
         if (!m || !gid || !uid || m[2] !== uid) return { type: 4, data: eph('Das ist nicht deine Rückfrage.') };
         if (m[1] === 'no') return { type: 7, data: { content: 'Abgebrochen – nichts gelöscht.', components: [] } };
+        if (now() === null) return { type: 7, data: { content: NO_TIME, components: [] } };
         const full = await gateOpen(it, store.get(gid)), r = eraseMember(gid, uid, 'self');
         const gone = Object.assign({}, r.removed, full ? r.hidden.removed : {}), keep = r.kept.concat(full ? r.hidden.kept : []);
         const done = Object.entries(gone).map(([k, v]) => k + ' (' + v + ')').join(', ');
@@ -282,8 +289,9 @@ function create(core) {
         const gid = ev.guild_id, uid = String(ev.user && ev.user.id || '');
         if (!gid || !uid) return;
         const d = store.get(gid);
-        if (!userIds(d).has(uid)) return;
-        (d.left = d.left || {})[uid] = now(); save(gid);
+        const t = now();
+        if (t === null || !userIds(d).has(uid)) return;   // ohne gesicherte Zeit holt es der tägliche Abgleich nach
+        (d.left = d.left || {})[uid] = t; save(gid);
     }
     function onMemberAdd(mb) {
         const gid = mb.guild_id, uid = String(mb.user && mb.user.id || '');
@@ -311,6 +319,7 @@ function create(core) {
                 if (page.length) after = String(page[page.length - 1].user.id);
             }
         } catch (e) {
+            if (e && e.status === 403) return soloReconcile(gid, d, t, [...ids]);   // Mitglieder-Intent fehlt
             if (e && e.status === 429) d.meta.recon_at = t - RECON_MS + Math.max(60, Number(e.retryAfter) || 60) * 1000;
             log('Datenschutz-Abgleich:', gid, e.message); return true;
         }
@@ -318,6 +327,30 @@ function create(core) {
             if (present.has(uid)) { if (d.left) delete d.left[uid]; }
             else if (complete && present.size && !has(d.left, uid)) (d.left = d.left || {})[uid] = t;
         }
+        return true;
+    }
+
+    /** Ersatz ohne Mitgliederliste: stündlich eine kleine Portion einzeln fragen; vormerken nur bei „Unknown Member“ */
+    async function soloReconcile(gid, d, t, ids) {
+        const list = ids.filter(x => !has(d.left, x)).sort(), from = String(d.meta.recon_pos || '');
+        const part = list.filter(x => x > from).slice(0, SOLO_CHECKS);
+        d.meta.recon_at = t - RECON_MS + RETRY_MS; d.meta.recon_pos = '';
+        for (const uid of part) {
+            try { await rest('GET', '/guilds/' + gid + '/members/' + uid); } catch (e) {
+                if (e && e.status === 404 && e.code === UNKNOWN_MEMBER) (d.left = d.left || {})[uid] = t;
+                else if (!e || e.status !== 404) break;   // Bremse oder Störung: später an derselben Stelle weiter
+            }
+            d.meta.recon_pos = uid;
+        }
+        if (part.length < SOLO_CHECKS && d.meta.recon_pos === part[part.length - 1]) { d.meta.recon_pos = ''; d.meta.recon_at = t; }   // einmal durch: morgen wieder
+        return true;
+    }
+    /** Bot vom Server entfernt: nach GUILD_DAYS alles zu diesem Server löschen. true = gelöscht */
+    function removeGuild(gid, d, t) {
+        if (!d.meta.left) return false;
+        if (!d.meta.left_at) { d.meta.left_at = t; save(gid); return false; }
+        if (t - d.meta.left_at < GUILD_DAYS * DAY) return false;
+        store.remove(gid); log('Datenschutz-Fristen: Daten eines Servers entfernt, auf dem GhostBot seit ' + GUILD_DAYS + ' Tagen nicht mehr ist.');
         return true;
     }
 
@@ -357,6 +390,7 @@ function create(core) {
 
     async function tickGuild(gid, t) {
         const d = store.get(gid);
+        if (removeGuild(gid, d, t)) return;
         let changed = !!pruneWarns(d, t);
         if (await notice(gid, d, t).catch(e => { log('Datenschutz-Hinweis:', e.message); return false; })) changed = true;
         if (d.wsite && Array.isArray(d.wsite.log)) {   // alte Einträge ohne ID lassen sich niemandem zuordnen
@@ -374,17 +408,20 @@ function create(core) {
         if (changed) save(gid);
     }
     async function tick(t = now()) {
+        if (t === null) { log('Datenschutz-Fristen: noch keine gesicherte Uhrzeit – nichts gelöscht.'); return; }
+        if (store.cleanBroken) store.cleanBroken(t, BROKEN_DAYS);
         for (const gid of store.guilds()) await tickGuild(gid, t).catch(e => log('Datenschutz-Fristen:', gid, e.message));
     }
     /** Stand für das Dashboard: laufende Schonfrist */
     function grace(gid, t = now()) {
+        if (t === null) return null;
         const d = store.get(gid);
         if (ensureGrace(d, t)) save(gid);
         const count = d.meta.warn_from > t ? countExpired(d, t) : 0;
         return count ? { from: d.meta.warn_from, count } : null;
     }
 
-    return { COMMANDS, command, onComponent, onMemberAdd, onMemberRemove, tick, eraseMember, grace, changeRetention: (gid, p) => changeRetention(store.get(gid), p, now()) };
+    return { COMMANDS, command, onComponent, onMemberAdd, onMemberRemove, tick, eraseMember, grace, changeRetention: (gid, p) => { const t = now(); if (t === null) throw new Error(NO_TIME); changeRetention(store.get(gid), p, t); } };
 }
 
 module.exports = { create, COMMANDS, NEUTRAL, erase, userData, userIds, pruneWarns, monthsBefore, leftDays, warnMonths, changeRetention, LEFT_DAYS, WARN_MONTHS };

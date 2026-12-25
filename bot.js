@@ -47,9 +47,11 @@ function discordErrDetail(j) {
     const d = j && j.errors ? walk(j.errors, '') : '';
     return d ? ' (' + d + ')' : '';
 }
+const CLOCK = require('./zeit').createClock();   // gesicherte Zeit für Löschfristen (privacy.js)
 async function rest(method, route, body, tries = 0, extra) {
     const r = await fetch(CFG.api + route, { method, headers: Object.assign({ Authorization: 'Bot ' + CFG.token, 'Content-Type': 'application/json', 'User-Agent': 'DiscordBot (ghostnode, 1.0)' }, extra || {}),
         body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(15000) });
+    if (r.headers && r.headers.get) CLOCK.note(r.headers.get('date'));
     if (r.status === 429) {   // Rate-Limit: kurze Wartezeiten hier abwarten; lange (z. B. Kanal-Umbenennen: 2× je 10 min) gibt der Fehler mit retryAfter an den Aufrufer
         let wait = 1; try { wait = Number((await r.json()).retry_after) || 1; } catch (e) { /* egal */ }
         if (tries < 3 && wait <= 30) { await new Promise(res => setTimeout(res, wait * 1000 + 250)); return rest(method, route, body, tries + 1, extra); }
@@ -106,7 +108,7 @@ W = require('./website').create({ rest: (...a) => rest(...a), log: (...a) => log
 COMMANDS.push(...W.COMMANDS, ...A.COMMANDS); Object.assign(F.H, W.H, A.H); for (const n of A.EPH) F.EPH.add(n);
 F.hooks.quickPanel = W.quickPanel;
 // Datenschutz: /meine-daten, Daten Ausgetretener, Verfall von Verwarnungen (privacy.js)
-const PV = require('./privacy').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, adult: A });
+const PV = require('./privacy').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, adult: A, now: () => CLOCK.now() });
 COMMANDS.push(...PV.COMMANDS);
 S.extend(W.actions(S.helpers)); S.extend(A.actions(S.helpers));
 // 2.10: Check-in (Embed mit Knöpfen, Thread, Schließzeit) – /checkin öffnet nur das Formular, alles Weitere im Dashboard
@@ -361,7 +363,7 @@ class Gateway {
                 else if (m.t === 'VOICE_STATE_UPDATE') { M.onVoiceState(m.d); await X.onVoiceState(m.d); }
                 else if (m.t === 'VOICE_SERVER_UPDATE') M.onVoiceServer(m.d);
                 else if (m.t === 'MESSAGE_REACTION_ADD' || m.t === 'MESSAGE_REACTION_REMOVE') await X.onReaction(m.d, m.t === 'MESSAGE_REACTION_ADD');
-                else if (m.t === 'GUILD_DELETE' && !m.d.unavailable) { const d = store.get(m.d.id); d.meta.left = true; store.save(m.d.id); }
+                else if (m.t === 'GUILD_DELETE' && !m.d.unavailable) { const d = store.get(m.d.id); d.meta.left = true; d.meta.left_at = CLOCK.now() || 0; store.save(m.d.id); }
                 else if (m.t === 'MESSAGE_DELETE') F.onMessageDelete(m.d);
                 else if (m.t === 'MESSAGE_UPDATE') F.onMessageUpdate(m.d);
         }
