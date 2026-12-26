@@ -162,7 +162,7 @@ window.PLAT = (() => {
             + hint('Admins und Moderation sind ausgenommen. Es wird nie automatisch gebannt.') + '<p><button class="btn gold" data-pa="amsave">Speichern</button></p>') + rightsCard(d);
     }
     // ---- Termine, Level, Gewinnspiele, Extras, Entwickler-Feeds ----
-    const check = (id, on, t) => '<label class="sw"><input type="checkbox" id="' + id + '"' + (on ? ' checked' : '') + '> ' + t + '</label>';
+    const check = (id, on, t) => '<label class="sw"><input type="checkbox" id="' + id + '"' + (on ? ' checked' : '') + '><span>' + t + '</span></label>';
     const saveBtn = (a, t) => '<p><button class="btn gold" data-pa="' + a + '">' + (t || 'Speichern') + '</button></p>';
     const cmd = n => '<code>' + (S.plat === 'telegram' ? '/' : '!') + n + '</code>';
     function eventsView(d) {
