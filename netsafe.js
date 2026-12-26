@@ -152,14 +152,17 @@ function dnsResolver(servers) {
 const sysResolver = dnsResolver();
 
 /** Nur prüfen, nichts abrufen: Schema, Zugangsdaten, Port, alle A/AAAA öffentlich; eigene Adresse des Servers nur über 80/443. → URL */
-async function checkTarget(u, o = {}) {
+async function checkTarget(u, o = {}) { return (await pinTarget(u, o)).url; }
+/** Wie checkTarget, dazu EINE der geprüften Adressen: genau mit ihr muss die Verbindung aufgebaut werden (keine zweite Auflösung). */
+async function pinTarget(u, o = {}) {
     const url = checkUrl(u), port = defPort(url), host = url.hostname.replace(/^\[|\]$/g, '');
     if (!portOk(port)) throw blocked('Dieser Port ist nicht erlaubt.');
     const list = net.isIP(host) ? [{ address: host }]
         : await within(new Promise((res, rej) => makeLookup(o.resolver || sysResolver)(host, { all: true }, (e, l) => (e ? rej(e) : res(l)))), o.timeout || 5000);
     const own = o.ownIps || ownIps();
     if (port !== 80 && port !== 443 && list.some(a => own.has(String(a.address).toLowerCase()))) throw blocked();
-    return url;
+    const a = list.find(x => net.isIP(x.address) === 4) || list[0];
+    return { url, port, address: a.address, family: net.isIP(a.address) };
 }
 const isList = s => /^\uFEFF?\s{0,20}(#EXTM3U|#EXTINF|\[.laylist\]|(https?|icy):\/\/)/i.test(s);
 /** Kopf und, bei Listen, den Anfang der Antwort holen (auch von Endlos-Streams), dann trennen. → { status, headers, list (Text oder ''), full } */
@@ -236,6 +239,7 @@ async function safeTarget(u, o = {}) {
         if (!to && r.list) {
             const l = readList(r.list, url, r.full);
             if (l.hls) {
+                if (o.noHls) throw Object.assign(blocked('HLS-Liste.'), { hls: true });   // die Weiterreichung (relay.js) spielt keine HLS-Sender
                 await hosts(l);
                 if (l.variant) {
                     const s = l.first ? await look(new URL(l.first)) : null, sub = s && s.status === 200 && s.list ? readList(s.list, new URL(l.first), s.full) : null;
@@ -253,4 +257,4 @@ async function safeTarget(u, o = {}) {
     }
 }
 
-module.exports = { safeFetch, isBlockedIp, makeLookup, checkUrl, checkTarget, safeTarget, dnsResolver };
+module.exports = { safeFetch, isBlockedIp, makeLookup, checkUrl, checkTarget, pinTarget, safeTarget, dnsResolver, isList };

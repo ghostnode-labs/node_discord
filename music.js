@@ -5,6 +5,8 @@
  *  - Der Bot meldet sich per Gateway (op 4) im Sprachkanal an und reicht Sitzung/Token/Endpunkt an Lavalink weiter.
  *  - Warteschlange, Wiederholen, Mischen, Lautstärke, Effekte, „Jetzt läuft“-Nachricht mit Knöpfen, DJ-Rolle, 24/7.
  *  - Verlässt den Kanal von selbst, wenn niemand mehr zuhört oder nichts mehr läuft (außer 24/7 ist an).
+ *  - Frei angegebene Links holt der Bot selbst und reicht sie über 127.0.0.1 an Lavalink weiter (relay.js); die bekannten Dienste
+ *    (YouTube, SoundCloud, Bandcamp, Twitch, Vimeo) öffnet Lavalink wie bisher. HLS-Sender gibt es nicht.
  *  - Vorlesen (vorlesen.js) nutzt dieselbe Sprachverbindung: acquire/release halten den Kanal, announce() pausiert die Musik für eine
  *    Ansage und setzt sie an derselben Stelle fort. Solange eine Ansage läuft, warten die Musik-Befehle.
  * core = { rest, log, store, voice(gid, channelId|null), botId(), url, password, search }
@@ -12,6 +14,8 @@
 const COLOR = 0x38d5e6, GOLD = 0xf3c262;
 const { execFile } = require('child_process');
 const netsafe = require('./netsafe');
+const relays = require('./relay');
+const localaudio = require('./localaudio');
 /** yt-dlp: nur die direkte Audio-Adresse holen (Streamen über Lavalink, es wird nichts gespeichert). bin/cookies kommen aus der Umgebung. */
 function ytdlpResolver(bin, cookies) {
     if (!bin) return null;
@@ -74,19 +78,31 @@ const KNOWN = [/^https?:\/\/((www|m|music)\.)?youtube\.com\/(watch\?(\S*&)?(v=[\
     /^https?:\/\/([\w-]+\.)?bandcamp\.com\/(track|album)\/[\w-]+\/?(\?\S*)?$/, /^https:\/\/((www|go|m)\.)?twitch\.tv\/\w+$/, /^https?:\/\/vimeo\.com\/\d+(\?\S*)?$/];
 const known = q => { try { const u = new URL(q); return !u.port && !u.username && !u.password && KNOWN.some(r => r.test(u.href)); } catch (e) { return false; } };
 const NO_LINK = 'Dieser Link lässt sich nicht abspielen. Erlaubt sind öffentlich erreichbare http- und https-Adressen.';
+const NO_HLS = 'HLS-Sender (m3u8) werden nicht unterstützt. Bitte nimm den direkten Stream-Link des Senders (MP3, AAC oder Ogg).';
+const NO_LOCAL = 'Eigene Links gehen nur, wenn der Musik-Dienst auf demselben Server läuft wie der Bot.';
+/** Die interne Adresse steht nie in Protokollen (Lavalink nennt sie in Fehlermeldungen) */
+const hide = v => (typeof v === 'string' ? v.replace(/https?:\/\/127\.0\.0\.1:\d+\/r\/[0-9a-f]*/g, '(eigener Link)').replace(/\/r\/[0-9a-f]{16,}/g, '/r/…') : v);
+/** Was nach einem Titel oder Namen aussieht? (Lavalink liefert sonst „Unknown title“ oder die abgerufene Adresse) */
+const real = v => !!v && !/^unknown( title| artist)?$/i.test(v) && !/127\.0\.0\.1|\/r\/[0-9a-f]{16}/.test(v);
+const fileName = u => { try { return decodeURIComponent(u.pathname.split('/').filter(Boolean).pop() || '').replace(/[@<>`*_~|[\]()\\]/g, ' ').trim(); } catch (e) { return ''; } };
 const cut = (s, n) => { s = String(s || ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
 const bar = (pos, len, n = 18) => { if (!len || len > 1e12) return '🔴 LIVE'; const k = Math.max(0, Math.min(n - 1, Math.round(pos / len * (n - 1)))); return '▬'.repeat(k) + '🔘' + '▬'.repeat(n - 1 - k); };
 
 function create(core) {
-    const { rest, log, store } = core;
+    const { rest, store } = core;
+    const log = (...a) => core.log(...a.map(hide));
     const ytdlp = core.ytdlp || ytdlpResolver(core.ytdlpBin, core.ytdlpCookies);
     const net = Object.assign({ target: netsafe.safeTarget, check: netsafe.checkTarget }, core.netsafe);   // Prüfung fremder Adressen (Tests: Attrappe)
     const base = String(core.url || '').replace(/\/+$/, '');
     const enabled = () => !!(base && core.password);
+    const local = () => { try { return ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(base).hostname); } catch (e) { return false; } };
     const S = new Map();   // guildId → Zustand
     const VS = new Map();  // guildId → Map(userId → { ch, bot })
     let ws = null, sid = '', wsOk = false, retry = 1000, stopped = false, stats = null, annNo = 0;
     const hooks = {};   // gone(gid): die Sprachverbindung eines Servers wurde beendet (vorlesen.js)
+    // Weiterreichung freier Links: eine Adresse gilt nur, solange ihr Titel läuft oder wartet
+    const ownServer = core.audioServer ? null : localaudio.create();
+    const relay = relays.create(Object.assign({ server: core.audioServer || ownServer, log, live: token => [...S.values()].some(s => (s.cur && s.cur.relay === token) || s.queue.some(t => t.relay === token)) }, core.relay));
 
     const st = gid => {
         if (!S.has(gid)) S.set(gid, { gid, vc: '', text: '', queue: [], cur: null, loop: 'off', paused: false, pos: 0, posAt: 0, volume: 0, effect: 'aus', voice: {}, np: null, idle: null, alone: null, joined: false, hold: false, ann: null, resume: false, joinNo: 0, chain: Promise.resolve() });
@@ -395,21 +411,13 @@ function create(core) {
         const tryLoad = async id => { const r = await ll('GET', '/loadtracks?identifier=' + encodeURIComponent(id)); return r; };
         let r;
         if (isUrl(q) && known(q)) r = await tryLoad(new URL(q).href);
-        else if (isUrl(q)) r = await limited(gid, uid, async () => {
-            let id;
-            try { id = await net.target(q); } catch (e) { log('Musik: Adresse abgelehnt:', e.message); throw new Error(NO_LINK); }
-            const r = await tryLoad(id);
-            // was Lavalink als einfache Adresse geöffnet hat, muss am Ende auch eine erlaubte sein
-            for (const t of r && r.loadType === 'track' ? [r.data] : r && r.loadType === 'playlist' ? r.data.tracks.slice(0, MAX_PLAYLIST) : [])
-                if (t.info.sourceName === 'http' && !await trackOk({ src: 'http', uri: t.info.uri })) throw new Error(NO_LINK);
-            return r;
-        });
+        else if (isUrl(q)) r = await limited(gid, uid, () => relayed(q, gid, tryLoad));
         else {
             const order = [...new Set([core.search || 'ytsearch', 'ytmsearch', 'scsearch'])];
             for (const src of order) { r = await tryLoad(src + ':' + q).catch(() => null); if (r && r.loadType === 'search' && r.data && r.data.length) break; }
         }
         if (!r) throw new Error('Suche fehlgeschlagen.');
-        const mk = t => ({ encoded: t.encoded, title: cut(t.info.title, 200), author: cut(t.info.author, 100), length: t.info.isStream ? 0 : t.info.length, uri: t.info.uri || '', art: t.info.artworkUrl || '', src: t.info.sourceName || '', seek: !!t.info.isSeekable, by: uid });
+        const mk = t => ({ relay: t.relay, encoded: t.encoded, title: cut(t.info.title, 200), author: cut(t.info.author, 100), length: t.info.isStream ? 0 : t.info.length, uri: t.info.uri || '', art: t.info.artworkUrl || '', src: t.info.sourceName || '', seek: !!t.info.isSeekable, by: uid });
         switch (r.loadType) {
             case 'track': return { tracks: [mk(r.data)] };
             case 'search': return { tracks: r.data.length ? [mk(r.data[0])] : [] };
@@ -417,6 +425,24 @@ function create(core) {
             case 'error': log('Musik nicht ladbar:', cut(r.data && r.data.message || '?', 200)); throw new Error(isUrl(q) ? NO_LINK : 'Das ließ sich nicht laden – bitte anders suchen.');
             default: return { tracks: [] };
         }
+    }
+    /** freier Link: prüfen, Endadresse merken und Lavalink nur die Weiterreichung laden lassen; Anzeige mit dem ursprünglichen Link */
+    async function relayed(q, gid, tryLoad) {
+        if (!local()) throw new Error(NO_LOCAL);
+        let target, shown;
+        try { shown = new URL(q); target = await net.target(q, { noHls: true }); }
+        catch (e) { if (e.hls) throw new Error(NO_HLS); log('Musik: Adresse abgelehnt:', e.blocked ? 'gesperrt' : 'nicht erreichbar'); throw new Error(NO_LINK); }
+        const token = relay.add(gid, target);
+        const r = await tryLoad(await relay.url(token)).catch(e => { relay.drop(token); throw e; });
+        const e = relay.info(token);
+        if (!r || r.loadType !== 'track') {
+            relay.drop(token);
+            if (e && e.why === 'Liste') throw new Error(NO_HLS);
+            throw new Error(NO_LINK);
+        }
+        const i = r.data.info, host = shown.hostname;
+        const title = real(i.title) ? i.title : (e && e.icyName) || fileName(shown) || host;
+        return { loadType: 'track', data: { relay: token, encoded: r.data.encoded, info: { title, author: real(i.author) ? i.author : host, length: i.length, isStream: i.isStream, isSeekable: i.isSeekable, uri: shown.href, sourceName: 'http', artworkUrl: '' } } };
     }
     async function start(s, t) {
         await quiet(s);
@@ -451,11 +477,14 @@ function create(core) {
         const r = await resolve(q, uid, gid);
         free();   // die Suche dauert: inzwischen kann der Bot anderswo gebraucht werden
         if (!r.tracks.length) throw new Error('Nichts gefunden für „' + cut(q, 80) + '“.');
+        if (s.queue.length + r.tracks.length > MAX_QUEUE) for (const t of r.tracks) if (t.relay) relay.drop(t.relay);
         if (s.queue.length + r.tracks.length > MAX_QUEUE) throw new Error('Warteschlange voll (höchstens ' + MAX_QUEUE + ').');
         if (textCh) s.text = textCh;
         if (!s.volume) s.volume = cfg(gid).volume;
-        await join(s, ch);
-        if (front) s.queue.unshift(...r.tracks); else s.queue.push(...r.tracks);
+        try {
+            await join(s, ch);
+            if (front) s.queue.unshift(...r.tracks); else s.queue.push(...r.tracks);
+        } finally { for (const t of r.tracks) if (t.relay) relay.settle(t.relay); }   // ab jetzt zählt allein die Warteschlange
         await quiet(s);
         const started = await serial(s, async () => { if (s.cur) return false; await advance(s); return true; });
         return { r, started, s };
@@ -616,12 +645,12 @@ function create(core) {
     }
     async function dashControl(gid, act, arg) { const s = st(gid); const m = await control(gid, act, arg); refreshNp(s); return m; }
 
-    function stop() { stopped = true; for (const s of S.values()) { clearTimeout(s.idle); clearTimeout(s.alone); if (s.joinFail) s.joinFail(); } try { if (ws) ws.close(1000); } catch (e) { /* egal */ } }
+    function stop() { stopped = true; for (const s of S.values()) { clearTimeout(s.idle); clearTimeout(s.alone); if (s.joinFail) s.joinFail(); } relay.close(); if (ownServer) ownServer.close(); try { if (ws) ws.close(1000); } catch (e) { /* egal */ } }
     function health() { return { enabled: enabled(), online: wsOk, players: stats ? stats.players : 0, playing: stats ? stats.playing : 0, ytdlp: !!ytdlp }; }
 
-    return { hooks, acquire, release, announce, abortAnnounce, busyElsewhere, channelOf, enabled, local: () => { try { return ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(base).hostname); } catch (e) { return false; } },
+    return { hooks, acquire, release, announce, abortAnnounce, busyElsewhere, channelOf, enabled, local,
         COMMANDS, H, EPH, onComponent, onVoiceState, onVoiceServer, onGuild, connect, stop, status, dashPlay, dashControl, health, EFFECTS,
-        _test: { st, onLL, resolve, fmt, parseTime, setSid: v => { sid = v; } } };
+        _test: { st, onLL, resolve, relay, fmt, parseTime, setSid: v => { sid = v; } } };
 }
 
 /** Knopf-Antwort: dauert sie länger (laufende Ansage), erst bestätigen (Typ 6) und dann nachreichen – Discord wartet nur 3 s */
