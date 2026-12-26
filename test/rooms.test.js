@@ -235,7 +235,7 @@ test('Verlassen: nur mit Bestätigung; Befehle bleiben 30 Tage (Wiederbeitritt) 
     assert.deepStrictEqual(f.PL.admin.get(key).cmds, { x: 'y' });
     f.R.hooks('telegram').gone('-100'); f.step(31 * 86400000); await f.R.tick();
     assert.deepStrictEqual(f.PL.admin.get(key).cmds, {}, 'nach 30 Tagen gelöscht');
-    await f.msg('-100', { text: 'neu' });
+    await f.msg('-100', { text: 'neu' }); await settle();
     await f.R.handle({ op: 'cmd_set', key, name: 'z', text: 'y' }, 'x');
     await f.R.handle({ op: 'leave', key, confirm: true, purge: true }, 'x');
     assert.deepStrictEqual(f.PL.admin.get(key).cmds, {});

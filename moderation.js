@@ -227,10 +227,10 @@ function create(core) {
         }
         b.ids.push(id);
     }
-    /** eine eingegangene Nachricht; true = gelöscht. m = { id, user, text, html?, links, edited, anonymous, channel, approved } */
+    /** eine eingegangene Nachricht; true = gelöscht. m = { id, user, text, html? (Funktion), links, edited, anonymous, channel, approved (Versprechen) } */
     async function message(key, m) {
         if (m.anonymous) return false;
-        if (m.approved) see(key, m.user);
+        if (!m.channel) Promise.resolve(m.approved).then(ok => { if (ok) see(key, m.user); }).catch(() => {});   // nicht abwarten: eine langsame Webseite darf andere Gruppen nicht aufhalten
         const a = cfg(key);
         if (!a.on || !core.active()) return false;
         const k = key + '|' + m.user.id;
@@ -242,7 +242,7 @@ function create(core) {
         let why = '';
         if (m.channel) why = 'fremder Kanal als Absender';
         else {
-            const text = fold(m.text) + (m.html ? '\n' + fold(m.html) : '');
+            const text = fold(m.text) + (m.html ? '\n' + fold(m.html()) : '');
             if (wordHit(a.words.map(fold).filter(w => text.includes(w)), text)) why = 'verbotenes Wort';   // Vorauswahl: hält auch lange Nachrichten schnell
             else if (a.links && linkHit(text, m.links, a.domains)) why = 'Link';
             if (a.flood && !m.edited) {

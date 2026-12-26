@@ -45,7 +45,7 @@ function fakes(o = {}) {
         mx.push([p.replace(/^\/rooms\/[^/]+\//, '').replace(/\/[0-9a-f-]{36}$/, ''), body]);
         return res(200, {});
     };
-    const site = { call: async () => ({ allowed: opt.allow }) };
+    const site = { call: async () => { opt.asked = (opt.asked || 0) + 1; if (opt.wait) await opt.wait; return { allowed: opt.allow }; } };
     const PL = platform.create({ H: {}, WH: {}, now: clock, log: () => {} });
     const adult = { tgChatOk: c => c.username === 'geheim' || String(c.id) === '-200', tgKnows: () => false, tgSeen: async () => {} };
     const T = telegram.create({ cfg: { token: '123456:' + 'a'.repeat(35) }, fetchFn: tgFetch, site, platform: PL, adult, log: (...a) => logs.push(a.join(' ')), now: clock });
@@ -304,4 +304,42 @@ test('lange Nachrichten ohne Leerzeichen halten den Bot nicht auf', () => {
         const start = Date.now(); linkHit(t, [], []);
         assert.ok(Date.now() - start < 1000, t.slice(0, 8));
     }
+});
+
+test('GhostChat: Nachrichten mit vielen „<“ halten den Bot nicht auf – weder mit noch ohne AutoMod', async () => {
+    const f = fakes(), pad = n => t => t.repeat(Math.ceil(n / t.length)), voll = pad(60000);
+    const runde = async () => {
+        for (const t of ['<', '<br', '</p', '<mx-reply>', '&#', 'href="']) {
+            const start = Date.now(); await f.mxSay('@mia:x', 'x', { formatted_body: voll(t), 'm.relates_to': { 'm.in_reply_to': { event_id: '$1' } } });
+            assert.ok(Date.now() - start < 300, t + ' ' + (Date.now() - start) + ' ms');
+        }
+    };
+    await runde();
+    await f.R.handle({ op: 'automod_set', key: mxk, on: true, links: true, words: ['pfui'] }, 'x'); await runde();
+    const n = f.mx.length;   // Formatierung wird weiter geprüft, das Zitat der Antwort nicht
+    await f.mxSay('@mia:x', 'x', { formatted_body: '<b>pf</b><i>ui</i>' }); assert.ok(f.mx.length > n, 'gelöscht');
+    const k = f.mx.length;
+    await f.mxSay('@mia:x', 'gut', { formatted_body: '<MX-Reply>pfui</mx-reply>gut', 'm.relates_to': { 'm.in_reply_to': { event_id: '$1' } } }); assert.strictEqual(f.mx.length, k);
+});
+
+test('Telegram: Aufheben setzt alle Rechte auf erlaubt, auch wenn die Gruppe selbst eingeschränkt ist', async () => {
+    const f = fakes(); f.chats['-100'].permissions = { can_send_messages: true, can_send_photos: false };
+    await f.say(TG.CHEF, '/stumm 10m', { reply: TG.MIA });
+    const set = f.calls.find(c => c[0] === 'restrictChatMember')[1]; f.members[TG.MIA] = { status: 'restricted', is_member: true, until_date: set.until_date };
+    await f.say(TG.CHEF, '/entstummen', { reply: TG.MIA });
+    const p = f.calls.filter(c => c[0] === 'restrictChatMember')[1][1].permissions;
+    assert.ok(Object.values(p).every(v => v === true)); for (const k of ['can_send_photos', 'can_invite_users', 'can_pin_messages', 'can_change_info']) assert.strictEqual(p[k], true, k);
+});
+
+test('Telegram: eine langsame Webseite hält andere Nachrichten nicht auf, fragt je Gruppe nur einmal und merkt sich nichts Verlassenes; fremde Kanäle sind keine Personen', async () => {
+    const f = fakes(); let los; f.opt.wait = new Promise(r => { los = r; });
+    const chat = f.chats['-100'], m = (id, extra) => ({ update_id: id, message: Object.assign({ message_id: id, date: Math.floor(f.now() / 1000), chat, from: { id: TG.MIA, first_name: 'Mia' }, text: 'hallo' }, extra) });
+    const fertig = f.T._t.handle([1, 2, 3, 4, 5].map(i => m(i))).then(() => 'fertig');
+    assert.strictEqual(await Promise.race([fertig, settle().then(() => 'wartet')]), 'fertig');
+    assert.strictEqual(f.opt.asked, 1);
+    await f.T._t.handle([m(6, { text: undefined, left_chat_member: { id: TG.BOT } })]);
+    los(); await settle();
+    assert.ok(!f.R._data().chats['-100'] && !f.R._data().members[tg], 'nach dem Verlassen nichts mehr eintragen');
+    const g = fakes(); await g.say(TG.MIA, 'x'); await g.say(136817688, 'Werbung', { msg: { sender_chat: { id: -900, type: 'channel', title: 'Kanal X' } } });
+    assert.deepStrictEqual(Object.keys(g.R._data().members[tg]), [String(TG.MIA)]);
 });

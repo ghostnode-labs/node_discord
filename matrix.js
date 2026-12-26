@@ -129,10 +129,15 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
         if (!(c['m.relates_to'] && c['m.relates_to']['m.in_reply_to'])) return c;
         let body = String(c.body || '');
         if (/^> <@[^>\n]+>|^> \* <@[^>\n]+>/.test(body)) { const lines = body.split('\n'); let i = 0; while (i < lines.length && lines[i].startsWith('>')) i++; body = lines.slice(i).join('\n').replace(/^\n+/, ''); }
-        return Object.assign({}, c, { body, formatted_body: String(c.formatted_body || '').replace(/<mx-reply>[\s\S]*?<\/mx-reply>/i, '') });
+        return Object.assign({}, c, { body, formatted_body: noQuote(String(c.formatted_body || '')) });
     }
-    /** sichtbarer Text der formatierten Fassung (Clients zeigen sie statt body) */
-    const visible = h => String(h || '').replace(/<(br|\/p|\/div|\/li|\/h\d|\/blockquote)[^>]*>/gi, ' ').replace(/<[^>]*>/g, '')
+    /** erstes <mx-reply>…</mx-reply> entfernen; ohne Muster, damit viele „<mx-reply>“ den Bot nicht aufhalten */
+    function noQuote(h) {
+        const l = h.toLowerCase(), a = l.indexOf('<mx-reply>'), b = a < 0 ? -1 : l.indexOf('</mx-reply>', a);
+        return b < 0 || l.length !== h.length ? h : h.slice(0, a) + h.slice(b + 11);
+    }
+    /** sichtbarer Text der formatierten Fassung (Clients zeigen sie statt body); [^<>] statt [^>]: sonst wächst die Zeit bei vielen „<“ quadratisch */
+    const visible = h => String(h || '').replace(/<(br|\/p|\/div|\/li|\/h\d|\/blockquote)[^<>]*>/gi, ' ').replace(/<[^<>]*>/g, '')
         .replace(/&#x([0-9a-f]+);/gi, (m, x) => String.fromCodePoint(Math.min(parseInt(x, 16), 0x10ffff))).replace(/&#(\d+);/g, (m, x) => String.fromCodePoint(Math.min(Number(x), 0x10ffff)))
         .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
     async function screen(roomId, ev) {
@@ -141,7 +146,7 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
         const edited = !!(c['m.relates_to'] && c['m.relates_to'].rel_type === 'm.replace');
         if (edited && c['m.new_content']) c = c['m.new_content']; else c = own(c);
         const links = [...String(c.formatted_body || '').matchAll(/href\s*=\s*["']([^"']+)["']/gi)].map(x => x[1]).filter(u => /^https?:/i.test(u) && !/^https:\/\/matrix\.to\//i.test(u));
-        return !!(await hooks.message(roomId, { id: ev.event_id, edited, user: { id: ev.sender, name: String(ev.sender).replace(/^@/, '').split(':')[0] }, text: String(c.body || ''), html: visible(c.formatted_body), links }));
+        return !!(await hooks.message(roomId, { id: ev.event_id, edited, user: { id: ev.sender, name: String(ev.sender).replace(/^@/, '').split(':')[0] }, text: String(c.body || ''), html: () => visible(c.formatted_body), links }));   // html erst umwandeln, wenn AutoMod es braucht
     }
     async function onMessage(roomId, ev) {
         const c = own(ev.content || {});
