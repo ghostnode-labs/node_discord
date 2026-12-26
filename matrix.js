@@ -42,11 +42,13 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
     const hook = (name, ...a) => { try { if (hooks[name]) hooks[name](...a); } catch (e) { log('GhostChat: Verwaltung:', e.message); } };
 
     async function hs(method, path, body, o = {}) {
+        // ohne Antwort oder Serverfehler: vielleicht doch angekommen (jede Sendung hat eine neue txnId – nicht wiederholen)
+        const unclear = e => Object.assign(e, { unclear: true });
         const r = await f(base + '/_matrix/client/v3' + path, { method, headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', 'User-Agent': 'ghostnode-bot' },
-            body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(o.timeout || 15000) });
+            body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(o.timeout || 15000) }).catch(e => { throw unclear(e); });
         const j = await r.json().catch(() => null);
         if (r.status === 429 && (o.tries || 0) < 3) { await wait(Math.min(Number(j && j.retry_after_ms) || 2000, 30000) + 100); return hs(method, path, body, Object.assign({}, o, { tries: (o.tries || 0) + 1 })); }
-        if (!r.ok) throw Object.assign(new Error('Matrix ' + method + ' ' + path.split('?')[0].replace(/\/(![^/]+|%21[^/]+)/g, '/<Raum>') + ': HTTP ' + r.status + (j && j.errcode ? ' ' + j.errcode : '')), { status: r.status, errcode: j && j.errcode });
+        if (!r.ok) throw Object.assign(new Error('Matrix ' + method + ' ' + path.split('?')[0].replace(/\/(![^/]+|%21[^/]+)/g, '/<Raum>') + ': HTTP ' + r.status + (j && j.errcode ? ' ' + j.errcode : '')), { status: r.status, errcode: j && j.errcode, unclear: r.status >= 500 });
         if (j === null) throw Object.assign(new Error('Matrix ' + method + ' ' + path.split('?')[0].replace(/\/(![^/]+|%21[^/]+)/g, '/<Raum>') + ': keine JSON-Antwort – ist MATRIX_HOMESERVER die Adresse des Homeservers (matrix.<domain>, nicht chat.<domain>)?'), { status: r.status });
         return j;
     }
@@ -246,7 +248,7 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
         if (!joined.has(roomId)) return { ok: false, error: 'Unbekannter Raum' };
         const v = await vet(roomId, { fresh: true, leave: true });
         if (!v.ok) return { ok: false, error: v.reason === '🔞-Raum' ? 'Unbekannter Raum' : 'Nicht freigegeben (' + v.reason + ')' };
-        try { await fn(); return { ok: true }; } catch (e) { return { ok: false, error: e.message }; }
+        try { await fn(); return { ok: true }; } catch (e) { return { ok: false, error: e.message, unclear: !!e.unclear }; }
     }
     const put = (roomId, type, content) => hs('PUT', '/rooms/' + rid(roomId) + '/send/' + type + '/' + crypto.randomUUID(), content);
     /** Machtstufen live aus dem ganzen Zustand; Ersteller ab Raumversion 12 stehen über allen */
@@ -318,7 +320,11 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
         })),
         leave: roomId => guarded(roomId, async () => { await leave(roomId, 'über das Dashboard'); }),
         /** Zustellung einer Erinnerung in den Raum, in dem sie gestellt wurde */
-        deliver: async (ref, msg, mention) => (await admin.send(ref.id, msg, { mention })).ok,
+        async deliver(ref, msg, mention) {
+            const r = await admin.send(ref.id, msg, { mention });
+            if (r.unclear) throw Object.assign(new Error(r.error), { unclear: true });
+            return r.ok;
+        },
     };
     return { enabled: true, start, stop() { stopped = true; }, status: () => Object.assign({}, st), admin, _t: { vet, send, handleInvite, handleSync, onMessage, state, cache, joined, setMe(x) { me = x; }, hs } };
 }

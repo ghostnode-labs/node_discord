@@ -19,6 +19,7 @@ const netsafe = require('./netsafe');
 const SNOWFLAKE = /^\d{17,20}$/;
 const LIMIT = { telegram: 4000, matrix: 8000 };
 const KEEP_GONE = 30 * 86400000;   // Raum verlassen/entfernt: Befehle und Einstellungen so lange für einen Wiederbeitritt aufheben
+const UNCLEAR = 'unklar, ob angekommen';
 const MAX_CHATS = 200, MAX_SCHED = 100, MAX_TARGETS = 30, MAX_REM = 25, MAX_REM_ALL = 2000, AUDIT_DAYS = 90, DAY = 86400000;
 const REPEAT = { daily: DAY, weekly: 7 * DAY, monthly: 30 * DAY };
 const AUTO = ['release', 'events', 'status'];
@@ -34,19 +35,51 @@ function create(core) {
     const now = core.now || (() => Date.now());
     const env = core.env || (() => process.env);
 
-    let data = { chats: {}, rooms: {}, seen: {}, gone: {}, adultIds: [], sched: [], reminders: [], audit: [] };
-    try { if (file) data = Object.assign(data, JSON.parse(fs.readFileSync(file, 'utf8'))); }
-    catch (e) { if (e.code !== 'ENOENT') { log('Raumdaten unlesbar, Kopie wird behalten:', e.message); try { fs.copyFileSync(file, file + '.defekt-' + now()); } catch (x) { /* nichts zu kopieren */ } } }
+    // Datei mit falschem Aufbau (auch gültiges JSON mit falschen Typen) darf den Bot nicht am Start hindern: je Feld Typ prüfen, sonst Vorgabe
+    const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
+    const SHAPE = { chats: 'o', rooms: 'o', seen: 'o', gone: 'o', modlog: 'o', warns: 'o', members: 'o', sched: 'a', reminders: 'a', audit: 'a', unmutes: 'a' };
+    const data = Object.fromEntries(Object.entries(SHAPE).map(([k, t]) => [k, t === 'a' ? [] : {}]));
+    const keepCopy = why => { log('Raumdaten unlesbar, Kopie wird behalten:', why); try { fs.copyFileSync(file, file + '.defekt-' + now()); } catch (x) { /* nichts zu kopieren */ } };
+    let oldAdult = [];
+    try {
+        if (file) {
+            const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+            if (!isObj(raw)) throw new Error('kein Objekt');
+            let wrong = false;
+            for (const [k, t] of Object.entries(SHAPE)) if (raw[k] !== undefined) { if (t === 'a' ? Array.isArray(raw[k]) : isObj(raw[k])) data[k] = raw[k]; else wrong = true; }
+            if (Array.isArray(raw.adultIds)) oldAdult = raw.adultIds.map(String);   // früher in derselben Datei
+            data.sched = data.sched.filter(x => isObj(x) && Array.isArray(x.targets) && isObj(x.content));
+            data.reminders = data.reminders.filter(r => isObj(r) && typeof r.key === 'string');
+            data.audit = data.audit.filter(isObj); data.unmutes = data.unmutes.filter(isObj);
+            for (const [k, r] of Object.entries(data.rooms)) if (!isObj(r) || !isObj(r.welcome) || !isObj(r.auto)) delete data.rooms[k];
+            for (const k of ['modlog', 'warns', 'members']) for (const [key, v] of Object.entries(data[k])) if (k === 'modlog' ? !Array.isArray(v) : !isObj(v)) delete data[k][key];
+            if (wrong) keepCopy('falscher Aufbau');
+        }
+    } catch (e) { if (e.code !== 'ENOENT') keepCopy(e.message); }
+
+    // 18+-Merkliste (nur Chat-IDs) in eigener kleiner Datei. Ist sie beschädigt: im Zweifel nein – keine Telegram-Gruppe zeigen oder bedienen.
+    const adultFile = file ? path.join(path.dirname(file), 'rooms-adult.json') : '';
+    const adultIds = new Set();
+    let adultBroken = false;
+    try {
+        if (adultFile) {
+            const l = JSON.parse(fs.readFileSync(adultFile, 'utf8'));
+            if (!Array.isArray(l) || l.some(x => typeof x !== 'string')) throw new Error('falscher Aufbau');
+            for (const id of l) adultIds.add(id);
+        }
+    } catch (e) { if (e.code !== 'ENOENT') { adultBroken = true; log('18+-Merkliste beschädigt (rooms-adult.json) – Telegram-Gruppen werden nicht gezeigt, bitte reparieren:', e.message); } }
+    const writeAdult = () => { if (!adultFile || adultBroken) return; try { fs.mkdirSync(path.dirname(adultFile), { recursive: true }); fs.writeFileSync(adultFile + '.tmp', JSON.stringify([...adultIds])); fs.renameSync(adultFile + '.tmp', adultFile); } catch (e) { log('18+-Merkliste nicht speicherbar:', e.message); } };
+    if (oldAdult.length) { for (const id of oldAdult) adultIds.add(id); writeAdult(); }
+    /** Sicherungskopien unlesbarer Dateien enthalten Personendaten: nach 30 Tagen weg */
+    function cleanBroken() {
+        if (!file) return;
+        try { for (const f of fs.readdirSync(path.dirname(file))) { const m = f.startsWith(path.basename(file) + '.defekt-') && /-(\d{10,})$/.exec(f); if (m && now() - Number(m[1]) > 30 * DAY) fs.unlinkSync(path.join(path.dirname(file), f)); } } catch (e) { /* Ordner noch nicht da */ }
+    }
     let timer = null;
     const flush = () => { clearTimeout(timer); timer = null; if (!file) return; try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file + '.tmp', JSON.stringify(data)); fs.renameSync(file + '.tmp', file); } catch (e) { log('Raumdaten nicht speicherbar:', e.message); } };
     const save = () => { if (timer) return; timer = setTimeout(flush, 1000); if (timer.unref) timer.unref(); };
-    // Beim Start: was beim Absturz gerade unterwegs war, gilt als unklar und wird nicht wiederholt
-    for (const x of data.sched) {
-        x.errors = x.errors || [];
-        if (x.busy) { x.errors.push({ key: x.busy, error: 'unklar, ob angekommen', unclear: true }); x.left = (x.left || []).filter(k => k !== x.busy); x.busy = null; }
-    }
-    data.reminders = data.reminders.filter(r => !r.busy);
-    for (const id of data.adultIds) delete data.chats[id];
+    data.reminders = data.reminders.filter(r => !r.busy);   // beim Absturz unterwegs: unklar, nie wiederholen
+    for (const id of adultIds) delete data.chats[id];
 
     // ---------------- Wer und wo ----------------
     /** Heim-Server nur über HOME_GUILD_ID (bewusst kein Rückgriff auf andere Einstellungen). Ungültig/leer → nirgends */
@@ -101,8 +134,8 @@ function create(core) {
         },
         /** aus der Oberfläche nehmen (18+) – Befehle und Erinnerungen der Gruppe bleiben */
         hide(id) { if (plat === 'telegram') delete data.chats[id]; delete data.rooms[plat + ':' + id]; mod.purge(plat + ':' + id); dropTargets(plat + ':' + id, true); },
-        mark(id) { if (!data.adultIds.includes(String(id))) { data.adultIds.push(String(id)); delete data.chats[id]; flush(); } },
-        isAdult: id => data.adultIds.includes(String(id)),
+        mark(id) { if (!adultIds.has(String(id))) { adultIds.add(String(id)); delete data.chats[id]; writeAdult(); save(); } },
+        isAdult: id => adultIds.has(String(id)),
         /** Gruppe wurde zur Supergruppe (neue ID): Befehle, Einstellungen, Erinnerungen und Pläne mitnehmen */
         moved(from, to) {
             const a = plat + ':' + from, b = plat + ':' + to;
@@ -129,7 +162,7 @@ function create(core) {
         },
     });
     const welcomes = new Map();
-    const mod = moderation.create({ platform, data: () => data, save, now, log, homeId, active, roomCfg, roomW,
+    const mod = moderation.create({ platform, data: () => data, save, now, log, homeId, active, roomCfg, roomW, blocked: plat => plat === 'telegram' && adultBroken,
         adapters: plat => (plat === 'telegram' ? tg() : mx()) });
     if (tg()) tg().bind(hooks('telegram'));
     if (mx()) mx().bind(hooks('matrix'));
@@ -143,7 +176,7 @@ function create(core) {
         if (!fresh && c && c.until > now()) return c.v;
         let v = null;
         const a = t.plat === 'telegram' ? tg() : mx();
-        if (a && (t.plat !== 'telegram' || data.chats[t.id])) v = await a.info(t.plat === 'telegram' ? data.chats[t.id] : t.id);
+        if (a && (t.plat !== 'telegram' || (data.chats[t.id] && !adultBroken))) v = await a.info(t.plat === 'telegram' ? data.chats[t.id] : t.id);
         if (v && t.plat === 'telegram' && data.chats[t.id]) { Object.assign(data.chats[t.id], { title: str(v.title, 128), username: str(v.username, 64), type: v.type }); save(); }
         if (v) {
             back(key);
@@ -183,7 +216,7 @@ function create(core) {
     async function deliver(key, c) {
         try {
             const t = split(key), a = t.plat === 'telegram' ? tg() : mx(), ref = t.plat === 'telegram' ? data.chats[t.id] : t.id;
-            if (!a || !ref) return { ok: false, error: 'Unbekannter Raum' };
+            if (!a || !ref || (t.plat === 'telegram' && adultBroken)) return { ok: false, error: 'Unbekannter Raum' };
             fits(t.plat, c);
             return c.kind === 'poll' ? await a.poll(ref, c) : await a.send(ref, render({ content: c.text }, LIMIT[t.plat]));
         } catch (e) { return { ok: false, error: e.message }; }
@@ -211,7 +244,8 @@ function create(core) {
             titles[key] = v.title;
             try { fits(v.platform, c); } catch (e) { results.push({ key, ok: false, error: e.message }); continue; }
             if (at) { later.push(key); results.push({ key, ok: true, planned: true }); continue; }
-            results.push(Object.assign({ key }, await deliver(key, c)));
+            const r = await deliver(key, c);
+            results.push(Object.assign({ key }, r, r.unclear ? { error: UNCLEAR } : {}));
         }
         if (later.length) {
             if (data.sched.length >= MAX_SCHED) bad('Maximal ' + MAX_SCHED + ' geplante Nachrichten.');
@@ -224,9 +258,12 @@ function create(core) {
     }
     const running = new Set();   // Einträge, die gerade senden (Doppelklick, Takt)
     const dropSched = x => { const i = data.sched.indexOf(x); if (i >= 0) data.sched.splice(i, 1); };
-    /** je Ziel: „in Arbeit“ sofort speichern, senden, streichen – so wird nach einem Neustart nichts doppelt gesendet */
-    async function runSched(x) {
-        if (running.has(x.id)) return false;
+    /**
+     * je Ziel: „in Arbeit“ sofort speichern, senden, streichen – so wird nichts doppelt gesendet. „done“ schließt den Eintrag ab,
+     * solange er noch gesperrt ist (kein Zwischenraum für einen zweiten Aufruf). → Kopie der Fehler, oder null wenn er gerade sendet
+     */
+    async function runSched(x, done) {
+        if (running.has(x.id)) return null;
         running.add(x.id);
         try {
             if (!x.left) { x.left = x.targets.slice(); x.errors = []; }
@@ -235,18 +272,27 @@ function create(core) {
                 x.busy = key; flush();
                 const r = await deliver(key, x.content);
                 x.left = x.left.filter(k => k !== key); x.busy = null;
-                if (!r.ok && x.targets.includes(key)) x.errors.push({ key, error: str(r.error, 200) });   // inzwischen entfernt (18+, verlassen): keine Spur
+                if (!r.ok && x.targets.includes(key)) x.errors.push(r.unclear ? { key, error: UNCLEAR, unclear: true } : { key, error: str(r.error, 200) });   // inzwischen entfernt (18+, verlassen): keine Spur
                 flush();
             }
             x.left = null;
-            return true;
+            const errors = x.errors.slice();
+            done(x); flush();
+            return errors;
         } finally { running.delete(x.id); }
     }
+    const advance = x => { if (x.repeat !== 'none') while (x.at <= now()) x.at += REPEAT[x.repeat]; };
     /** einmalig: ohne Fehler weg; sonst pausiert, mit nur den sicher fehlgeschlagenen Zielen (nie die unklaren) */
     function finish(x) {
         if (x.repeat !== 'none') return;
         if (!x.errors.length) return dropSched(x);
         x.targets = x.errors.filter(e => !e.unclear).map(e => e.key); x.paused = true;
+    }
+    // Beim Start: was beim Absturz gerade unterwegs war, ist unklar und wird nicht wiederholt; war es das letzte Ziel, ist der Lauf abgeschlossen
+    for (const x of data.sched.slice()) {
+        x.errors = Array.isArray(x.errors) ? x.errors : [];
+        if (x.busy) { x.errors.push({ key: x.busy, error: UNCLEAR, unclear: true }); x.left = (x.left || []).filter(k => k !== x.busy); x.busy = null; }
+        if (x.left && !x.left.length) { x.left = null; advance(x); finish(x); }
     }
     async function problems(x) {
         const out = [];
@@ -293,7 +339,8 @@ function create(core) {
             const t = split(r.key), a = t.plat === 'telegram' ? tg() : mx();
             let ok = false;
             r.busy = true; flush();
-            try { ok = !!a && await a.deliver({ id: t.id, type: r.type, title: r.title }, render({ content: '⏰ Erinnerung: ' + r.text }), r.user); } catch (e) { log('Erinnerung nicht zustellbar:', e.message); }
+            try { ok = !!a && await a.deliver({ id: t.id, type: r.type, title: r.title }, render({ content: '⏰ Erinnerung: ' + r.text }), r.user); }
+            catch (e) { ok = !!e.unclear; log('Erinnerung nicht zustellbar:', e.message); }   // unklar, ob angekommen: nicht wiederholen
             r.busy = false;
             if (ok || now() - r.at > 3600000) { const i = data.reminders.indexOf(r); if (i >= 0) data.reminders.splice(i, 1); save(); }   // nach einer Stunde aufgeben
         }
@@ -354,15 +401,19 @@ function create(core) {
         if (busy) return;
         busy = true;
         try {
+            cleanBroken();
+            const young = data.audit.filter(a => a.at > now() - AUDIT_DAYS * DAY);
+            if (young.length !== data.audit.length) { data.audit = young; save(); }
             for (const [key, at] of Object.entries(data.gone)) if (now() - at > KEEP_GONE) purge(key);
             await mod.tick();
             await runReminders();
             if (!active()) { cursor = { release: null, events: null, status: {}, rss: new Map() }; welcomes.clear(); return; }
-            for (const x of data.sched.filter(s => !s.paused && s.at <= now() && !running.has(s.id))) {
-                if (now() - x.at > 3600000) { x.errors = (x.left ? x.errors : []).concat((x.left || x.targets).map(key => ({ key, error: 'Zeitpunkt verpasst (Bot war nicht erreichbar) – nicht nachgeholt' }))); x.left = null; }
-                else if (!(await runSched(x))) continue;
-                if (x.repeat !== 'none') { while (x.at <= now()) x.at += REPEAT[x.repeat]; }
-                finish(x); save();
+            for (const x of data.sched.filter(s => !s.paused && s.at <= now())) {
+                if (!data.sched.includes(x) || x.paused || x.at > now() || running.has(x.id)) continue;   // inzwischen von Hand gesendet
+                if (now() - x.at > 3600000) {
+                    x.errors = (x.left ? x.errors : []).concat((x.left || x.targets).map(key => ({ key, error: 'Zeitpunkt verpasst (Bot war nicht erreichbar) – nicht nachgeholt' })));
+                    x.left = null; advance(x); finish(x); save();
+                } else await runSched(x, y => { advance(y); finish(y); });
             }
             await runWelcomes();
             if (now() - lastAuto >= 5 * 60000) { lastAuto = now(); await auto(); }
@@ -374,6 +425,7 @@ function create(core) {
         async home() {
             const l = await rooms(), st = core.status ? core.status() : {};
             const warnings = [];
+            if (adultBroken) warnings.push('Telegram: die 18+-Merkliste (rooms-adult.json) ist beschädigt – Telegram-Gruppen werden bis zur Reparatur nicht gezeigt.');
             for (const [k, name] of [['discord', 'Discord'], ['matrix', 'GhostChat'], ['telegram', 'Telegram']]) if (st[k] && st[k].state !== 'verbunden') warnings.push(name + ': ' + (st[k].state === 'aus' ? 'ausgeschaltet' : 'getrennt') + (st[k].detail && k !== 'discord' ? ' – ' + String(st[k].detail).split(' · ')[0] : ''));
             for (const r of l.matrix.concat(l.telegram)) for (const w of r.warnings) warnings.push(r.title + ': ' + w);
             const state = k => (st[k] ? { state: st[k].state, detail: k === 'matrix' ? String(st[k].detail || '').split(' · ')[0] : st[k].detail || '', error: st[k].error || '' } : { state: 'aus', detail: '' });
@@ -412,13 +464,14 @@ function create(core) {
             const x = data.sched.find(y => y.id === String(b.id)) || bad('Nicht gefunden.');
             if (running.has(x.id)) bad('Wird gerade gesendet.');
             const act = String(b.act);
+            if (act !== 'delete' && !x.targets.length && !x.left) bad('Nichts mehr offen: was unklar ist, wird nicht wiederholt. Eintrag bei Bedarf löschen.');
             if (act === 'delete') dropSched(x);
             else if (act === 'toggle') { x.paused = !x.paused; if (!x.paused) { x.errors = []; if (x.at < now()) x.at = now() + 60000; } }
             else if (act === 'now') {
-                x.left = null;
-                await runSched(x);
-                const error = await problems(x);
-                finish(x); save();
+                if (x.left && !x.left.length) x.left = null;   // ein unterbrochener Lauf wird mit dem Rest fortgesetzt, nie von vorn
+                const errors = await runSched(x, finish);
+                if (!errors) bad('Wird gerade gesendet.');
+                const error = await problems({ errors });
                 if (error) bad(error);
             } else bad('Unbekannte Aktion.');
             flush(); audit(who, 'Geplante Nachricht: ' + act);
@@ -470,7 +523,8 @@ function create(core) {
         return OPS[op](b, who, discord);
     }
 
-    return { handle, allowed, homeId, active, tick, flush, hooks, _data: () => data };
+    cleanBroken();
+    return { handle, allowed, homeId, active, tick, flush, hooks, _data: () => data, _adult: () => [...adultIds] };
 }
 
 module.exports = { create, LIMIT };

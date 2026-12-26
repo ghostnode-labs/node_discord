@@ -47,11 +47,12 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
             const both = secret || adultChat({ id: moved[0], type: 'group' });
             if (both) { hook('mark', moved[0]); hook('mark', moved[1]); }
             hook('moved', moved[0], moved[1]);
-            if (both) hook('hide', moved[1]);
+            if (both) { hook('hide', moved[1]); hook('here', moved[1]); }
+            else hook('seen', m.migrate_to_chat_id ? Object.assign({}, chat, { id: Number(moved[1]), type: 'supergroup' }) : chat);   // die neue Gruppe gleich kennen
             return;
         }
-        if (secret) return hook('hide', String(chat.id));
         if (m.left_chat_member && botId && m.left_chat_member.id === botId) return hook('gone', String(chat.id));
+        if (secret) { hook('hide', String(chat.id)); return hook('here', String(chat.id)); }   // verborgen, aber der Bot ist drin
         hook('seen', chat);
         const neu = (Array.isArray(m.new_chat_members) ? m.new_chat_members : []).filter(u => u && !u.is_bot);
         if (neu.length && !(m.date && clock() - m.date * 1000 > MAX_AGE)) hook('joined', String(chat.id), neu.map(u => ({ id: String(u.id), name: u.first_name || u.username || 'neu' })));
@@ -60,14 +61,14 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
     async function call(method, params, o = {}) {
         let r;
         try { r = await f(api + '/bot' + token + '/' + method, { method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json', 'User-Agent': 'ghostnode-bot' }, body: JSON.stringify(params || {}), signal: AbortSignal.timeout(o.timeout || 15000) }); }
-        catch (e) { throw new Error('Telegram ' + method + ': ' + hide(e && e.message || 'Netzwerkfehler').slice(0, 120)); }
+        catch (e) { throw Object.assign(new Error('Telegram ' + method + ': ' + hide(e && e.message || 'Netzwerkfehler').slice(0, 120)), { unclear: true }); }   // ohne Antwort: vielleicht doch angekommen
         const j = await r.json().catch(() => null);
         if (r.status === 429 || (j && j.error_code === 429)) {
             const sec = Number(j && j.parameters && j.parameters.retry_after) || 2;
             if ((o.tries || 0) < 3 && sec <= 30) { await wait(sec * 1000 + 100); return call(method, params, Object.assign({}, o, { tries: (o.tries || 0) + 1 })); }
             throw Object.assign(new Error('Telegram ' + method + ': HTTP 429'), { status: 429, retryAfter: sec });
         }
-        if (!r.ok || !j || !j.ok) throw Object.assign(new Error('Telegram ' + method + ': ' + (j && j.error_code || r.status) + ' ' + hide(j && j.description || '').slice(0, 120)), { status: (j && j.error_code) || r.status });
+        if (!r.ok || !j || !j.ok) throw Object.assign(new Error('Telegram ' + method + ': ' + (j && j.error_code || r.status) + ' ' + hide(j && j.description || '').slice(0, 120)), { status: (j && j.error_code) || r.status, unclear: !j || r.status >= 500 });
         return j.result;
     }
 
@@ -93,7 +94,7 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
         if (v.definitive) { log('Telegram: Gruppe verlassen (' + v.reason + ')'); await call('leaveChat', { chat_id: chat.id }).catch(e => log('Telegram: Verlassen fehlgeschlagen:', e.message)); }
         return v;
     }
-    async function send(chat, text, html, replyTo) {
+    async function send(chat, text, html, replyTo, strict) {   // strict: „unklar, ob angekommen“ wird geworfen statt nur gemeldet
         const v = await chatOk(chat);
         if (!v.ok) { log('Telegram: nicht gesendet (' + v.reason + ')'); return false; }
         // Telegram zählt die Länge nach dem Auswerten der Auszeichnung (1–4096): maskiertes HTML darf länger sein und wird nie abgeschnitten
@@ -101,8 +102,10 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
         if (replyTo && chat.type !== 'private') p.reply_parameters = { message_id: replyTo, allow_sending_without_reply: true };
         try { await call('sendMessage', p); return true; }
         catch (e) {
-            if (/can't parse|entities/i.test(e.message)) { try { await call('sendMessage', { chat_id: chat.id, text: text.slice(0, 4000) }); return true; } catch (x) { /* unten */ } }
-            log('Telegram: Senden fehlgeschlagen:', e.message); return false;
+            if (/can't parse|entities/i.test(e.message)) { try { await call('sendMessage', { chat_id: chat.id, text: text.slice(0, 4000) }); return true; } catch (x) { e = x; } }
+            log('Telegram: Senden fehlgeschlagen:', e.message);
+            if (strict && e.unclear) throw e;
+            return false;
         }
     }
     async function isAdmin(chat, userId) {
@@ -146,7 +149,11 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
             if (adult && u.chat_member) { await adult.tgMemberUpdate(u.chat_member).catch(e => log('Telegram: Mitglied:', e.message)); continue; }
             if (u.my_chat_member) {   // Bot hinzugefügt oder entfernt
                 const c = u.my_chat_member.chat, now2 = u.my_chat_member.new_chat_member;
-                if (group(c)) hook(!now2 || now2.status === 'left' || now2.status === 'kicked' ? 'gone' : adultChat(c) ? 'hide' : 'seen', adultChat(c) || !now2 || now2.status === 'left' || now2.status === 'kicked' ? String(c.id) : c);
+                if (group(c)) {
+                    if (!now2 || now2.status === 'left' || now2.status === 'kicked' || (now2.status === 'restricted' && now2.is_member === false)) hook('gone', String(c.id));
+                    else if (adultChat(c)) { hook('hide', String(c.id)); hook('here', String(c.id)); }
+                    else hook('seen', c);
+                }
                 continue;
             }
             if (u.edited_message) { await screen(u.edited_message, true).catch(e => log('Telegram: AutoMod:', e.message)); continue; }
@@ -229,7 +236,7 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
     async function guarded(ref, fn) {
         const l = await lookup(ref);
         if (!l.ok) return { ok: false, error: l.error };
-        try { await fn(l.chat); return { ok: true }; } catch (e) { return { ok: false, error: e.message }; }
+        try { await fn(l.chat); return { ok: true }; } catch (e) { return { ok: false, error: e.message, unclear: !!e.unclear }; }
     }
     /** Moderation: nur Aufrufe der Bot-API; wer was darf, entscheidet moderation.js */
     const rightsOf = m => ({ admin: !!m && (m.status === 'creator' || m.status === 'administrator'), creator: !!m && m.status === 'creator', delete: !!(m && (m.status === 'creator' || m.can_delete_messages)), restrict: !!(m && (m.status === 'creator' || m.can_restrict_members)) });
@@ -270,13 +277,15 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
             return out;
         },
         /** msg = { text, html } (platform.render) */
-        send: (ref, msg) => guarded(ref, async chat => { if (!(await send(chat, msg.text, msg.html))) throw new Error('Senden fehlgeschlagen.'); }),
+        send: (ref, msg) => guarded(ref, async chat => { if (!(await send(chat, msg.text, msg.html, undefined, true))) throw new Error('Senden fehlgeschlagen.'); }),
         poll: (ref, q) => guarded(ref, chat => call('sendPoll', { chat_id: chat.id, question: q.question, options: q.options.map(t => ({ text: t })), is_anonymous: !!q.anonymous, allows_multiple_answers: !!q.multi })),
         leave: ref => guarded(ref, async chat => { await call('leaveChat', { chat_id: chat.id }); hook('gone', String(ref.id)); }),
         /** Zustellung einer Erinnerung in den Chat, in dem sie gestellt wurde (auch Direktnachricht); gleiche Freigabe-Prüfung wie jede Antwort */
         async deliver(ref, msg, mention) {
-            const chat = await call('getChat', { chat_id: cid(ref.id) });   // frisch: die Freigabe kann am @Namen hängen
-            return send(chat, msg.text, (mention ? '<a href="tg://user?id=' + Number(mention) + '">Du</a>: ' : '') + msg.html);
+            let chat;
+            try { chat = await call('getChat', { chat_id: cid(ref.id) }); }   // frisch: die Freigabe kann am @Namen hängen
+            catch (e) { log('Telegram: Erinnerung wartet:', e.message); return false; }   // nichts gesendet → später erneut
+            return send(chat, msg.text, (mention ? '<a href="tg://user?id=' + Number(mention) + '">Du</a>: ' : '') + msg.html, undefined, true);
         },
     };
     return { enabled: true, start, stop() { stopped = true; }, status: () => Object.assign({}, st), admin, _t: { onMessage, chatOk, handle, call, cache, setName(n) { botName = n; }, setId(n) { botId = n; } } };

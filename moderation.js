@@ -55,6 +55,7 @@ function create(core) {
     async function ready(key) {
         const { plat, id } = parts(key), a = api(plat), ref = plat === 'telegram' ? core.data().chats[id] || { id } : id;
         if (!a) bad('Nicht verfügbar.');
+        if (core.blocked && core.blocked(plat)) bad('Unbekannter Raum');
         const r = await a.ready(ref);
         if (!r.ok) bad(r.error);
         return { plat, id, a, room: r.room };

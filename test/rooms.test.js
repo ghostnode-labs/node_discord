@@ -21,6 +21,7 @@ function fakes(o = {}) {
     const adultIds = new Set(['-200']), fault = { matrix: false, hang: null };
     const tgFetch = async (u, init) => {
         const method = u.split('/').pop(), p = JSON.parse(init.body || '{}'); calls.push([method, p]);
+        if (fault.tg === method) throw new Error('The operation was aborted due to timeout');
         const ok = result => ({ ok: true, status: 200, json: async () => ({ ok: true, result }) });
         if (method === 'getChat') return chats[p.chat_id] ? ok(chats[p.chat_id]) : { ok: false, status: 400, json: async () => ({ ok: false, error_code: 400, description: 'Bad Request: chat not found' }) };
         if (method === 'getChatMemberCount') return ok(12);
@@ -32,6 +33,7 @@ function fakes(o = {}) {
     const mxFetch = async (u, init) => {
         const x = new URL(u), p = decodeURIComponent(x.pathname.replace('/_matrix/client/v3', ''));
         const res = (status, j) => ({ ok: status < 400, status, json: async () => j });
+        if (fault.mxTimeout && /\/send\//.test(p)) { mxSent.push(['versucht']); throw new Error('timeout'); }
         let m = /^\/rooms\/([^/]+)\/state\/([^/]+)\/$/.exec(p);
         if (m) { const s = (roomState[m[1]] || {})[m[2]]; return s ? res(200, s) : res(404, { errcode: 'M_NOT_FOUND' }); }
         if (/\/state$/.test(p)) return res(200, []);
@@ -253,7 +255,7 @@ test('M1: einmal als 18+ erkannt bleibt 18+ – auch nach Umwandlung oder ohne @
         assert.deepStrictEqual((await R.handle({ op: 'home' }, 'o')).rooms.telegram, []);
         assert.strictEqual((await R.handle({ op: 'send', targets: ['telegram:-500'], text: 'x' }, 'o')).results[0].ok, false);
     }
-    const saved = fs.readFileSync(f.file, 'utf8');
+    const saved = fs.readFileSync(f.file, 'utf8') + fs.readFileSync(path.join(path.dirname(f.file), 'rooms-adult.json'), 'utf8');
     assert.ok(saved.includes('-1009') && !/Geheimrunde|Nur per Name/.test(saved), 'nur die ID');
 });
 
@@ -370,4 +372,92 @@ test('S5–S8: Umwandlung nimmt alles mit; keine Raumzahl in Warnungen; Namen oh
     assert.strictEqual(f.calls.filter(c => c[0] === 'sendPoll').length, 0);
     const R = rooms.create({ platform: f.PL, tg: null, mx: null, env: () => f.env, botGuilds: () => [HOME], status: () => ({ matrix: { state: 'getrennt', detail: '@bot:x · 7 Räume' } }) });
     assert.ok(!/Räume/.test(JSON.stringify((await R.handle({ op: 'home' }, 'o')).warnings)));
+});
+
+// ---------------- Nach der Nachprüfung von f21329b ----------------
+const zwei = ['telegram:-100', 'matrix:!ok:x'];
+const jetzt = (R, id) => R.handle({ op: 'sched_do', id, act: 'now' }, 'o').then(() => 'ok', e => e.message);
+const merk = f => path.join(path.dirname(f.file), 'rooms-adult.json');
+
+test('„jetzt“ nach einem Neustart mitten im Senden schickt nur den Rest, nie von vorn', async () => {
+    for (const [ziele, rest] of [[['matrix:!ok:x', 'telegram:-100'], 1], [['telegram:-100', 'matrix:!ok:x'], 0]]) {
+        const f = fakes(); await seen(f); await geplant(f, { targets: ziele }); f.step(61000);
+        let frei; f.fault.hang = new Promise(r => { frei = r; });
+        const lauf = f.R.tick(); await settle(); await settle();
+        const kopie = fs.readFileSync(f.file, 'utf8');   // Stand beim „Absturz“: GhostChat unterwegs
+        f.fault.hang = null; frei(); await lauf; await new Promise(r => setTimeout(r, 1100));
+        fs.writeFileSync(f.file, kopie);
+        const R = f.again(), tg = f.sent().length, mxn = f.mxSent.length;
+        await jetzt(R, JSON.parse(kopie).sched[0].id);
+        assert.deepStrictEqual([f.sent().length - tg, f.mxSent.length - mxn], [rest, 0]);
+        assert.match((await R.handle({ op: 'sched' }, 'o')).sched[0].error, /unklar/, 'der Hinweis bleibt stehen');
+    }
+});
+
+test('Teilfehler: ein zweites „jetzt“ während der Fehleranzeige sendet die erledigten Ziele nicht nochmal', async () => {
+    const f = fakes(); await seen(f); await geplant(f, { targets: zwei });
+    f.fault.matrix = true; const id = f.R._data().sched[0].id, info = f.MX.admin.info;
+    f.MX.admin.info = async k => { await new Promise(r => setTimeout(r, 80)); return info(k); };
+    f.step(70000);   // Raum-Zwischenspeicher abgelaufen: die Fehleranzeige fragt langsam nach
+    const p = jetzt(f.R, id); await new Promise(r => setTimeout(r, 40));
+    const q = jetzt(f.R, id); await f.R.tick(); await Promise.all([p, q]);
+    assert.strictEqual(f.sent().length, 1);
+});
+
+test('kaputte oder falsch aufgebaute Raumdaten verhindern den Start nicht; 18+-Merkliste liegt getrennt, beschädigt = keine Telegram-Gruppen', async () => {
+    for (const inhalt of ['{kaputt', '{"adultIds":null}', '{"sched":null}', '{"reminders":{}}', '{"rooms":{"x":1},"sched":[null]}', '[]', 'null', '{"modlog":[],"unmutes":5}']) {
+        const f = fakes(); fs.writeFileSync(f.file, inhalt);
+        const R = f.again(); await R.tick(); assert.ok(await R.handle({ op: 'home' }, 'o'), inhalt);
+    }
+    const f = fakes(); fs.writeFileSync(f.file, '{"adultIds":["-555"],"chats":{}}');
+    assert.deepStrictEqual(f.again()._adult(), ['-555']); assert.deepStrictEqual(JSON.parse(fs.readFileSync(merk(f))), ['-555'], 'übernommen');
+    fs.writeFileSync(f.file, '{kaputt'); assert.deepStrictEqual(f.again()._adult(), ['-555'], 'überlebt kaputte Raumdaten');
+    fs.writeFileSync(merk(f), '{"nein":1}');
+    const R = f.again(); await seen(f);
+    const h = await R.handle({ op: 'home' }, 'o');
+    assert.deepStrictEqual(h.rooms.telegram, []); assert.ok(h.warnings.some(w => /18\+-Merkliste/.test(w)));
+    f.calls.length = 0;
+    assert.strictEqual((await R.handle({ op: 'send', targets: ['telegram:-100'], text: 'x' }, 'o')).results[0].ok, false);
+    assert.strictEqual(f.sent().length, 0);
+    assert.strictEqual(fs.readFileSync(merk(f), 'utf8'), '{"nein":1}', 'nicht überschrieben');
+});
+
+test('18+-Gruppe: Bot raus und wieder rein – Befehle bleiben; wirklich draußen – nach 30 Tagen weg', async () => {
+    const f = fakes(); f.PL.admin.setCmd('telegram:-200', 'info', 'hallo');
+    const mc = status => f.TG._t.handle([{ update_id: 2, my_chat_member: { chat: f.chats['-200'], new_chat_member: { status } } }]);
+    await mc('left'); await mc('member'); f.step(31 * 86400000); await f.R.tick();
+    assert.deepStrictEqual(f.PL.admin.get('telegram:-200').cmds, { info: 'hallo' });
+    await f.msg('-200', { left_chat_member: { id: 99 } }); await mc('kicked'); f.step(31 * 86400000); await f.R.tick();
+    assert.deepStrictEqual(f.PL.admin.get('telegram:-200').cmds, {});
+});
+
+test('normale Gruppe wird Supergruppe: Geplantes geht weiter; 18+ bleibt in jeder Reihenfolge verborgen', async () => {
+    const f = fakes(); await seen(f); await geplant(f, { targets: ['telegram:-100'] });
+    f.chats['-1007'] = { id: -1007, type: 'supergroup', title: 'Testgruppe' };
+    await f.msg({ id: -100, type: 'group', title: 'Testgruppe' }, { migrate_to_chat_id: -1007 });
+    f.step(61000); await f.R.tick();
+    assert.deepStrictEqual([f.sent().map(x => x.chat_id), f.R._data().sched], [[-1007], []]);
+    for (const order of [['to', 'from'], ['from', 'to']]) {
+        const g = fakes(); await seen(g); g.chats['-1009'] = { id: -1009, type: 'supergroup', title: 'Geheimrunde' };
+        for (const s of order) await (s === 'to' ? g.msg('-200', { migrate_to_chat_id: -1009 }) : g.msg('-1009', { migrate_from_chat_id: -200 }));
+        assert.deepStrictEqual((await g.R.handle({ op: 'home' }, 'o')).rooms.telegram.map(r => r.title), ['Testgruppe'], order.join());
+    }
+});
+
+test('Zeitlimit ohne Antwort gilt als unklar: kein Wiederholen bei Nachricht, Umfrage und Erinnerung', async () => {
+    const f = fakes(); await seen(f);
+    f.fault.tg = 'sendMessage';
+    assert.match((await f.R.handle({ op: 'send', targets: ['telegram:-100'], text: 'x' }, 'o')).results[0].error, /unklar/);
+    await geplant(f, { targets: ['telegram:-100'] }); f.step(61000); await f.R.tick();
+    assert.deepStrictEqual([f.R._data().sched[0].targets, f.R._data().sched[0].errors[0].unclear], [[], true]);
+    f.fault.tg = 'sendPoll';
+    await f.R.handle({ op: 'poll', targets: ['telegram:-100'], question: 'q', options: ['a', 'b'], at: f.now() + 60000 }, 'o'); f.step(61000); await f.R.tick();
+    assert.deepStrictEqual(f.R._data().sched.at(-1).targets, []);
+    f.fault.tg = 'sendMessage';
+    await f.msg('-100', { text: '/erinnere 1m Tee' }); await settle();
+    f.step(2 * 60000); await f.R.tick(); assert.strictEqual(f.R._data().reminders.length, 0, 'nicht erneut');
+    f.fault.tg = ''; f.fault.mxTimeout = true;
+    await f.PL.dispatch({ platform: 'matrix', room: 'matrix:!ok:x', user: { id: '@a:x', name: 'a' }, prefix: '!' }, 'erinnere', '1m Tee');
+    f.step(2 * 60000); await f.R.tick(); await f.R.tick();
+    assert.deepStrictEqual([f.R._data().reminders.length, f.mxSent.filter(x => x[0] === 'versucht').length], [0, 1]);
 });
