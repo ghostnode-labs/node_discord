@@ -14,7 +14,7 @@ Your **GhostID** is your permanent account number across GhostNode services.
 
 Run `node scripts/export-commands.js` offline to rebuild [the public slash command list](docs/commands.json). It includes built-in commands and their Discord options. Server-specific commands are excluded.
 
-Files: `bot.js` (gateway, REST, VRC Nexus commands), `features.js` (community features), `server.js` (server management in the dashboard), `siteapi.js` (signed calls to and from the website), `website.js` (functions of the former website bot), `adult.js` (🔞 ***), `music.js` (music via Lavalink), `vorlesen.js` (read-aloud translator), `extras.js` (info, reminders, suggestions, starboard, temp voice, fun), `clubs.js` (VRC Nexus club sync), `store.js` (storage), `dashboard.js` + `dashboard.html` (web dashboard), `test/` (`npm test`, no dependencies).
+Files: `bot.js` (gateway, REST, VRC Nexus commands), `features.js` (community features), `server.js` (server management in the dashboard), `siteapi.js` (signed calls to and from the website), `website.js` (functions of the former website bot), `adult.js` (🔞 ***), `music.js` (music via Lavalink), `vorlesen.js` (read-aloud translator), `netsafe.js` (checks for foreign addresses), `relay.js` (fetches own radio links), `localaudio.js` (shared 127.0.0.1 audio server), `extras.js` (info, reminders, suggestions, starboard, temp voice, fun), `clubs.js` (VRC Nexus club sync), `store.js` (storage), `dashboard.js` + `dashboard.html` (web dashboard), `test/` (`npm test`, no dependencies).
 
 | Area | Commands / behaviour |
 |---|---|
@@ -34,7 +34,7 @@ Files: `bot.js` (gateway, REST, VRC Nexus commands), `features.js` (community fe
 | 📜 Logs | joins/leaves, deleted and edited messages |
 | 🏠 Nexus clubs | `/club verbinden <club> <channel> [role] [reminder]` – posts new public events of a VRC Nexus club, a reminder before the start (5 min – 1 day) and cancellations; `/club liste`, `/club jetzt`, `/club trennen`. Up to 5 clubs per server, read-only feed `nexusclubs.php?discord=<club>` (members-only events are never posted), polled every 10 min and every minute shortly before an event. Already planned events are not reposted when connecting. |
 | 🥽 VRC Nexus | `/status`, `/release`, `/poster`, `/marktplatz`, `/puls`, automatic release posts |
-| 🎵 Music | `/play <title or link>` (YouTube, SoundCloud, Bandcamp, Twitch, Vimeo, radio/HTTP streams, playlists up to 200 tracks) · `/musik jetzt, warteschlange, pause, skip, stopp, lautstaerke, wiederholen, mischen, entfernen, springen, effekt, verlassen` · "now playing" message with buttons (pause, skip, stop, loop, shuffle, volume, queue) · effects: bass boost, nightcore, vaporwave, 8D, karaoke, slow · optional DJ role, music text channel, default volume, 24/7 mode · leaves by itself after 2 min alone / 3 min idle · live control in the dashboard |
+| 🎵 Music | `/play <title or link>` (YouTube, SoundCloud, Bandcamp, Twitch, Vimeo, radio/HTTP streams without HLS, playlists up to 200 tracks) · `/musik jetzt, warteschlange, pause, skip, stopp, lautstaerke, wiederholen, mischen, entfernen, springen, effekt, verlassen` · "now playing" message with buttons (pause, skip, stop, loop, shuffle, volume, queue) · effects: bass boost, nightcore, vaporwave, 8D, karaoke, slow · optional DJ role, music text channel, default volume, 24/7 mode · leaves by itself after 2 min alone / 3 min idle · live control in the dashboard |
 | 🗣 Read aloud | `/ttts de-en` reads your own text messages, translated, in your voice channel until `/ttts aus` · `/vorlesen text sprachen` for a single text · off by default per server – see *Read-aloud translator* |
 | 💡 Suggestions | `/vorschlag` – 👍/👎 voting (changeable), team accepts/rejects, optional suggestion channel |
 | ⭐ Starboard | messages with N× ⭐ (configurable emoji/threshold) are reposted to a hall-of-fame channel, count kept up to date |
@@ -185,8 +185,11 @@ The image is Node.js 22, and no npm packages are installed. The console shows `W
   - *no "Manage Server" right* → you need "Manage Server", "Administrator" or be the owner.
   After inviting the bot or changing roles, click **⟳ Server neu prüfen** – no new sign-in needed.
 
-### New in 2.23.0 – read-aloud for someone else
+### New in 2.23.0 – read-aloud for someone else, own links fetched by the bot
 - `/ttts de-en @person`: marks a person in your voice channel. The bot posts a notice in the voice channel's text chat; reading starts with the first message the person writes there after the notice, and only messages from that chat are read. "Nein" or `/ttts aus` ends it and blocks new marks for 6 hours.
+- Links you enter yourself (web radio, single audio files) are no longer opened by the music service. The bot fetches the audio itself and hands it to Lavalink over `127.0.0.1`: the name is resolved and every address checked before each request, the checked address is used for the connection, HTTPS certificates are verified and every redirect is checked again (at most 5).
+- Only audio and video are passed on; answers that turn out to be a playlist are rejected. Simple M3U and PLS station lists still work (their first station is used). **HLS stations (m3u8) are no longer supported** – use the station's direct MP3, AAC or Ogg link.
+- At most 4 such streams per server and 24 in total. Own links need Lavalink on the same host as the bot. YouTube, SoundCloud, Bandcamp, Twitch and Vimeo work as before; the queue and the "now playing" message keep showing your original link.
 
 ### New in 2.22.0 – read-aloud translator
 - `/ttts` and `/vorlesen`: text messages translated and read out in the voice channel, with the server's own translator and speech service; per-server switch in the dashboard (off by default).

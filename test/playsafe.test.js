@@ -53,12 +53,14 @@ test('Zieladresse: Weiterleitungen und Sender-Listen einzeln geprüft', async ()
     assert.ok(!n.gefragt.some(u => /127\.|10\.0|169\.|intern/.test(u)), 'interne Ziele nie abgerufen');
 });
 
+/** freie Links: Lavalink bekommt nur http://127.0.0.1:…/r/<Token> – hier zurück auf die geprüfte Endadresse übersetzt */
+const hinter = (M, id) => { const m = /^http:\/\/127\.0\.0\.1:\d+\/r\/([0-9a-f]{64})$/.exec(id); if (!m) return id; const e = M._test.relay.info(m[1]); assert.ok(e, 'Weiterreichung bekannt'); return e.url; };
 /** Bot ohne echtes Lavalink: fetch ist eine Attrappe */
 async function bot(seiten, laden, f) {
     const alt = global.fetch, ids = [], logs = [], patches = []; const n = netz(seiten);
     global.fetch = async (u, o) => {
         const x = new URL(u), a = (j, s = 200) => ({ ok: s < 400, status: s, json: async () => j });
-        if (x.pathname === '/v4/loadtracks') { const id = x.searchParams.get('identifier'); ids.push(id); const r = laden(id); return r.status ? a(r.body, r.status) : a(r); }
+        if (x.pathname === '/v4/loadtracks') { const roh = x.searchParams.get('identifier'), id = hinter(M, roh); ids.push(id); if (/^https?:/.test(id) && !/youtu|soundcloud|bandcamp|twitch|vimeo/.test(id)) assert.notStrictEqual(roh, id, 'freie Links nie direkt'); const r = laden(id); return r.status ? a(r.body, r.status) : a(r); }
         if (o.method === 'PATCH') patches.push(JSON.parse(o.body));
         return a({});
     };
@@ -95,10 +97,11 @@ test('Musik: Lavalink bekommt die geprüfte Endadresse; bekannte Dienste unverä
     });
 });
 
-test('Musik: Ergebnis von Lavalink mit interner Adresse wird verworfen; vor dem Abspielen neu geprüft', async () => {
+test('Musik: interne Angaben von Lavalink werden nie übernommen; vor dem Abspielen neu geprüft', async () => {
     const seiten = { 'http://radio.example/liste': [200, {}, 'ID3'], 'http://zwei.example/1': [200, {}, 'ID3'], 'http://radio.example/2': [200, {}, 'ID3'] };
     await bot(seiten, id => (/liste/.test(id) ? titel('http://127.0.0.1:2333/geheim') : titel(id, 'http', id.slice(-1))), async ({ M, it, patches }) => {
-        assert.match(await fehler(M.H.play(it, { suche: 'http://radio.example/liste' })), /lässt sich nicht abspielen/);
+        const x = await M._test.resolve('http://radio.example/liste', '7', 'G');   // was Lavalink meldet, wird bei freien Links nie angezeigt
+        assert.strictEqual(x.tracks[0].uri, 'http://radio.example/liste');
         await M.H.play(it, { suche: 'http://radio.example/2' }); await M.H.play(it, { suche: 'http://zwei.example/1' }); await M.H.play(it, { suche: 'http://radio.example/2' });
         const alt = DNS['zwei.example']; DNS['zwei.example'] = ['127.0.0.1'];
         try { await M._test.onLL({ op: 'event', type: 'TrackEndEvent', guildId: 'G', reason: 'finished' }); } finally { DNS['zwei.example'] = alt; }
@@ -186,7 +189,7 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
 /** Bot mit steuerbarer Prüfung: N.warte (ms), N.fehler (Liste von Fehlern, dann ok) */
 async function botN(f) {
     const N = { warte: 0, fehler: [], offen: 0, hoch: 0 }, patches = [], sent = [], alt = global.fetch; let M;
-    global.fetch = async (u, o) => { const x = new URL(u); if (x.pathname === '/v4/loadtracks') { const id = x.searchParams.get('identifier'); return { ok: true, status: 200, json: async () => titel(id, /youtu/.test(id) ? 'youtube' : 'http', id.slice(-1)) }; } if (o.method === 'PATCH') patches.push(JSON.parse(o.body)); return { ok: true, status: 200, json: async () => ({}) }; };
+    global.fetch = async (u, o) => { const x = new URL(u); if (x.pathname === '/v4/loadtracks') { const id = hinter(M, x.searchParams.get('identifier')); return { ok: true, status: 200, json: async () => titel(id, /youtu/.test(id) ? 'youtube' : 'http', id.slice(-1)) }; } if (o.method === 'PATCH') patches.push(JSON.parse(o.body)); return { ok: true, status: 200, json: async () => ({}) }; };
     const check = async () => { await pause(N.warte); const e = N.fehler.shift(); if (e) throw e; };
     const target = async u => { N.offen++; N.hoch = Math.max(N.hoch, N.offen); try { await pause(N.warte); return u; } finally { N.offen--; } };
     M = music.create({ rest: async (m, r, b) => { sent.push(b); return { id: '1' }; }, log: () => {}, store: new Store(fs.mkdtempSync(path.join(os.tmpdir(), 'gn-pn-'))), botId: () => '42', url: 'http://127.0.0.1:1', password: 'pw', netsafe: { target, check },

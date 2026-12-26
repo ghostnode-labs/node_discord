@@ -12,10 +12,10 @@
  *  Einstellung des Servers (d.tts); wer es eingeschaltet hat, weiß nur der laufende Bot.
  *  Die Funktion ist jugendfrei: altersbeschränkte Kanäle (Text und Sprache) sind immer ausgeschlossen.
  *
- * core = { rest, log, store, music, botId(), contentIntent(), automodWhy(gid, text, roles), translateUrl, translateKey, ttsUrl, ttsKey, now? }
+ * core = { rest, log, store, music, botId(), contentIntent(), automodWhy(gid, text, roles), translateUrl, translateKey, ttsUrl, ttsKey, audioServer?, now? }
  */
-const http = require('http');
 const crypto = require('crypto');
+const localaudio = require('./localaudio');
 
 const COLOR = 0x38d5e6;
 const ADMIN = 1n << 3n, SEND_MESSAGES = 1n << 11n, MUTE_MEMBERS = 1n << 22n;
@@ -103,7 +103,8 @@ function create(core) {
     const deleted = new Map(); // Nachrichten-ID → Zeit (gelöscht, während sie noch nicht in der Warteschlange war)
     const chCache = new Map();
     const markTimes = new Map(), noticed = new Map(), refused = new Map();   // guildId:userId → Zeit: hat vorgemerkt, wurde angesprochen, „Nein“
-    let langCache = null, server = null, serverReady = null;
+    let langCache = null;
+    const local = core.audioServer || localaudio.create();   // gemeinsam mit relay.js (bot.js)
     const audio = new Map();   // Token → { buf, uses, timer }
 
     const guild = gid => { if (!G.has(gid)) G.set(gid, { gid, people: new Map(), queue: [], cur: null, running: false, marks: new Map(), speaker: '', times: [], userTimes: new Map() }); return G.get(gid); };
@@ -322,16 +323,8 @@ function create(core) {
         res.writeHead(code, head);
         res.end(req.method === 'HEAD' ? undefined : Buffer.from(a.buf.subarray(from, to + 1)));   // Kopie: das Original wird danach überschrieben
     }
-    function listen() {
-        if (!serverReady) {
-            serverReady = new Promise((ok, bad) => {
-                server = http.createServer(serve);
-                server.on('error', e => { serverReady = null; bad(e); });
-                server.listen(0, '127.0.0.1', () => { if (server.unref) server.unref(); ok(server.address().port); });
-            });
-        }
-        return serverReady;
-    }
+    local.route('/v/', serve);
+    const listen = () => local.listen();
     function publish(buf) {
         const token = crypto.randomBytes(32).toString('hex');
         const timer = setTimeout(() => unpublish(token), AUDIO_TTL); if (timer.unref) timer.unref();
@@ -574,7 +567,7 @@ function create(core) {
         if (!c.on) stopGuild(gid);
         return c;
     }
-    function stop() { for (const t of [...audio.keys()]) unpublish(t); if (server) server.close(); server = null; serverReady = null; }
+    function stop() { for (const t of [...audio.keys()]) unpublish(t); if (!core.audioServer) local.close(); }
 
     return { COMMANDS, H, EPH, autocomplete, onComponent, onGuild, onVoiceState, onMessage, onDelete, onUpdate, onMemberUpdate, status, saveSettings, stop,
         _test: { guild, available, pairs, listen, publish, unpublish, audio } };

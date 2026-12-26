@@ -20,7 +20,7 @@ function fakeLavalink() {
             if (id.startsWith('https://rr.googlevideo.test/')) return json(s, { loadType: 'track', data: { encoded: 'YT1', info: { title: 'videoplayback', author: 'unknown', length: 180000, uri: id, isSeekable: true, isStream: false, sourceName: 'http' } } });
             if (id.startsWith('scsearch:') && id.includes('Lofi Beats')) return json(s, { loadType: 'search', data: [{ encoded: 'SC1', info: { title: 'Lofi Beats (SC)', author: 'Chill', length: 180000, uri: 'https://sc/1', isSeekable: true, isStream: false, sourceName: 'soundcloud' } }] });
             const key = Object.keys(tracks).find(k => id.endsWith(':' + k));
-            if (id.startsWith('https://list')) return json(s, { loadType: 'playlist', data: { info: { name: 'Mix' }, tracks: [tracks.lofi, tracks.rock] } });
+            if (id.includes('list=mix')) return json(s, { loadType: 'playlist', data: { info: { name: 'Mix' }, tracks: [tracks.lofi, tracks.rock] } });
             return json(s, key ? { loadType: 'search', data: [tracks[key]] } : { loadType: 'empty', data: {} });
         }
         if (q.method === 'DELETE') { s.writeHead(204); return s.end(); }
@@ -108,7 +108,7 @@ test('Musik: Sprachkanal → Lavalink, Warteschlange, Titelwechsel, DJ-Rolle, Kn
         assert.ok(patches().some(p => p.filters && p.filters.timescale && p.filters.timescale.speed === 1.2));
         const st = M.status('G'); assert.strictEqual(st.current.title, 'Lofi Beats'); assert.strictEqual(st.volume, 120); assert.strictEqual(st.channel, 'V');
         // Playlist
-        r = await M.H.play(dj, { suche: 'https://list.example/mix' }); assert.match(r.embeds[0].description, /Playlist \*\*Mix\*\*: 2 Titel/);
+        r = await M.H.play(dj, { suche: 'https://www.youtube.com/playlist?list=mix' }); assert.match(r.embeds[0].description, /Playlist \*\*Mix\*\*: 2 Titel/);
         assert.strictEqual(M.status('G').total, 2);
         // Verlassen
         r = await M.H.musik(dj, {}, null, 'verlassen'); assert.match(r.content, /Tschüss/);

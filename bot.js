@@ -86,12 +86,13 @@ const C = require('./clubs').create({ rest: (...a) => rest(...a), log: (...a) =>
 COMMANDS.push(...C.COMMANDS); Object.assign(F.H, C.H); F.EPH.add('club');
 // Musik über Lavalink (eigener Dienst; ohne LAVALINK_URL/LAVALINK_PASSWORD sagen die Befehle, dass Musik nicht eingerichtet ist)
 let GW = null;
-const M = require('./music').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, botId: () => BOT_ID,
+const AUDIO = require('./localaudio').create();   // nur 127.0.0.1: Ansagen (vorlesen.js) und Weiterreichung freier Links (relay.js)
+const M = require('./music').create({ audioServer: AUDIO, rest: (...a) => rest(...a), log: (...a) => log(...a), store, botId: () => BOT_ID,
     url: env('LAVALINK_URL'), password: env('LAVALINK_PASSWORD'), search: env('MUSIC_SEARCH', 'ytsearch'), ytdlpBin: env('YTDLP'), ytdlpCookies: env('YTDLP_COOKIES'),
     voice: (gid, ch) => { if (GW) GW.send(4, { guild_id: gid, channel_id: ch, self_mute: false, self_deaf: true }); } });
 COMMANDS.push(...M.COMMANDS); Object.assign(F.H, M.H); for (const n of M.EPH) F.EPH.add(n);
 // Vorlese-Übersetzer (vorlesen.js): eigener LibreTranslate und eigener Sprach-Dienst nur auf diesem Server; ohne sie sagen die Befehle, was fehlt
-const T = require('./vorlesen').create({ rest: (...a) => rest(...a), log: (...a) => log(...a), store, music: M, botId: () => BOT_ID, now: () => Date.now(),
+const T = require('./vorlesen').create({ audioServer: AUDIO, rest: (...a) => rest(...a), log: (...a) => log(...a), store, music: M, botId: () => BOT_ID, now: () => Date.now(),
     contentIntent: () => !!(INTENTS & I.CONTENT), automodWhy: (g, t, r) => F.automodWhy(g, t, r),
     translateUrl: env('LIBRETRANSLATE_URL'), translateKey: env('LIBRETRANSLATE_KEY'), ttsUrl: env('TTS_URL'), ttsKey: env('TTS_KEY') });
 COMMANDS.push(...T.COMMANDS); Object.assign(F.H, T.H); for (const n of T.EPH) F.EPH.add(n);
@@ -437,7 +438,7 @@ async function start() {
         http.createServer((q, s) => { if (q.url === '/health' || q.url.startsWith('/health?')) { s.writeHead(200, { 'Content-Type': 'application/json' }); return s.end(JSON.stringify({ ok: gw.ready, service: 'ghostnode-discord-bot', version: require('./package.json').version, uptime_s: Math.round((Date.now() - gw.started) / 1000), connected_s: gw.ready ? Math.round((Date.now() - gw.readyAt) / 1000) : 0, reconnects: gw.closes, last_close: gw.lastClose, privileged_intents: !!(INTENTS & I.CONTENT), music: M.health(), servers: botGuilds().length, platforms: Object.fromEntries(Object.entries(platformStatus()).map(([k, v]) => [k, v.state])) })); }
             dash.handle(q, s).catch(e => { log('Dashboard:', e.message); try { s.writeHead(500); s.end(); } catch (x) { /* schon gesendet */ } }); }).listen(...listenArgs(port), () => log('Web-Dashboard und /health auf Port', port));
     }
-    const bye = () => { gw.stop(); T.stop(); MX.stop(); TG.stop(); PL.flush(); store.flushAll(); process.exit(0); };
+    const bye = () => { gw.stop(); T.stop(); M.stop(); AUDIO.close(); MX.stop(); TG.stop(); PL.flush(); store.flushAll(); process.exit(0); };
     process.on('SIGTERM', bye); process.on('SIGINT', bye);
     return gw;
 }
