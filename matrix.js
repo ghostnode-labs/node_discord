@@ -115,7 +115,7 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
             if (!Array.isArray(all)) return false;
             const get = t => all.find(e => e && e.type === t && e.state_key === '');
             const ce = get('m.room.create'), cc = (ce && ce.content) || {};
-            if (ce && String(cc.room_version || '') === '12' && (ce.sender === user || (Array.isArray(cc.additional_creators) && cc.additional_creators.includes(user)))) return true;
+            if (ce && Number(cc.room_version) >= 12 && (ce.sender === user || (Array.isArray(cc.additional_creators) && cc.additional_creators.includes(user)))) return true;
             const p = (get('m.room.power_levels') || {}).content; if (!p || typeof p !== 'object') return false;
             const u = p.users && typeof p.users === 'object' && Object.prototype.hasOwnProperty.call(p.users, user) ? p.users[user] : p.users_default;
             const lv = Number(u === undefined ? 0 : u);
@@ -123,16 +123,28 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
         } catch (e) { return false; }
     }
     /** AutoMod und „zuletzt gesehen“; true = gelöscht. Nichts vom Inhalt wird gespeichert. */
+    const wanted = () => !!(hooks.wanted && hooks.wanted());
+    /** Inhalt ohne den Zitat-Rückfall einer Antwort (body „> <@wer> …“ und <mx-reply>), damit fremder Text nicht als eigener zählt */
+    function own(c) {
+        if (!(c['m.relates_to'] && c['m.relates_to']['m.in_reply_to'])) return c;
+        let body = String(c.body || '');
+        if (/^> <@[^>\n]+>|^> \* <@[^>\n]+>/.test(body)) { const lines = body.split('\n'); let i = 0; while (i < lines.length && lines[i].startsWith('>')) i++; body = lines.slice(i).join('\n').replace(/^\n+/, ''); }
+        return Object.assign({}, c, { body, formatted_body: String(c.formatted_body || '').replace(/<mx-reply>[\s\S]*?<\/mx-reply>/i, '') });
+    }
+    /** sichtbarer Text der formatierten Fassung (Clients zeigen sie statt body) */
+    const visible = h => String(h || '').replace(/<(br|\/p|\/div|\/li|\/h\d|\/blockquote)[^>]*>/gi, ' ').replace(/<[^>]*>/g, '')
+        .replace(/&#x([0-9a-f]+);/gi, (m, x) => String.fromCodePoint(Math.min(parseInt(x, 16), 0x10ffff))).replace(/&#(\d+);/g, (m, x) => String.fromCodePoint(Math.min(Number(x), 0x10ffff)))
+        .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
     async function screen(roomId, ev) {
-        if (!hooks.message || ev.sender === me || !ev.sender || (ev.origin_server_ts && clock() - ev.origin_server_ts > MAX_AGE)) return false;
+        if (!hooks.message || !wanted() || ev.sender === me || !ev.sender || (ev.origin_server_ts && clock() - ev.origin_server_ts > MAX_AGE)) return false;
         let c = ev.content || {};
         const edited = !!(c['m.relates_to'] && c['m.relates_to'].rel_type === 'm.replace');
-        if (edited && c['m.new_content']) c = c['m.new_content'];
+        if (edited && c['m.new_content']) c = c['m.new_content']; else c = own(c);
         const links = [...String(c.formatted_body || '').matchAll(/href\s*=\s*["']([^"']+)["']/gi)].map(x => x[1]).filter(u => /^https?:/i.test(u) && !/^https:\/\/matrix\.to\//i.test(u));
-        return !!(await hooks.message(roomId, { id: ev.event_id, edited, user: { id: ev.sender, name: String(ev.sender).replace(/^@/, '').split(':')[0] }, text: String(c.body || ''), links }));
+        return !!(await hooks.message(roomId, { id: ev.event_id, edited, user: { id: ev.sender, name: String(ev.sender).replace(/^@/, '').split(':')[0] }, text: String(c.body || ''), html: visible(c.formatted_body), links }));
     }
     async function onMessage(roomId, ev) {
-        const c = ev.content || {};
+        const c = own(ev.content || {});
         if (ev.sender === me || !ev.sender || ev.type !== 'm.room.message') return;
         if (!['m.text', 'm.emote'].includes(c.msgtype) || typeof c.body !== 'string') return;
         if (c['m.relates_to'] && c['m.relates_to'].rel_type === 'm.replace') return;
@@ -141,7 +153,8 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
         if (!m || !platform.knows(roomKey(roomId), m[1])) return;
         if (!(await vet(roomId)).ok) return;   // 🔞 / verschlüsselt / Webseite: bevor irgendetwas berechnet wird
         const user = { id: ev.sender, name: String(ev.sender).replace(/^@/, '').split(':')[0] };
-        const parent = c['m.relates_to'] && c['m.relates_to']['m.in_reply_to'] && c['m.relates_to']['m.in_reply_to'].event_id;
+        const rel = c['m.relates_to'] || {};   // in Threads verweist der Rückfall nur auf die letzte Nachricht: keine echte Antwort
+        const parent = rel.is_falling_back !== true && rel['m.in_reply_to'] && rel['m.in_reply_to'].event_id;
         const reply = async () => {
             if (!parent) return null;
             const e = await hs('GET', '/rooms/' + rid(roomId) + '/event/' + encodeURIComponent(parent));
@@ -201,7 +214,7 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
                     continue;
                 }
                 if (e.type !== 'm.room.message') continue;
-                hook('seen', id);
+                if (wanted()) vet(id).then(v => { if (v.ok) hook('seen', id); }).catch(() => {});   // erst nach der Freigabe merken
                 if (active >= 8) { log('GhostChat: zu viele Befehle gleichzeitig – übersprungen'); continue; }
                 active++; screen(id, e).then(gone => (gone ? null : onMessage(id, e))).catch(er => log('GhostChat: Befehl:', er.message)).finally(() => { active--; });
             }
@@ -257,7 +270,7 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
         if (!Array.isArray(all)) throw new Error('Raum-Zustand nicht lesbar.');
         const get = t => all.find(e => e && e.type === t && e.state_key === '');
         const ce = get('m.room.create'), cc = (ce && ce.content) || {}, p = Object.assign({}, (get('m.room.power_levels') || {}).content);
-        const creators = ce && String(cc.room_version || '') === '12' ? [ce.sender].concat(Array.isArray(cc.additional_creators) ? cc.additional_creators : []) : [];
+        const creators = ce && Number(cc.room_version) >= 12 ? [ce.sender].concat(Array.isArray(cc.additional_creators) ? cc.additional_creators : []) : [];
         const num = (v, d) => (v === undefined || !Number.isFinite(Number(v)) ? d : Number(v));
         const users = p.users && typeof p.users === 'object' ? p.users : {};
         const of = u => (creators.includes(u) ? Infinity : num(Object.prototype.hasOwnProperty.call(users, u) ? users[u] : undefined, num(p.users_default, 0)));
@@ -278,6 +291,10 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
             return v.ok ? { ok: true, room: roomId } : { ok: false, error: v.reason === '🔞-Raum' ? 'Unbekannter Raum' : 'Nicht freigegeben (' + v.reason + ')' };
         },
         levels, setLevel,
+        async membership(roomId, uid) {
+            try { const m = await hs('GET', '/rooms/' + rid(roomId) + '/state/m.room.member/' + encodeURIComponent(uid)); return String((m && m.membership) || ''); }
+            catch (e) { if (e.status === 404) return ''; throw e; }
+        },
         botId: () => me,
         async members(roomId) { const m = await hs('GET', '/rooms/' + rid(roomId) + '/joined_members'); return Object.entries((m && m.joined) || {}).map(([id, x]) => ({ id, name: String((x && x.display_name) || id.replace(/^@/, '').split(':')[0]).slice(0, 60) })); },
         kick: (roomId, uid, reason) => post(roomId, 'kick', uid, reason),

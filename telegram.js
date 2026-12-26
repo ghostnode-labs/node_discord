@@ -38,7 +38,14 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
     }
     const group = chat => !!chat && (chat.type === 'group' || chat.type === 'supergroup');
     const hook = (name, ...a) => { try { if (hooks[name]) hooks[name](...a); } catch (e) { log('Telegram: Verwaltung:', e.message); } };
-    function track(m) {
+    const wanted = () => !!(hooks.wanted && hooks.wanted());
+    /** Gruppe erst merken (Titel, letzter Kontakt, Beitritte), wenn die Freigabe steht – ohne sie dabei zu verlassen */
+    async function remember(chat, neu) {
+        if (!wanted() || !(await chatOk(chat, { quiet: true })).ok) return;
+        hook('seen', chat);
+        if (neu && neu.length) hook('joined', String(chat.id), neu);
+    }
+    async function track(m) {
         const chat = m && m.chat;
         if (!group(chat)) return;
         const secret = adultChat(chat);   // vor der Umwandlung prüfen: sonst ginge die Eigenschaft mit der alten ID verloren
@@ -47,17 +54,16 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
             const both = secret || adultChat({ id: moved[0], type: 'group' });
             if (both) { hook('mark', moved[0]); hook('mark', moved[1]); }
             hook('moved', moved[0], moved[1]);
-            if (both) { hook('hide', moved[1]); hook('here', moved[1]); }
-            else hook('seen', m.migrate_to_chat_id ? Object.assign({}, chat, { id: Number(moved[1]), type: 'supergroup' }) : chat);   // die neue Gruppe gleich kennen
-            return;
+            hook('here', moved[1]);
+            if (both) return hook('hide', moved[1]);
+            return remember(m.migrate_to_chat_id ? Object.assign({}, chat, { id: Number(moved[1]), type: 'supergroup' }) : chat);   // die neue Gruppe gleich kennen
         }
         if (m.left_chat_member && botId && m.left_chat_member.id === botId) return hook('gone', String(chat.id));
-        if (secret) { hook('hide', String(chat.id)); return hook('here', String(chat.id)); }   // verborgen, aber der Bot ist drin
-        hook('seen', chat);
+        hook('here', String(chat.id));
+        if (secret) return hook('hide', String(chat.id));   // verborgen, aber der Bot ist drin
         const neu = (Array.isArray(m.new_chat_members) ? m.new_chat_members : []).filter(u => u && !u.is_bot);
-        if (neu.length && !(m.date && clock() - m.date * 1000 > MAX_AGE)) hook('joined', String(chat.id), neu.map(u => ({ id: String(u.id), name: u.first_name || u.username || 'neu' })));
+        return remember(chat, m.date && clock() - m.date * 1000 > MAX_AGE ? [] : neu.map(u => ({ id: String(u.id), name: u.first_name || u.username || 'neu' })));
     }
-
     async function call(method, params, o = {}) {
         let r;
         try { r = await f(api + '/bot' + token + '/' + method, { method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json', 'User-Agent': 'ghostnode-bot' }, body: JSON.stringify(params || {}), signal: AbortSignal.timeout(o.timeout || 15000) }); }
@@ -73,11 +79,12 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
     }
 
     /** darf der Bot in diesem Chat antworten? Direktnachricht: ja; Gruppe: Webseite muss „allowed: true“ sagen */
-    async function chatOk(chat) {
+    async function chatOk(chat, o = {}) {   // quiet: nur fragen, nicht verlassen (das bleibt wie bisher dem ersten Befehl vorbehalten)
         if (chat.type === 'private') return { ok: true };
         if (chat.type !== 'group' && chat.type !== 'supergroup') return { ok: false, reason: 'Kanal/unbekannter Chat' };
         const key = String(chat.id), c = cache.get(key);
-        if (c && c.until > clock()) return c;
+        const leave = async x => { if (!x.definitive || x.left || o.quiet) return; x.left = true; log('Telegram: Gruppe verlassen (' + x.reason + ')'); await call('leaveChat', { chat_id: chat.id }).catch(e => log('Telegram: Verlassen fehlgeschlagen:', e.message)); };
+        if (c && c.until > clock()) { await leave(c); return c; }
         let v;
         if (allowed.length && !(allowed.includes(key) || (chat.username && allowed.includes('@' + String(chat.username).toLowerCase())))) v = { ok: false, reason: 'nicht in TELEGRAM_ALLOWED_CHATS' };
         else if (!site) v = { ok: false, reason: 'Webseiten-Verbindung nicht eingerichtet (BOT_SSO_SECRET)' };
@@ -91,7 +98,8 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
         }
         v.until = clock() + (v.ok ? TTL.ok : v.definitive ? TTL.no : TTL.unknown);
         cache.set(key, v);
-        if (v.definitive) { log('Telegram: Gruppe verlassen (' + v.reason + ')'); await call('leaveChat', { chat_id: chat.id }).catch(e => log('Telegram: Verlassen fehlgeschlagen:', e.message)); }
+        if (v.definitive) hook('refused', key);
+        await leave(v);
         return v;
     }
     async function send(chat, text, html, replyTo, strict) {   // strict: „unklar, ob angekommen“ wird geworfen statt nur gemeldet
@@ -114,12 +122,16 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
     }
     /** AutoMod und „zuletzt gesehen“: nur Angaben zur Nachricht, nichts davon wird gespeichert; true = gelöscht */
     async function screen(m, edited) {
-        if (!hooks.message || !group(m.chat) || adultChat(m.chat) || !m.from || (m.date && clock() - (m.edit_date || m.date) * 1000 > MAX_AGE)) return false;
+        if (!hooks.message || !wanted() || !group(m.chat) || adultChat(m.chat) || !m.from || (m.date && clock() - (m.edit_date || m.date) * 1000 > MAX_AGE)) return false;
+        // Absender ist ein Chat: anonyme Admins (die Gruppe selbst) und Beiträge des verknüpften Kanals zählen nicht als fremd
+        const sc = m.sender_chat, foreign = !!sc && sc.id !== m.chat.id && !m.is_automatic_forward;
+        const approved = (await chatOk(m.chat, { quiet: true })).ok;
         const text = String(m.text || m.caption || '');
         const links = (m.entities || m.caption_entities || []).filter(e => e && (e.type === 'text_link' || e.type === 'url')).map(e => e.url || text.slice(e.offset, e.offset + e.length));
-        return !!(await hooks.message(String(m.chat.id), { id: m.message_id, edited: !!edited, anonymous: !!m.sender_chat,
-            user: { id: String(m.from.id), name: m.from.first_name || m.from.username || '', username: m.from.username || '', bot: !!m.from.is_bot }, text, links }));
+        return !!(await hooks.message(String(m.chat.id), { id: m.message_id, edited: !!edited, approved, anonymous: !!sc && !foreign, channel: foreign,
+            user: foreign ? { id: String(sc.id), name: sc.title || sc.username || 'Kanal' } : { id: String(m.from.id), name: m.from.first_name || m.from.username || '', username: m.from.username || '', bot: !!m.from.is_bot }, text, links }));
     }
+    const CONTENT = ['text', 'caption', 'photo', 'video', 'audio', 'voice', 'document', 'sticker', 'animation', 'video_note', 'poll', 'location', 'contact', 'dice', 'venue', 'story', 'game', 'paid_media'];
     async function onMessage(m) {
         if (!m || !m.chat || !m.from || m.from.is_bot || typeof m.text !== 'string') return;
         if (m.date && clock() - m.date * 1000 > MAX_AGE) return;
@@ -137,7 +149,8 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
         if (!(await chatOk(m.chat)).ok) return;
         chats.add(String(m.chat.id)); st.chats = chats.size;
         const user = { id: String(m.from.id), name: m.from.username || m.from.first_name || 'du' };
-        const q = m.reply_to_message, reply = q && !q.forum_topic_created && !q.sender_chat && q.from ? { id: String(q.from.id), name: q.from.first_name || q.from.username || '' } : null;
+        // nur Antworten auf echte Nachrichten: bei Systemmeldungen („X hat Y hinzugefügt“) ist unklar, wer gemeint ist
+        const q = m.reply_to_message, reply = q && CONTENT.some(k => q[k] !== undefined) && !q.sender_chat && q.from ? { id: String(q.from.id), name: q.from.first_name || q.from.username || '' } : null;
         const out = await platform.dispatch({ platform: 'telegram', room, private: m.chat.type === 'private', adult: adultChat(m.chat), roomName: m.chat.title || '', user, prefix: '/', reply: async () => reply, isAdmin: () => isAdmin(m.chat, m.from.id) }, r[1], r[3] || '');
         if (out) await send(m.chat, out.text, out.html, m.message_id);
     }
@@ -151,14 +164,13 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
                 const c = u.my_chat_member.chat, now2 = u.my_chat_member.new_chat_member;
                 if (group(c)) {
                     if (!now2 || now2.status === 'left' || now2.status === 'kicked' || (now2.status === 'restricted' && now2.is_member === false)) hook('gone', String(c.id));
-                    else if (adultChat(c)) { hook('hide', String(c.id)); hook('here', String(c.id)); }
-                    else hook('seen', c);
+                    else { hook('here', String(c.id)); if (adultChat(c)) hook('hide', String(c.id)); else await remember(c).catch(e => log('Telegram: Verwaltung:', e.message)); }
                 }
                 continue;
             }
             if (u.edited_message) { await screen(u.edited_message, true).catch(e => log('Telegram: AutoMod:', e.message)); continue; }
             if (!u.message) continue;
-            track(u.message);
+            await track(u.message).catch(e => log('Telegram: Verwaltung:', e.message));
             if (await screen(u.message).catch(e => { log('Telegram: AutoMod:', e.message); return false; })) continue;
             if (adult && u.message.chat && adult.tgChatOk(u.message.chat)) {
                 const who = [u.message.from].concat(Array.isArray(u.message.new_chat_members) ? u.message.new_chat_members : []).filter(Boolean);
@@ -246,20 +258,27 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
         async ready(ref) { const l = await lookup(ref); return l.ok ? { ok: true, room: l.chat } : { ok: false, error: l.error }; },
         async member(chat, uid) {
             const m = await call('getChatMember', who(chat, uid));
-            return Object.assign(rightsOf(m), { bot: Number(uid) === botId, name: (m.user && (m.user.first_name || m.user.username)) || '' });
+            return Object.assign(rightsOf(m), { bot: Number(uid) === botId, name: (m.user && (m.user.first_name || m.user.username)) || '', username: (m.user && m.user.username) || '', status: m.status || '', until: Number(m.until_date) || 0 });
         },
         async self(chat) { return rightsOf(await call('getChatMember', who(chat, botId))); },
         botId: () => String(botId),
         async admins(chat) { return (await call('getChatAdministrators', { chat_id: chat.id }) || []).map(m => ({ id: String(m.user.id), name: m.user.first_name || m.user.username || '', username: m.user.username || '', role: m.status === 'creator' ? 'Ersteller' : m.custom_title || 'Admin', bot: !!m.user.is_bot })); },
-        mute(chat, uid, ms) {
+        mute(chat, uid, until) {
             if (chat.type !== 'supergroup') throw new Error('Stummschalten geht nur in Supergruppen.');
-            return call('restrictChatMember', Object.assign(who(chat, uid), { permissions: Object.fromEntries(OFF.map(k => [k, false])), use_independent_chat_permissions: true, until_date: Math.floor((clock() + ms) / 1000) }));
+            return call('restrictChatMember', Object.assign(who(chat, uid), { permissions: Object.fromEntries(OFF.map(k => [k, false])), use_independent_chat_permissions: true, until_date: until }));
         },
         unmute(chat, uid) {
             if (chat.type !== 'supergroup') throw new Error('Stummschalten geht nur in Supergruppen.');
             return call('restrictChatMember', Object.assign(who(chat, uid), { permissions: chat.permissions || Object.fromEntries(OFF.map(k => [k, true])), use_independent_chat_permissions: true }));
         },
-        async kick(chat, uid) { await call('banChatMember', who(chat, uid)); await call('unbanChatMember', Object.assign(who(chat, uid), { only_if_banned: true })); },
+        /** entfernen; in normalen Gruppen reicht banChatMember (unbanChatMember gibt es dort nicht) → { stillBanned } */
+        async kick(chat, uid) {
+            await call('banChatMember', who(chat, uid));
+            if (chat.type !== 'supergroup') return {};
+            try { await call('unbanChatMember', Object.assign(who(chat, uid), { only_if_banned: true })); return {}; }
+            catch (e) { log('Telegram: Bann nach dem Entfernen nicht aufgehoben:', e.message); return { stillBanned: true }; }
+        },
+        removeMany: (chat, ids) => call('deleteMessages', { chat_id: chat.id, message_ids: ids }),
         ban: (chat, uid) => call('banChatMember', who(chat, uid)),
         unban: (chat, uid) => call('unbanChatMember', Object.assign(who(chat, uid), { only_if_banned: true })),
         remove: (chat, msgId) => call('deleteMessage', { chat_id: chat.id, message_id: msgId }),

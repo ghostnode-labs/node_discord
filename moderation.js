@@ -8,7 +8,7 @@
 const { wordHit } = require('./features');
 const { parseIn } = require('./extras');
 
-const KEEP = 90 * 86400000, MAX_LOG = 300, MAX_SEEN = 500, MAX_WARNS = 20, FLOOD_N = 6, FLOOD_MS = 5000;
+const KEEP = 90 * 86400000, MAX_LOG = 300, MAX_SEEN = 500, MAX_SEEN_ROOMS = 200, MAX_WARNS = 20, FLOOD_N = 6, FLOOD_MS = 5000;
 const MIN_MUTE = 60000, MAX_MUTE = 28 * 86400000;
 const ACTIONS = { warn: 'Verwarnung', unwarn: 'Verwarnungen gelöscht', mute: 'Stumm', unmute: 'Stumm aufgehoben', kick: 'Entfernt', ban: 'Gebannt', unban: 'Bann aufgehoben', delete: 'Nachricht gelöscht' };
 /** was der Bot je Funktion braucht (Anzeige im Dashboard und Doku) */
@@ -20,9 +20,17 @@ const clean = (v, max) => String(v === undefined || v === null ? '' : v).replace
 const bad = m => { throw new Error(m); };
 const DEFAULT = () => ({ on: false, words: [], links: false, domains: [], flood: false, action: 'delete', mute: 10 });
 
+// Vergleichsform: NFKC, unsichtbare Zeichen weg (wie vorlesen.js), klein
+const HIDDEN = /[\p{Cf}\u034F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F]/gu;
+const fold = s => String(s || '').slice(0, 65536).normalize('NFKC').replace(HIDDEN, '').normalize('NFKC').toLowerCase();
+const URLS = /\b(?:https?:\/\/|www\.)[^\s<>"']+|\b(?:t\.me|discord\.gg|matrix\.to)\/[^\s<>"']+/gi;
+// Domains ohne https:// – nur gängige Endungen, damit „z.B.“ oder „bild.jpg“ keine Links sind
+const BARE = /(?<![\p{L}\p{N}@._-])(?:[\p{L}\p{N}-]{1,63}\.)+(?:com|net|org|de|at|ch|io|gg|me|info|biz|eu|uk|us|ru|cn|xyz|top|app|dev|tv|cc|ly|to|co|shop|online|site|club|fr|nl|pl|it|es|be|se|no|dk|cz|link|live|fun|icu|pro|store|tech|space|website)(?![\p{L}\p{N}_-]|\.[\p{L}\p{N}])/giu;
 /** Domains aus Text und versteckten Links; erlaubt sind die Domain und ihre Unterdomains */
 function linkHit(text, links, allowed) {
-    const found = (String(text).match(/\b(?:https?:\/\/|www\.)[^\s<>"']+|\b(?:t\.me|discord\.gg|matrix\.to)\/[^\s<>"']+/gi) || []).concat(links || []);
+    const t = fold(text);
+    const rest = t.replace(URLS, ' ').replace(/[@#!+][^\s:@#!+]+:[^\s]+/g, ' ').replace(/(?<![^\s@])[^\s@]+@[^\s@]+/g, ' ');   // ohne Matrix-Kennungen und E-Mail-Adressen
+    const found = (t.match(URLS) || []).concat(rest.match(BARE) || [], links || []);
     return found.some(u => {
         let host = '';
         try { host = new URL(/^[a-z]+:/i.test(u) ? u : 'https://' + u).hostname.toLowerCase().replace(/\.$/, ''); } catch (e) { return true; }
@@ -44,7 +52,7 @@ function create(core) {
         l.unshift({ at: now(), action, target: String(target), name: clean(name, 40), by: clean(by, 40), reason: clean(reason, 200) });
         x.modlog[key] = l.filter(e => e.at > now() - KEEP).slice(0, MAX_LOG); save();
     }
-    const warnsOf = (key, uid) => ((d().warns[key] || {})[uid] || []).filter(w => w.at > now() - KEEP);
+    const warnsOf = (key, uid) => ((d().warns[key] || {})[uid] || []).filter(w => w && w.at > now() - KEEP);
     function addWarn(key, uid, by, reason) {
         const x = d(), r = x.warns[key] = x.warns[key] || {};
         r[uid] = warnsOf(key, uid).concat({ at: now(), by: clean(by, 40), reason: clean(reason, 200) }).slice(-MAX_WARNS); save();
@@ -68,7 +76,7 @@ function create(core) {
         if (c.plat === 'telegram') {
             const self = await c.a.self(c.room), t = await c.a.member(c.room, uid);
             const me = actor ? await c.a.member(c.room, actor) : null;
-            return { name: t.name, isBot: t.bot || uid === c.a.botId(), protected: t.admin,
+            return { name: t.name, status: t.status, until: t.until, isBot: t.bot || uid === c.a.botId(), protected: t.admin,
                 bot: { warn: true, delete: self.delete, mute: self.restrict, unmute: self.restrict, kick: self.restrict, ban: self.restrict, unban: self.restrict, unwarn: true },
                 may: act => !!me && me.admin && (act === 'warn' || act === 'unwarn' || me.restrict) };
         }
@@ -95,26 +103,73 @@ function create(core) {
         if (!undo && t.protected) bad('Gegen Admins/Moderation dieses Raums geht das nicht.');
         if (!t.bot[action]) bad('Dem Bot fehlt: ' + missing(c.plat, action) + '.');
         const reason = clean(o.reason, 200), name = t.name || o.name || uid;
+        if ((action === 'kick' || action === 'mute') && (c.plat === 'telegram' ? t.status === 'kicked' : (await c.a.membership(c.room, uid)) === 'ban')) bad('Diese Person ist gebannt – nur „entbannen“ ändert das.');
         let ms = 0, note = '';
         if (action === 'warn') note = ' (' + addWarn(key, uid, o.by, reason) + '. Verwarnung)';
         else if (action === 'unwarn') { const r = d().warns[key]; if (r) delete r[uid]; }
         else if (action === 'mute') {
             ms = Math.min(MAX_MUTE, Math.max(MIN_MUTE, Number(o.ms) || 600000));
-            if (c.plat === 'telegram') await c.a.mute(c.room, uid, ms);
-            else {
-                const l = await c.a.levels(c.room), x = d(), i = x.unmutes.findIndex(u => u.key === key && u.user === uid), before = i >= 0 ? x.unmutes[i].prev : undefined;
-                const prev = await c.a.setLevel(c.room, uid, Math.min(-1, l.need.send - 1));
-                if (i >= 0) x.unmutes.splice(i, 1);
-                x.unmutes.push({ key, user: uid, at: now() + ms, prev: before === undefined ? prev : before });
-            }
+            if (c.plat === 'telegram') await muteTelegram(c, key, uid, ms, t); else await locked(key, () => muteMatrix(c, key, uid, ms));
             note = ' für ' + Math.round(ms / 60000) + ' Minuten';
         } else if (action === 'unmute') {
-            if (c.plat === 'telegram') await c.a.unmute(c.room, uid);
-            else if (!(t.level < (await c.a.levels(c.room)).need.send)) bad('Diese Person ist nicht stumm.');
-            else { const x = d(), i = x.unmutes.findIndex(u => u.key === key && u.user === uid); await c.a.setLevel(c.room, uid, i >= 0 ? x.unmutes[i].prev : null); if (i >= 0) x.unmutes.splice(i, 1); }
+            if (c.plat === 'telegram') await unmuteTelegram(c, key, uid, t); else await locked(key, () => unmuteMatrix(c, key, uid));
+        } else if (action === 'kick') {
+            const r = await c.a.kick(c.room, uid, reason);
+            if (r && r.stillBanned) { record(key, 'ban', uid, name, o.by, reason); return 'Entfernt, aber der Bann ließ sich nicht aufheben: ' + (clean(name, 40) || uid) + '. „entbannen“ erlaubt die Rückkehr.'; }
         } else await c.a[action](c.room, uid, reason);
         record(key, action, uid, name, o.by, reason + (ms ? ' · ' + Math.round(ms / 60000) + ' min' : ''));
         return ACTIONS[action] + ': ' + (clean(name, 40) || uid) + note + '.';
+    }
+
+    // ---------------- Befristetes Stumm ----------------
+    // Gemerkt wird, was der Bot selbst gesetzt hat. Geändert wird nur, solange genau das noch gilt – nie wird jemand hochgestuft,
+    // den inzwischen jemand anders eingeschränkt oder umgestellt hat.
+    const chains = new Map();   // Power-Level-Änderungen je Raum nacheinander (die Liste wird als Ganzes geschrieben)
+    function locked(key, fn) {
+        const run = (chains.get(key) || Promise.resolve()).then(fn);
+        chains.set(key, run.catch(() => {}));
+        return run;
+    }
+    const noteOf = (key, uid) => d().unmutes.find(u => u && u.key === key && u.user === uid);
+    const forget = u => { const l = d().unmutes, i = l.indexOf(u); if (i >= 0) l.splice(i, 1); save(); };
+    /** Vermerk VOR dem Aufruf sichern; schlägt der sicher fehl, wird er zurückgenommen */
+    async function noted(key, uid, data, call) {
+        const old = noteOf(key, uid), n = Object.assign({ key, user: uid }, data);
+        if (old) forget(old);
+        d().unmutes.push(n); core.flush();
+        try { await call(); }
+        catch (e) { if (!e.unclear) { forget(n); if (old) d().unmutes.push(old); core.flush(); } throw e; }
+    }
+    const NOT_OURS = 'Diese Einschränkung stammt nicht vom Bot (oder wurde inzwischen geändert) – bitte direkt im Raum ändern.';
+    const ALREADY = 'Diese Person ist schon eingeschränkt – der Bot ändert daran nichts.';
+    async function muteTelegram(c, key, uid, ms, t) {
+        const old = noteOf(key, uid);
+        if (t.status === 'restricted' && !(old && old.at > now() && old.until === t.until)) bad(ALREADY);
+        const until = Math.floor((now() + ms) / 1000);
+        await noted(key, uid, { at: now() + ms, tg: true, until }, () => c.a.mute(c.room, uid, until));
+    }
+    async function unmuteTelegram(c, key, uid, t) {
+        const n = noteOf(key, uid);
+        if (t.status !== 'restricted') { if (n) forget(n); bad('Diese Person ist nicht stumm.'); }
+        if (!n || n.until !== t.until) { if (n) forget(n); bad(NOT_OURS); }
+        await c.a.unmute(c.room, uid); forget(n);
+    }
+    async function levelNow(c, uid) {
+        const l = await c.a.levels(c.room);
+        return { cur: Object.prototype.hasOwnProperty.call(l.users, uid) ? l.users[uid] : null, muted: l.of(uid) < l.need.send, send: l.need.send, level: l.of(uid), bot: l.of(c.a.botId()) };
+    }
+    async function muteMatrix(c, key, uid, ms) {
+        const s = await levelNow(c, uid), old = noteOf(key, uid), ours = !!old && old.set === s.cur;
+        if (s.level >= 50 || s.level >= s.bot) bad('Gegen Admins/Moderation dieses Raums geht das nicht.');
+        if (s.muted && !ours) bad(ALREADY);
+        const set = Math.min(-1, s.send - 1);
+        await noted(key, uid, { at: now() + ms, prev: ours ? old.prev : s.cur, set }, () => c.a.setLevel(c.room, uid, set));
+    }
+    async function unmuteMatrix(c, key, uid) {
+        const s = await levelNow(c, uid), n = noteOf(key, uid);
+        if (!s.muted) { if (n) forget(n); bad('Diese Person ist nicht stumm.'); }
+        if (!n || n.set !== s.cur) { if (n) forget(n); bad(NOT_OURS); }
+        await c.a.setLevel(c.room, uid, n.prev); forget(n);
     }
 
     // ---------------- Befehle im Raum ----------------
@@ -128,9 +183,13 @@ function create(core) {
         if (plat === 'matrix' && /^@[^\s:]+:\S+$/.test(first)) user = words.shift();
         else if (plat === 'telegram' && /^\d{4,20}$/.test(first)) user = words.shift();
         else if (plat === 'telegram' && /^@[A-Za-z0-9_]{3,64}$/.test(first)) {
-            const u = words.shift().slice(1).toLowerCase(), hit = Object.entries(d().members[key] || {}).find(([, m]) => String(m.username || '').toLowerCase() === u);
-            if (!hit) return { content: '⚠ Diese Person kennt der Bot noch nicht – antworte auf eine ihrer Nachrichten.' };
-            [user] = hit; name = hit[1].name;
+            // @Namen wechseln den Besitzer: die Merkliste liefert nur den Kandidaten, gültig ist allein, was Telegram jetzt dazu sagt
+            const u = words.shift().slice(1).toLowerCase(), hits = Object.entries(d().members[key] || {}).filter(([, m]) => m && String(m.username || '').toLowerCase() === u);
+            if (!hits.length) return { content: '⚠ Diese Person kennt der Bot noch nicht – antworte auf eine ihrer Nachrichten.' };
+            let live = null;
+            if (hits.length === 1) { try { const c = await ready(key); live = await c.a.member(c.room, hits[0][0]); } catch (e) { log('Moderation: @Name nicht prüfbar:', e.message); } }
+            if (!live || String(live.username || '').toLowerCase() !== u) return { content: '⚠ Der @Name ist nicht eindeutig prüfbar – bitte auf eine Nachricht der Person antworten.' };
+            user = hits[0][0]; name = live.name || hits[0][1].name;
         } else {
             const r = ctx.reply ? await ctx.reply() : null;
             if (r) { user = r.id; name = r.name; }
@@ -142,7 +201,7 @@ function create(core) {
         catch (e) { return { content: '⚠ ' + e.message }; }
     }
     const DESC = { warnen: 'Verwarnen', entwarnen: 'Verwarnungen löschen', stumm: 'Befristet stumm (z. B. 10m)', entstummen: 'Stumm aufheben', kick: 'Aus dem Raum entfernen', bann: 'Bannen', entbannen: 'Bann aufheben' };
-    for (const [cmd, action] of Object.entries(COMMANDS)) platform.register(cmd, { desc: DESC[cmd] + ' (nur Raum-Admins)', run: (t, c) => command(action, t, c) });
+    for (const [cmd, action] of Object.entries(COMMANDS)) platform.register(cmd, { desc: DESC[cmd] + ' (nur Raum-Admins)', when: () => !!core.homeId(), run: (t, c) => command(action, t, c) });
 
     // ---------------- AutoMod und gesehene Personen ----------------
     const flood = new Map();
@@ -151,28 +210,59 @@ function create(core) {
         const x = d(), r = x.members[key] = x.members[key] || {}, old = r[u.id];
         if (old && now() - old.last < 3600000) return;
         if (!old && Object.keys(r).length >= MAX_SEEN) return;
+        if (!old && !Object.keys(r).length && Object.keys(x.members).length > MAX_SEEN_ROOMS) { delete x.members[key]; return; }
         r[u.id] = { name: clean(u.name, 40), username: clean(u.username, 64), last: now() }; save();
     }
-    /** eine eingegangene Nachricht; true = gelöscht. m = { id, user, text, links, edited, anonymous } */
+    // Nach dem ersten Eingreifen gegen eine Flut: weitere Nachrichten nur noch gesammelt löschen, nichts erneut protokollieren
+    const burst = new Map(), batches = new Map();
+    function sweep(key, c, id) {
+        let b = batches.get(key);
+        if (!b) {
+            batches.set(key, b = { c, ids: [] });
+            setTimeout(async () => {
+                batches.delete(key);
+                try { if (b.c.plat === 'telegram') while (b.ids.length) await b.c.a.removeMany(b.c.room, b.ids.splice(0, 100)); else for (const x of b.ids) await b.c.a.remove(b.c.room, x); }
+                catch (e) { log('AutoMod:', e.message); }
+            }, core.batchMs || 300);
+        }
+        b.ids.push(id);
+    }
+    /** eine eingegangene Nachricht; true = gelöscht. m = { id, user, text, html?, links, edited, anonymous, channel, approved } */
     async function message(key, m) {
         if (m.anonymous) return false;
-        see(key, m.user);
+        if (m.approved) see(key, m.user);
         const a = cfg(key);
         if (!a.on || !core.active()) return false;
+        const k = key + '|' + m.user.id;
+        if (a.flood && !m.edited && burst.has(k)) {
+            const s = burst.get(k);
+            if (s.until > now()) { s.until = now() + FLOOD_MS; sweep(key, s.c, m.id); return true; }
+            burst.delete(k);
+        }
         let why = '';
-        if (wordHit(a.words, m.text.toLowerCase())) why = 'verbotenes Wort';
-        else if (a.links && linkHit(m.text, m.links, a.domains)) why = 'Link';
-        if (a.flood && !m.edited) {
-            const k = key + '|' + m.user.id, list = (flood.get(k) || []).filter(t => now() - t < FLOOD_MS); list.push(now()); flood.set(k, list);
-            if (flood.size > 2000) for (const [x, v] of flood) if (now() - v[v.length - 1] > FLOOD_MS) flood.delete(x);
-            if (!why && list.length >= FLOOD_N) why = 'Flut';
+        if (m.channel) why = 'fremder Kanal als Absender';
+        else {
+            const text = fold(m.text) + (m.html ? '\n' + fold(m.html) : '');
+            if (wordHit(a.words.map(fold).filter(w => text.includes(w)), text)) why = 'verbotenes Wort';   // Vorauswahl: hält auch lange Nachrichten schnell
+            else if (a.links && linkHit(text, m.links, a.domains)) why = 'Link';
+            if (a.flood && !m.edited) {
+                const list = (flood.get(k) || []).filter(t => now() - t < FLOOD_MS); list.push(now()); flood.set(k, list);
+                if (flood.size > 2000) for (const [x, v] of flood) if (now() - v[v.length - 1] > FLOOD_MS) flood.delete(x);
+                if (!why && list.length >= FLOOD_N) why = 'Flut';
+            }
         }
         if (!why) return false;
         try {
-            const c = await ready(key), t = await look(c, m.user.id);
+            const c = await ready(key);
+            if (m.channel) {   // fremder Kanal: nur löschen (der verknüpfte Kanal der Gruppe ist ausgenommen)
+                if (String(c.room.linked_chat_id || '') === m.user.id || !(await c.a.self(c.room)).delete) return false;
+                await c.a.remove(c.room, m.id); record(key, 'delete', m.user.id, m.user.name, 'AutoMod', why); return true;
+            }
+            const t = await look(c, m.user.id);
             if (t.isBot || t.protected) return false;
             if (!t.bot.delete) { log('AutoMod: dem Bot fehlt das Recht zum Löschen'); return false; }
             await c.a.remove(c.room, m.id);
+            if (why === 'Flut') { if (burst.size > 2000) burst.clear(); burst.set(k, { until: now() + FLOOD_MS, c }); }
             record(key, 'delete', m.user.id, m.user.name, 'AutoMod', why);
             if (a.action === 'warn') { addWarn(key, m.user.id, 'AutoMod', why); record(key, 'warn', m.user.id, m.user.name, 'AutoMod', why); }
             else if (a.action === 'mute' && t.bot.mute) await act(key, { action: 'mute', user: m.user.id, name: m.user.name, ms: a.mute * 60000, reason: why, by: 'AutoMod' }).catch(e => log('AutoMod:', e.message));
@@ -201,7 +291,7 @@ function create(core) {
     }
     function history(key) {
         const x = d();
-        return { log: (x.modlog[key] || []).filter(e => e.at > now() - KEEP).map(e => Object.assign({ label: ACTIONS[e.action] || e.action }, e)),
+        return { log: (x.modlog[key] || []).filter(e => e && e.at > now() - KEEP).map(e => Object.assign({ label: ACTIONS[e.action] || e.action }, e)),
             warns: Object.keys(x.warns[key] || {}).map(id => ({ id, list: warnsOf(key, id) })).filter(w => w.list.length) };
     }
     function setAutomod(key, b) {
@@ -215,16 +305,25 @@ function create(core) {
     // ---------------- Fristen und befristetes Stumm (GhostChat) ----------------
     async function tick() {
         const x = d();
+        x.unmutes = x.unmutes.filter(u => u && typeof u.key === 'string' && typeof u.user === 'string');
         for (const u of x.unmutes.filter(y => y.at <= now())) {
-            try { const c = await ready(u.key); await c.a.setLevel(c.room, u.user, u.prev); record(u.key, 'unmute', u.user, u.user, 'Zeit abgelaufen', ''); }
-            catch (e) { log('Stumm aufheben fehlgeschlagen:', e.message); if (now() - u.at < 86400000) { continue; } }   // bis zu einem Tag lang erneut versuchen
-            const i = x.unmutes.indexOf(u); if (i >= 0) x.unmutes.splice(i, 1); save();
+            try {
+                if (u.tg) { forget(u); continue; }   // Telegram hebt selbst auf
+                await locked(u.key, async () => {
+                    if (!d().unmutes.includes(u)) return;
+                    const c = await ready(u.key);   // Raum (noch) nicht erreichbar → Vermerk bleibt, später erneut
+                    const s = await levelNow(c, u.user);
+                    if (s.cur === u.set) { await c.a.setLevel(c.room, u.user, u.prev); record(u.key, 'unmute', u.user, u.user, 'Zeit abgelaufen', ''); }
+                    forget(u);
+                });
+            } catch (e) { log('Stumm aufheben wartet:', e.message); }
         }
         let n = 0;
         const cut = now() - KEEP;
-        for (const [k, l] of Object.entries(x.modlog)) { const f = l.filter(e => e.at > cut); if (f.length !== l.length) { n++; if (f.length) x.modlog[k] = f; else delete x.modlog[k]; } }
-        for (const [k, r] of Object.entries(x.warns)) for (const [uid, l] of Object.entries(r)) { const f = l.filter(e => e.at > cut); if (f.length !== l.length) { n++; if (f.length) r[uid] = f; else delete r[uid]; } if (!Object.keys(r).length) delete x.warns[k]; }
-        for (const [k, r] of Object.entries(x.members)) { for (const [uid, m] of Object.entries(r)) if (m.last <= cut) { delete r[uid]; n++; } if (!Object.keys(r).length) delete x.members[k]; }
+        const young = l => (Array.isArray(l) ? l.filter(e => e && e.at > cut) : []);
+        for (const [k, l] of Object.entries(x.modlog)) { const f = young(l); if (f.length !== (l || []).length) { n++; if (f.length) x.modlog[k] = f; else delete x.modlog[k]; } }
+        for (const [k, r] of Object.entries(x.warns)) { for (const [uid, l] of Object.entries(r || {})) { const f = young(l); if (f.length !== (l || []).length) { n++; if (f.length) r[uid] = f; else delete r[uid]; } } if (!r || !Object.keys(r).length) delete x.warns[k]; }
+        for (const [k, r] of Object.entries(x.members)) { for (const [uid, m] of Object.entries(r || {})) if (!m || !(m.last > cut)) { delete r[uid]; n++; } if (!r || !Object.keys(r).length) delete x.members[k]; }
         if (n) save();
     }
     /** Raum endgültig gelöscht */
@@ -239,10 +338,13 @@ function create(core) {
     function personal(key, uid, erase) {
         const x = d(), seen = !!(x.members[key] || {})[uid];
         if (erase && seen) { delete x.members[key][uid]; save(); }
-        return { seen, warns: warnsOf(key, uid).length };
+        const about = history(key).log.filter(e => e.target === uid).map(e => ({ at: e.at, label: e.label, reason: e.reason }));
+        return { seen, warns: warnsOf(key, uid).length, about };
     }
+    /** Gruppe nicht (mehr) freigegeben: gesehene Personen sofort weg */
+    const unsee = key => { const x = d(); if (x.members[key]) { delete x.members[key]; save(); } };
 
-    return { act, message, rights, members, history, setAutomod, automod: cfg, tick, purge, move, personal };
+    return { act, message, rights, members, history, setAutomod, automod: cfg, tick, purge, move, personal, unsee };
 }
 
 module.exports = { create, NEEDS, linkHit };

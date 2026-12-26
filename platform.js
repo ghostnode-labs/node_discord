@@ -91,7 +91,7 @@ const ALIAS = { hilfe: 'hilfe', help: 'hilfe', start: 'hilfe', wechselkurs: 'wae
 
 function create({ H, WH, file, log = () => {}, now = () => Date.now() }) {
     const T = table(H, WH);
-    const names = () => Object.keys(T);
+    const names = () => Object.keys(T).filter(n => !T[n].when || T[n].when());
     // ---- eigene Befehle je Raum/Chat (Datei, atomar geschrieben; nie 18+, nie Geheimnisse) ----
     let data = { rooms: {} };
     try { if (file) data = Object.assign({ rooms: {} }, JSON.parse(fs.readFileSync(file, 'utf8'))); } catch (e) { /* neu */ }
@@ -111,15 +111,18 @@ function create({ H, WH, file, log = () => {}, now = () => Date.now() }) {
 
     const roomOf = room => (Object.prototype.hasOwnProperty.call(data.rooms, room) ? data.rooms[room] : EMPTY);
     const roomW = room => (cmdsW(room) ? data.rooms[room] : null);
-    const isOff = (room, name) => Array.isArray(roomOf(room).off) && roomOf(room).off.includes(name);
-    const builtin = n => Object.prototype.hasOwnProperty.call(T, n);
+    // Zusätze der Raum-Verwaltung (Regeln, abgeschaltete Befehle, Befehle aus rooms.js/moderation.js) gelten nur, wenn sie eingerichtet ist
+    let gate = () => true;
+    const isOff = (room, name) => gate() && Array.isArray(roomOf(room).off) && roomOf(room).off.includes(name);
+    const builtin = n => Object.prototype.hasOwnProperty.call(T, n) && (!T[n].when || !!T[n].when());
+    const rulesOf = room => (gate() ? roomOf(room).rules : '');
     const canon = n => { n = String(n || '').toLowerCase(); return Object.prototype.hasOwnProperty.call(ALIAS, n) ? ALIAS[n] : n; };
     /** kennt der Bot den Befehl (eingebaut oder eigener des Raums)? – steuert, ob überhaupt geantwortet/geprüft wird */
     function knows(room, name) {
         name = canon(name);
         if (name === 'hilfe' || name === 'befehl') return true;
         if (builtin(name)) return !isOff(room, name);
-        return typeof name === 'string' && ((name === 'regeln' && !!roomOf(room).rules) || own(room, name) !== undefined);
+        return typeof name === 'string' && ((name === 'regeln' && !!rulesOf(room)) || own(room, name) !== undefined);
     }
 
     function help(ctx) {
@@ -127,7 +130,7 @@ function create({ H, WH, file, log = () => {}, now = () => Date.now() }) {
         const on = names().filter(n => !isOff(ctx.room, n));
         const l = ['**GhostBot**', ...['hilfe', ...on].map(n => '`' + p + n + (n === 'hilfe' ? '' : T[n].usage ? ' ' + T[n].usage : '') + '` – ' + (n === 'hilfe' ? 'Diese Übersicht' : T[n].desc)),
             '`' + p + 'befehl liste|neu|entfernen` – eigene Befehle dieses Raums'];
-        if (roomOf(ctx.room).rules) l.push('`' + p + 'regeln` – Regeln dieses Raums');
+        if (rulesOf(ctx.room)) l.push('`' + p + 'regeln` – Regeln dieses Raums');
         const own = Object.keys(cmds(ctx.room)).sort();
         if (own.length) l.push('Eigene: ' + own.map(n => '`' + p + n + '`').join(' '));
         return { content: l.join('\n') };
@@ -199,7 +202,7 @@ function create({ H, WH, file, log = () => {}, now = () => Date.now() }) {
             if (name === 'hilfe') msg = help(ctx);
             else if (name === 'befehl') msg = await manage(arg, ctx);
             else if (bi && bi.group && ctx.private) msg = { content: '🔒 `' + (ctx.prefix || '!') + name + '` gibt es nur in freigegebenen Gruppen, nicht in Direktnachrichten.' };
-            else if (name === 'regeln' && !bi && roomOf(ctx.room).rules) msg = { content: '**Regeln**\n' + roomOf(ctx.room).rules };
+            else if (name === 'regeln' && !bi && rulesOf(ctx.room)) msg = { content: '**Regeln**\n' + rulesOf(ctx.room) };
             else if (bi) msg = (bi.need && !arg) ? { content: 'Benutzung: `' + (ctx.prefix || '!') + name + ' ' + (bi.usage || '…') + '`' } : await bi.run(arg, ctx);
             else msg = { content: fillCustom(own(ctx.room, name), ctx) };
             const r = render(msg);
@@ -211,7 +214,7 @@ function create({ H, WH, file, log = () => {}, now = () => Date.now() }) {
     }
     /** weitere eingebaute Befehle (rooms.js): { desc, usage?, need?, run(text, ctx) } */
     const register = (name, def) => { T[name] = def; };
-    return { dispatch, knows, admin, register, names: () => ['hilfe', ...names(), 'befehl'], describe: () => ['hilfe', ...names()].map(n => [n, n === 'hilfe' ? 'Übersicht der Befehle' : T[n].desc]), flush, canon, _data: () => data };
+    return { dispatch, knows, admin, register, setGate: fn => { gate = fn; }, names: () => ['hilfe', ...names(), 'befehl'], describe: () => ['hilfe', ...names()].map(n => [n, n === 'hilfe' ? 'Übersicht der Befehle' : T[n].desc]), flush, canon, _data: () => data };
 }
 
 /** Zeit-Hilfen für die Plattformen */

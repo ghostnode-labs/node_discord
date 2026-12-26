@@ -37,8 +37,8 @@ function create(core) {
 
     // Datei mit falschem Aufbau (auch gültiges JSON mit falschen Typen) darf den Bot nicht am Start hindern: je Feld Typ prüfen, sonst Vorgabe
     const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
-    const SHAPE = { chats: 'o', rooms: 'o', seen: 'o', gone: 'o', modlog: 'o', warns: 'o', members: 'o', sched: 'a', reminders: 'a', audit: 'a', unmutes: 'a' };
-    const data = Object.fromEntries(Object.entries(SHAPE).map(([k, t]) => [k, t === 'a' ? [] : {}]));
+    const SHAPE = { chats: 'o', rooms: 'o', seen: 'o', gone: 'o', modlog: 'o', warns: 'o', members: 'o', sched: 'a', reminders: 'a', audit: 'a', unmutes: 'a', hadAdult: 'b' };
+    const data = Object.fromEntries(Object.entries(SHAPE).map(([k, t]) => [k, t === 'a' ? [] : t === 'b' ? false : {}]));
     const keepCopy = why => { log('Raumdaten unlesbar, Kopie wird behalten:', why); try { fs.copyFileSync(file, file + '.defekt-' + now()); } catch (x) { /* nichts zu kopieren */ } };
     let oldAdult = [];
     try {
@@ -46,7 +46,7 @@ function create(core) {
             const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
             if (!isObj(raw)) throw new Error('kein Objekt');
             let wrong = false;
-            for (const [k, t] of Object.entries(SHAPE)) if (raw[k] !== undefined) { if (t === 'a' ? Array.isArray(raw[k]) : isObj(raw[k])) data[k] = raw[k]; else wrong = true; }
+            for (const [k, t] of Object.entries(SHAPE)) if (raw[k] !== undefined) { if (t === 'a' ? Array.isArray(raw[k]) : t === 'b' ? typeof raw[k] === 'boolean' : isObj(raw[k])) data[k] = raw[k]; else wrong = true; }
             if (Array.isArray(raw.adultIds)) oldAdult = raw.adultIds.map(String);   // früher in derselben Datei
             data.sched = data.sched.filter(x => isObj(x) && Array.isArray(x.targets) && isObj(x.content));
             data.reminders = data.reminders.filter(r => isObj(r) && typeof r.key === 'string');
@@ -67,8 +67,10 @@ function create(core) {
             if (!Array.isArray(l) || l.some(x => typeof x !== 'string')) throw new Error('falscher Aufbau');
             for (const id of l) adultIds.add(id);
         }
-    } catch (e) { if (e.code !== 'ENOENT') { adultBroken = true; log('18+-Merkliste beschädigt (rooms-adult.json) – Telegram-Gruppen werden nicht gezeigt, bitte reparieren:', e.message); } }
-    const writeAdult = () => { if (!adultFile || adultBroken) return; try { fs.mkdirSync(path.dirname(adultFile), { recursive: true }); fs.writeFileSync(adultFile + '.tmp', JSON.stringify([...adultIds])); fs.renameSync(adultFile + '.tmp', adultFile); } catch (e) { log('18+-Merkliste nicht speicherbar:', e.message); } };
+    } catch (e) {   // fehlt sie, obwohl es sie schon gab, ist das wie beschädigt
+        if (e.code !== 'ENOENT' || data.hadAdult) { adultBroken = true; log('18+-Merkliste beschädigt oder verschwunden (rooms-adult.json) – Telegram-Gruppen werden nicht gezeigt, bitte reparieren:', e.message); }
+    }
+    const writeAdult = () => { if (!adultFile || adultBroken) return; try { fs.mkdirSync(path.dirname(adultFile), { recursive: true }); fs.writeFileSync(adultFile + '.tmp', JSON.stringify([...adultIds])); fs.renameSync(adultFile + '.tmp', adultFile); if (!data.hadAdult) { data.hadAdult = true; save(); } } catch (e) { log('18+-Merkliste nicht speicherbar:', e.message); } };
     if (oldAdult.length) { for (const id of oldAdult) adultIds.add(id); writeAdult(); }
     /** Sicherungskopien unlesbarer Dateien enthalten Personendaten: nach 30 Tagen weg */
     function cleanBroken() {
@@ -80,6 +82,7 @@ function create(core) {
     const save = () => { if (timer) return; timer = setTimeout(flush, 1000); if (timer.unref) timer.unref(); };
     data.reminders = data.reminders.filter(r => !r.busy);   // beim Absturz unterwegs: unklar, nie wiederholen
     for (const id of adultIds) delete data.chats[id];
+    if (adultIds.size && !adultBroken) data.hadAdult = true;
 
     // ---------------- Wer und wo ----------------
     /** Heim-Server nur über HOME_GUILD_ID (bewusst kein Rückgriff auf andere Einstellungen). Ungültig/leer → nirgends */
@@ -90,6 +93,7 @@ function create(core) {
     }
     /** automatische Posts, Begrüßung und Geplantes laufen nur, solange der Bot auf dem Heim-Server ist */
     const active = () => !!homeId() && core.botGuilds().includes(homeId());
+    platform.setGate(() => !!homeId());
 
     function audit(who, what, key) {   // nie Raumtitel speichern – nur den Schlüssel; der Titel wird erst beim Anzeigen geprüft nachgeschlagen
         data.audit.unshift({ at: now(), who: str(who, 40), what: str(what, 200), key: key || undefined });
@@ -119,7 +123,10 @@ function create(core) {
     }
     const back = key => { if (data.gone[key]) { delete data.gone[key]; save(); } };
     const hooks = plat => ({
+        wanted: () => !!homeId(),
         message: (id, m) => mod.message(plat + ':' + id, m),
+        /** die Webseite lehnt die Gruppe ab: Gemerktes sofort weg */
+        refused(id) { const key = plat + ':' + id; if (plat === 'telegram') delete data.chats[id]; delete data.seen[key]; mod.unsee(key); cache.delete(key); save(); },
         /** Bot ist (wieder) im Raum */
         here(id) { back(plat + ':' + id); },
         seen(c) {
@@ -150,7 +157,8 @@ function create(core) {
         gone(id) {
             const key = plat + ':' + id;
             if (plat === 'telegram') delete data.chats[id];
-            data.gone[key] = data.gone[key] || now();
+            // ohne Heim-Server und ohne früher Gemerktes: nichts vormerken – eigene Befehle bleiben dann wie bisher erhalten
+            if (homeId() || data.rooms[key] || (data.members || {})[key] || (data.modlog || {})[key] || (data.warns || {})[key]) data.gone[key] = data.gone[key] || now();
             dropTargets(key);
         },
         joined(id, users) {
@@ -162,7 +170,7 @@ function create(core) {
         },
     });
     const welcomes = new Map();
-    const mod = moderation.create({ platform, data: () => data, save, now, log, homeId, active, roomCfg, roomW, blocked: plat => plat === 'telegram' && adultBroken,
+    const mod = moderation.create({ platform, data: () => data, save, flush, now, log, homeId, active, roomCfg, roomW, batchMs: core.batchMs, blocked: plat => plat === 'telegram' && adultBroken,
         adapters: plat => (plat === 'telegram' ? tg() : mx()) });
     if (tg()) tg().bind(hooks('telegram'));
     if (mx()) mx().bind(hooks('matrix'));
@@ -328,14 +336,16 @@ function create(core) {
         save();
         return { content: '⏰ Ich erinnere dich hier am ' + when(now() + t.ms) + '.' };
     }
-    platform.register('erinnere', { desc: 'Erinnerung in diesem Raum: 2h Text · liste · loeschen Nr.', usage: 'Zeit Text', run: (t, c) => remind(t, c) });
-    platform.register('meinedaten', { desc: 'Was der Bot über dich gespeichert hat (hier) – „loeschen“ entfernt es', usage: '[loeschen]', run: (t, c) => {
+    platform.register('erinnere', { desc: 'Erinnerung in diesem Raum: 2h Text · liste · loeschen Nr.', usage: 'Zeit Text', when: () => !!homeId(), run: (t, c) => remind(t, c) });
+    platform.register('meinedaten', { desc: 'Was der Bot über dich gespeichert hat (hier) – „loeschen“ entfernt es', usage: '[loeschen]', when: () => !!homeId(), run: (t, c) => {
         const list = mine(c), erase = /^(loeschen|löschen)$/i.test(t), p = mod.personal(c.room, c.user.id, erase);
         if (erase) { data.reminders = data.reminders.filter(r => !list.includes(r)); save(); return { content: 'Gelöscht: ' + list.length + ' Erinnerungen in diesem Raum' + (p.seen ? ' und „zuletzt gesehen“' : '') + '.' + (p.warns ? ' Verwarnungen verfallen nach 90 Tagen.' : '') }; }
-        return { content: 'In diesem Raum gespeichert: ' + list.length + ' offene Erinnerungen (`' + c.prefix + 'erinnere liste`), ' + p.warns + ' Verwarnungen' + (p.seen ? ', Name und „zuletzt gesehen“' : '') + '. Nachrichteninhalte speichert der Bot nicht.' };
+        return { content: 'In diesem Raum gespeichert: ' + list.length + ' offene Erinnerungen (`' + c.prefix + 'erinnere liste`), ' + p.warns + ' Verwarnungen' + (p.seen ? ', Name und „zuletzt gesehen“' : '') + '. Nachrichteninhalte speichert der Bot nicht.'
+            + (p.about.length ? '\nModerations-Protokoll über dich:\n' + p.about.slice(0, 10).map(e => '• ' + when(e.at) + ' – ' + e.label + (e.reason ? ': ' + e.reason : '')).join('\n') : '') };
     } });
     async function runReminders() {
         for (const r of data.reminders.filter(x => x.at <= now())) {
+            if (!homeId()) { if (now() - r.at > 3600000) { data.reminders.splice(data.reminders.indexOf(r), 1); save(); } continue; }   // ausgeschaltet: nicht senden, Frist läuft
             const t = split(r.key), a = t.plat === 'telegram' ? tg() : mx();
             let ok = false;
             r.busy = true; flush();

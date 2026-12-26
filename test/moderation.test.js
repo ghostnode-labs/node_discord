@@ -18,11 +18,12 @@ function fakes(o = {}) {
     const clock = () => t, calls = [], mx = [], logs = [];
     const chats = { '-100': { id: -100, type: 'supergroup', title: 'Testgruppe' }, '-200': { id: -200, type: 'supergroup', title: 'Geheim', username: 'geheim' } };
     const members = { [TG.BOT]: { status: 'administrator', can_delete_messages: true, can_restrict_members: true }, [TG.CHEF]: { status: 'creator' }, [TG.HELFER]: { status: 'administrator', can_restrict_members: false }, [TG.MIA]: { status: 'member' }, [TG.TOM]: { status: 'member' } };
+    const opt = { allow: true, gap: 0, createVersion: '', onPut: null };
     const tgFetch = async (u, init) => {
         const method = u.split('/').pop(), p = JSON.parse(init.body || '{}'); calls.push([method, p]);
         const ok = result => ({ ok: true, status: 200, json: async () => ({ ok: true, result }) }), no = () => ({ ok: false, status: 400, json: async () => ({ ok: false, error_code: 400, description: 'Bad Request: user not found' }) });
         if (method === 'getChat') return ok(chats[p.chat_id]);
-        if (method === 'getChatMember') return members[p.user_id] ? ok(Object.assign({ user: { id: p.user_id, first_name: 'U' + p.user_id } }, members[p.user_id])) : no();
+        if (method === 'getChatMember') return members[p.user_id] ? ok(Object.assign({ user: { id: p.user_id, first_name: 'U' + p.user_id, username: 'u' + p.user_id } }, members[p.user_id])) : no();
         if (method === 'getChatMemberCount') return ok(5);
         if (method === 'getChatAdministrators') return ok([{ status: 'creator', user: { id: TG.CHEF, first_name: 'Chef' } }]);
         return ok({ message_id: 1 });
@@ -32,16 +33,19 @@ function fakes(o = {}) {
         const p = decodeURIComponent(new URL(u).pathname.replace('/_matrix/client/v3', '')), body = init.body ? JSON.parse(init.body) : undefined;
         const res = (status, j) => ({ ok: status < 400, status, json: async () => j });
         const pl = () => ({ users: Object.assign({}, levels), events: { 'm.room.power_levels': 50 } });
+        if (opt.gap && /\/state$/.test(p)) { const snap = pl(); await new Promise(r => setTimeout(r, opt.gap)); return res(200, [{ type: 'm.room.power_levels', state_key: '', content: snap }]); }
+        if (/\/state\/m\.room\.member\//.test(p)) return res(404, { errcode: 'M_NOT_FOUND' });
+        if (init.method === 'PUT' && /power_levels/.test(p) && opt.onPut) opt.onPut();
         if (/\/state\/m\.room\.power_levels\/$/.test(p)) { if (init.method === 'PUT') { mx.push(['levels', body.users]); for (const k of Object.keys(levels)) delete levels[k]; Object.assign(levels, body.users); return res(200, {}); } return res(200, pl()); }
         if (/\/state\/m\.room\.name\/$/.test(p)) return res(200, { name: 'Treff' });
         if (/\/state\/[^/]+\/$/.test(p)) return res(404, { errcode: 'M_NOT_FOUND' });
-        if (/\/state$/.test(p)) return res(200, [{ type: 'm.room.power_levels', state_key: '', content: pl() }]);
+        if (/\/state$/.test(p)) return res(200, (opt.createVersion ? [{ type: 'm.room.create', state_key: '', sender: '@gruender:x', content: { room_version: opt.createVersion } }] : []).concat({ type: 'm.room.power_levels', state_key: '', content: pl() }));
         if (/joined_members$/.test(p)) return res(200, { joined: { '@bot:x': {}, '@mod:x': {}, '@mia:x': { display_name: 'Mia' } } });
         if (/\/event\//.test(p)) return res(200, { sender: '@mia:x' });
         mx.push([p.replace(/^\/rooms\/[^/]+\//, '').replace(/\/[0-9a-f-]{36}$/, ''), body]);
         return res(200, {});
     };
-    const site = { call: async () => ({ allowed: true }) };
+    const site = { call: async () => ({ allowed: opt.allow }) };
     const PL = platform.create({ H: {}, WH: {}, now: clock, log: () => {} });
     const adult = { tgChatOk: c => c.username === 'geheim' || String(c.id) === '-200', tgKnows: () => false, tgSeen: async () => {} };
     const T = telegram.create({ cfg: { token: '123456:' + 'a'.repeat(35) }, fetchFn: tgFetch, site, platform: PL, adult, log: (...a) => logs.push(a.join(' ')), now: clock });
@@ -49,12 +53,14 @@ function fakes(o = {}) {
     const M = matrix.create({ cfg: { homeserver: 'https://matrix.example', token: 'tok' }, fetchFn: mxFetch, site, platform: PL, log: (...a) => logs.push(a.join(' ')), now: clock });
     M._t.setMe('@bot:x'); M._t.joined.add('!ok:x');
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gn-mod-')), 'rooms.json');
-    const R = rooms.create({ platform: PL, tg: T, mx: M, file, log: (...a) => logs.push(a.join(' ')), now: clock, env: () => ({ HOME_GUILD_ID: HOME, OWNER_ID: OWNER }), botGuilds: () => [HOME] });
+    const env = { HOME_GUILD_ID: o.nohome ? '' : HOME, OWNER_ID: OWNER };
+    const again = () => rooms.create({ platform: PL, tg: T, mx: M, file, log: (...a) => logs.push(a.join(' ')), now: clock, env: () => env, botGuilds: () => [HOME], batchMs: 20 });
+    const R = again();
     const replies = () => calls.filter(c => c[0] === 'sendMessage').map(c => c[1].text);
     /** Telegram-Nachricht von from; reply = ID, auf deren Nachricht geantwortet wird */
     const say = async (from, text, extra = {}, chat = '-100') => {
         t += 3000;
-        const m = Object.assign({ message_id: ++mid, date: Math.floor(t / 1000), chat: chats[chat], from: { id: from, first_name: 'U' + from, username: 'u' + from }, text }, extra.reply ? { reply_to_message: { from: { id: extra.reply, first_name: 'U' + extra.reply } } } : {}, extra.msg);
+        const m = Object.assign({ message_id: ++mid, date: Math.floor(t / 1000), chat: chats[chat], from: { id: from, first_name: 'U' + from, username: 'u' + from }, text }, extra.reply ? { reply_to_message: { text: 'x', from: { id: extra.reply, first_name: 'U' + extra.reply } } } : {}, extra.msg);
         await T._t.handle([extra.edited ? { update_id: mid, edited_message: m } : { update_id: mid, message: m }]); await settle();
     };
     const mxSay = async (sender, body, content = {}) => {
@@ -62,7 +68,7 @@ function fakes(o = {}) {
         await M._t.handleSync({ rooms: { join: { '!ok:x': { timeline: { events: [{ type: 'm.room.message', event_id: '$e' + (++mid), sender, origin_server_ts: t, content: Object.assign({ msgtype: 'm.text', body }, content) }] } } } } }, false); await settle();
     };
     const acted = () => calls.filter(c => /restrictChatMember|banChatMember|unbanChatMember|deleteMessage/.test(c[0])).map(c => c[0]);
-    return { R, PL, T, M, calls, mx, logs, levels, members, say, mxSay, replies, acted, file, step: ms => { t += ms; }, now: clock };
+    return { opt, chats, again, R, PL, T, M, calls, mx, logs, levels, members, say, mxSay, replies, acted, file, step: ms => { t += ms; }, now: clock };
 }
 const tg = 'telegram:-100', mxk = 'matrix:!ok:x';
 
@@ -161,4 +167,141 @@ test('Gesehene Personen, Protokoll und Verwarnungen: meinedaten, Verfall nach 90
     await f.say(TG.TOM, 'hi'); await f.say(TG.CHEF, '/warnen', { reply: TG.TOM }); f.step(91 * 86400000); await f.R.tick();
     const d = f.R._data();
     assert.deepStrictEqual([d.members, d.modlog, d.warns[tg]], [{}, {}, undefined]);
+});
+
+// ---------------- Nach der Prüfung von 631e9b4 ----------------
+const stumm = (R, user, minutes = 10) => R.handle({ op: 'mod_do', key: mxk, action: 'mute', user, minutes }, 'Luna').catch(e => 'nein: ' + e.message);
+const kurz = () => new Promise(r => setTimeout(r, 80));
+const banned = f => f.calls.filter(c => c[0] === 'banChatMember').map(c => c[1].user_id);
+
+test('M1: @Name gilt nur, was Telegram jetzt sagt; Thread-Rückfall ist keine Antwort', async () => {
+    const f = fakes();
+    await f.say(TG.TOM, 'hi', { msg: { from: { id: TG.TOM, first_name: 'Tom', username: 'foo' } } });
+    f.members[TG.TOM].user = { id: TG.TOM, first_name: 'Tom', username: 'tom_neu' };
+    await f.say(TG.CHEF, '/bann @foo Spam');
+    assert.deepStrictEqual(banned(f), []); assert.match(f.replies().at(-1), /auf eine Nachricht/);
+    f.members[TG.TOM].user.username = 'foo'; f.members[30] = { status: 'member', user: { id: 30, first_name: 'Neu', username: 'foo' } };
+    await f.say(30, 'x', { msg: { from: { id: 30, first_name: 'Neu', username: 'foo' } } });
+    await f.say(TG.CHEF, '/bann @foo'); assert.deepStrictEqual(banned(f), [], 'mehrere Treffer');
+    await f.mxSay('@mod:x', '!bann Spam', { 'm.relates_to': { rel_type: 'm.thread', event_id: '$root', is_falling_back: true, 'm.in_reply_to': { event_id: '$letzte' } } });
+    assert.ok(!f.mx.some(c => c[0] === 'ban'));
+});
+
+test('M2: GhostChat-Stumm setzt nur den eigenen Wert zurück, hintereinander, auch nach langer Pause; Vermerk vor dem Aufruf', async () => {
+    for (const change of [l => { l['@mia:x'] = 0; }, l => { delete l['@mia:x']; }, l => { l['@mia:x'] = 10; }, l => { l['@mia:x'] = -50; }]) {
+        const f = fakes(); f.levels['@mia:x'] = 40; await stumm(f.R, '@mia:x'); change(f.levels);
+        const soll = f.levels['@mia:x']; f.step(11 * 60000); await f.R.tick();
+        assert.deepStrictEqual([f.levels['@mia:x'], f.R._data().unmutes.length], [soll, 0]);
+    }
+    const g = fakes(); g.opt.gap = 20;
+    await Promise.all([stumm(g.R, '@mia:x'), stumm(g.R, '@tom:x')]);
+    assert.deepStrictEqual([g.levels['@mia:x'], g.levels['@tom:x'], g.R._data().unmutes.length], [-1, -1, 2]);
+    const h = fakes(); h.levels['@mia:x'] = -50;
+    assert.match(await stumm(h.R, '@mia:x'), /schon eingeschränkt/); assert.strictEqual(h.levels['@mia:x'], -50);
+    const i = fakes(); let gemerkt = -1;
+    i.opt.onPut = () => { gemerkt = fs.existsSync(i.file) ? (JSON.parse(fs.readFileSync(i.file, 'utf8')).unmutes || []).length : 0; };
+    await stumm(i.R, '@mia:x'); assert.strictEqual(gemerkt, 1, 'vor dem Aufruf auf der Platte');
+    i.R.flush(); i.step(2 * 86400000);
+    const R = i.again(); i.M._t.joined.clear(); await R.tick(); i.M._t.joined.add('!ok:x'); await R.tick();
+    assert.deepStrictEqual([i.levels['@mia:x'], R._data().unmutes.length], [undefined, 0]);
+});
+
+test('M3: nicht freigegebene Gruppen – nichts gespeichert; später abgelehnt – sofort gelöscht', async () => {
+    const f = fakes(); f.opt.allow = false;
+    await f.say(TG.MIA, 'privates');
+    assert.deepStrictEqual([f.R._data().members, f.R._data().chats, f.R._data().seen], [{}, {}, {}]);
+    const g = fakes(); await g.say(TG.MIA, 'hallo');
+    assert.ok(g.R._data().members[tg] && g.R._data().chats['-100']);
+    g.opt.allow = false; g.step(6 * 60000); await g.say(TG.MIA, 'nochmal');
+    assert.deepStrictEqual([g.R._data().members, g.R._data().chats, g.R._data().seen], [{}, {}, {}]);
+});
+
+test('M4: ohne HOME_GUILD_ID alles wie in 2.23.0', async () => {
+    const f = fakes({ nohome: true });
+    f.PL.admin.setRules(tg, 'Regel');
+    await f.say(TG.CHEF, '/bann', { reply: TG.MIA }); await f.say(TG.CHEF, '/erinnere 1m x'); await f.say(TG.CHEF, '/meinedaten'); await f.say(TG.CHEF, '/regeln');
+    assert.deepStrictEqual([f.acted(), f.replies(), f.R._data().modlog, f.R._data().reminders], [[], [], {}, []]);
+    await f.say(TG.CHEF, '/hilfe');
+    assert.ok(!/warnen|stumm|bann|erinnere|meinedaten|regeln/.test(f.replies().at(-1)), f.replies().at(-1));
+    assert.ok(!f.PL.describe().some(([n]) => ['bann', 'erinnere', 'meinedaten'].includes(n)));
+    await f.say(TG.CHEF, '/befehl neu kick Los gehts'); await f.say(TG.TOM, '/kick'); assert.match(f.replies().at(-1), /Los gehts/);
+    f.R.hooks('telegram').gone('-100'); f.step(31 * 86400000); await f.R.tick();
+    assert.strictEqual(f.PL.admin.get(tg).cmds.kick, 'Los gehts', 'entfernt: eigene Befehle bleiben wie bisher');
+});
+
+test('M5: bestehende Einschränkung in Telegram bleibt unberührt; entstummen nur Eigenes', async () => {
+    const f = fakes(); await f.say(TG.CHEF, 'x');
+    f.members[TG.MIA] = { status: 'restricted', can_send_photos: false, until_date: 0 };
+    await f.R.handle({ op: 'automod_set', key: tg, on: true, words: ['böses'], action: 'mute', mute: 1 }, 'x');
+    await f.say(TG.MIA, 'böses'); assert.deepStrictEqual(f.acted(), ['deleteMessage']);
+    await f.say(TG.CHEF, '/stumm', { reply: TG.MIA }); assert.match(f.replies().at(-1), /schon eingeschränkt/);
+    await f.say(TG.CHEF, '/entstummen', { reply: TG.MIA }); assert.match(f.replies().at(-1), /nicht vom Bot/);
+    assert.ok(!f.acted().includes('restrictChatMember'));
+    await f.say(TG.CHEF, '/stumm 10m', { reply: TG.TOM });
+    f.members[TG.TOM] = { status: 'restricted', until_date: f.calls.find(c => c[0] === 'restrictChatMember')[1].until_date };
+    f.calls.length = 0; await f.say(TG.CHEF, '/entstummen', { reply: TG.TOM }); assert.deepStrictEqual(f.acted(), ['restrictChatMember']);
+});
+
+test('S1/S2: Umgehungen des AutoMod greifen nicht; Zitate zählen nicht als eigener Text', async () => {
+    const f = fakes(); await f.say(TG.CHEF, 'x');
+    await f.R.handle({ op: 'automod_set', key: tg, on: true, words: ['böses'], links: true }, 'x');
+    for (const t of ['bö\u200bses', 'bo\u0308ses', 'ｂöｓｅｓ', 'schau evil.com an']) { f.calls.length = 0; await f.say(TG.MIA, t); assert.deepStrictEqual(f.acted(), ['deleteMessage'], JSON.stringify(t)); }
+    for (const t of ['z.B. bild.jpg', 'schreib an a@b.de']) { f.calls.length = 0; await f.say(TG.MIA, t); assert.deepStrictEqual(f.acted(), [], t); }
+    const kanal = { msg: { sender_chat: { id: -900, type: 'channel', title: 'Fremd' }, from: { id: 136817688, is_bot: true, first_name: 'Channel' } } };
+    await f.say(TG.MIA, 'harmlos', kanal); assert.deepStrictEqual(f.acted(), ['deleteMessage']);
+    f.calls.length = 0; f.chats['-100'].linked_chat_id = -900; await f.say(TG.MIA, 'harmlos', kanal);
+    await f.say(TG.MIA, 'als Gruppe', { msg: { sender_chat: f.chats['-100'] } });
+    assert.deepStrictEqual(f.acted(), []);
+    await f.R.handle({ op: 'automod_set', key: mxk, on: true, words: ['pfui'], links: true }, 'x');
+    const geloescht = async (body, c) => { f.mx.length = 0; await f.mxSay('@mia:x', body, c); return f.mx.some(x => /^redact/.test(x[0])); };
+    assert.strictEqual(await geloescht('harmlos', { format: 'org.matrix.custom.html', formatted_body: '<b>pf</b>ui' }), true);
+    assert.strictEqual(await geloescht('> <@admin:x> siehe https://doku.example\n\ndanke @mod:server.de!', { 'm.relates_to': { 'm.in_reply_to': { event_id: '$a' } }, format: 'org.matrix.custom.html', formatted_body: '<mx-reply><blockquote><a href="https://doku.example">pfui</a></blockquote></mx-reply>danke' }), false);
+});
+
+test('S3/S4: Systemmeldung ist kein Ziel; /kick entbannt keine Gebannten; normale Gruppen', async () => {
+    const f = fakes();
+    await f.say(TG.CHEF, '/bann', { msg: { reply_to_message: { from: { id: TG.MIA, first_name: 'Mia' }, new_chat_members: [{ id: TG.TOM, first_name: 'Tom' }] } } });
+    assert.deepStrictEqual(banned(f), []);
+    f.members[TG.TOM] = { status: 'kicked' };
+    await f.say(TG.CHEF, '/kick', { reply: TG.TOM }); assert.deepStrictEqual(f.acted(), []); assert.match(f.replies().at(-1), /gebannt/);
+    f.chats['-100'].type = 'group';
+    await f.say(TG.CHEF, '/kick', { reply: TG.MIA }); assert.deepStrictEqual(f.acted(), ['banChatMember']); assert.match(f.replies().at(-1), /Entfernt/);
+});
+
+test('S5: Flut – einmal stumm, danach nur gesammelt löschen, ein Protokoll', async () => {
+    const f = fakes(); await f.say(TG.CHEF, 'x');
+    await f.R.handle({ op: 'automod_set', key: tg, on: true, flood: true, action: 'mute' }, 'x');
+    for (let i = 0; i < 15; i++) { f.step(-2900); await f.say(TG.TOM, 'x'); }
+    await kurz();
+    const n = m => f.calls.filter(c => c[0] === m).length;
+    assert.deepStrictEqual([n('restrictChatMember'), n('deleteMessage'), f.R._data().modlog[tg].length], [1, 1, 2]);
+    assert.strictEqual(f.calls.filter(c => c[0] === 'deleteMessages').reduce((s, c) => s + c[1].message_ids.length, 0), 9);
+});
+
+test('S6/S7/S8/S9: meinedaten nennt Protokoll; defekte Einträge; neue Raumversionen; verschwundene 18+-Liste', async () => {
+    const f = fakes(); await f.say(TG.MIA, 'x'); await f.say(TG.CHEF, '/stumm 10m Werbung', { reply: TG.MIA }); await f.say(TG.MIA, '/meinedaten');
+    assert.match(f.replies().at(-1), /Protokoll über dich[\s\S]*Stumm: Werbung/); assert.ok(!/U10/.test(f.replies().at(-1)), 'nicht wer');
+    const d = f.R._data(); d.modlog[tg].push(null); d.warns[tg] = { 5: [null] }; d.members[tg]['6'] = null; d.unmutes.push(null);
+    await f.R.tick(); assert.ok(d.modlog[tg].every(Boolean) && !('6' in (d.members[tg] || {})));
+    const g = fakes(); g.opt.createVersion = '13';
+    await g.mxSay('@mod:x', '!bann @gruender:x'); assert.match(g.mx.at(-1)[1].body, /Admins/);
+    const h = fakes(); h.R.hooks('telegram').mark('-555'); h.R.flush();
+    fs.rmSync(path.join(path.dirname(h.file), 'rooms-adult.json'));
+    const R = h.again();
+    assert.ok((await R.handle({ op: 'home' }, 'x')).warnings.some(w => /18\+-Merkliste/.test(w)));
+});
+
+test('S10: die Bann-Rückfrage nennt den Namen', () => {
+    const vm = require('vm'), handlers = {}; let frage = '';
+    const G = { home: true }, window = { GNCTX: { api: () => new Promise(() => {}), esc: String, toast: () => {}, card: () => '', fill: () => {}, errHtml: () => '', loadingP: '', dtl: String, writable: () => true, navList: () => [], loadCh: async () => [], render: () => {}, $: () => null, G, gid: HOME, tab: 'members', SC: {} } };
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'plattform-ui.js'), 'utf8'), { window, document: { addEventListener: (n, h) => { handlers[n] = h; }, querySelectorAll: () => [] }, confirm: t => { frage = t; return false; } });
+    handlers.click({ target: { closest: () => ({ dataset: { pa: 'mod', op: 'ban', u: '20', n: 'Mia' } }) } });
+    assert.match(frage, /„Mia“ \(20\)/);
+});
+
+test('lange Nachrichten ohne Leerzeichen halten den Bot nicht auf', () => {
+    for (const t of ['wort'.repeat(15000), '!'.repeat(60000), '@'.repeat(60000), 'a.'.repeat(30000), 'a '.repeat(30000)]) {
+        const start = Date.now(); linkHit(t, [], []);
+        assert.ok(Date.now() - start < 1000, t.slice(0, 8));
+    }
 });
