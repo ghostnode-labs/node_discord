@@ -18,7 +18,7 @@ const ADULT_EVENT = 'dev.ghostnode-labs.adult';
 const ENC = 'm.room.encryption';
 const FILTER = JSON.stringify({
     presence: { not_types: ['*'] }, account_data: { not_types: ['*'] },
-    room: { ephemeral: { not_types: ['*'] }, account_data: { not_types: ['*'] }, timeline: { limit: 30, types: ['m.room.message', 'm.room.member', 'm.reaction', ENC, ADULT_EVENT] }, state: { types: [ENC, ADULT_EVENT] } },
+    room: { ephemeral: { not_types: ['*'] }, account_data: { not_types: ['*'] }, timeline: { limit: 30, types: ['m.room.message', 'm.room.member', 'm.reaction', 'm.room.redaction', ENC, ADULT_EVENT] }, state: { types: [ENC, ADULT_EVENT] } },
 });
 
 function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now }) {
@@ -139,9 +139,12 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
      * Ein Tag beginnt bei „<“ vor Buchstabe, „/“, „!“ oder „?“ und endet am ersten „>“ außerhalb von Anführungszeichen, ein Kommentar bei „-->“;
      * bleibt etwas offen, zählt es als Text. Eigene Umsetzung.
      */
+    const COMMENT_END = /--!?>/g;
     const ENTITY = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', shy: '\u00ad', auml: 'ä', ouml: 'ö', uuml: 'ü', Auml: 'Ä', Ouml: 'Ö', Uuml: 'Ü', szlig: 'ß', zwj: '\u200d', zwnj: '\u200c' };
     const BLOCK = /^\/?(br|p|div|li|ul|ol|h[1-6]|blockquote|tr|td|pre)(?![a-z0-9])/i;
-    const decode = t => t.replace(/&(#x[0-9a-f]{1,6}|#[0-9]{1,7}|[a-z]{2,6});/gi, (m, e) => (e[0] === '#' ? String.fromCodePoint(Math.min(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : Number(e.slice(1)), 0x10ffff)) : Object.prototype.hasOwnProperty.call(ENTITY, e) ? ENTITY[e] : m));
+    // Zahlen-Zeichen auch ohne Semikolon (so lesen es Browser)
+    const decode = t => t.replace(/&(?:(#x[0-9a-f]{1,6}|#[0-9]{1,7});?|([a-z]{2,6});)/gi, (m, num, e) => (num ? String.fromCodePoint(Math.min(num[1] === 'x' || num[1] === 'X' ? parseInt(num.slice(2), 16) : Number(num.slice(1)), 0x10ffff)) : Object.prototype.hasOwnProperty.call(ENTITY, e) ? ENTITY[e] : m));
+    const href = v => { const u = decode(v).replace(/[\t\n\r]/g, '').trim(); return u.startsWith('//') ? 'https:' + u : u; };
     function parseHtml(h) {
         const src = String(h || ''), out = [], links = [], n = src.length;
         let i = 0, plain = 0;
@@ -149,7 +152,10 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
             if (src[i] !== '<' || !/[a-z/!?]/i.test(src[i + 1] || '')) { i++; continue; }
             let end = -1;
             const comment = src.startsWith('<!--', i);
-            if (comment) { const j = src.indexOf('-->', i + 4); end = j < 0 ? -1 : j + 2; }
+            if (comment) {   // Ende: „-->“, „--!>“ oder sofort „<!-->“
+                if (src.startsWith('<!-->', i)) end = i + 4; else if (src.startsWith('<!--->', i)) end = i + 5;
+                else { COMMENT_END.lastIndex = i + 4; const hit = COMMENT_END.exec(src); end = hit ? hit.index + hit[0].length - 1 : -1; }
+            }
             else {
                 let quote = '', eq = false;
                 for (let j = i + 1; j < n; j++) {
@@ -165,7 +171,7 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
             if (!comment) {
                 const tag = src.slice(i + 1, end);
                 if (BLOCK.test(tag)) out.push(' ');
-                if (/^a\s/i.test(tag)) for (const m of tag.matchAll(/([^\s=\/"']+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)) if (m[1].toLowerCase() === 'href') links.push(decode(m[2] || m[3] || m[4] || ''));
+                if (/^a[\s/]/i.test(tag)) for (const m of tag.matchAll(/([^\s=\/"']+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)) if (m[1].toLowerCase() === 'href') links.push(href(m[2] || m[3] || m[4] || ''));
             }
             i = plain = end + 1;
         }
@@ -193,23 +199,37 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
         while (i < lines.length && lines[i].startsWith('>')) i++;
         return [lines.slice(0, i).map((l, n) => l.slice(2).replace(n ? /^$/ : /^(\* )?<@[^>\n]+> ?/, '')).join('\n'), lines.slice(i).join('\n').replace(/^\n+/, '')];
     }
+    /** erstes <mx-reply>…</mx-reply> → [Anfang, Länge] – gesucht, nicht mit Abstands-Muster (sonst quadratisch) */
+    function findQuote(h) {
+        const a = h.search(/<mx-reply>/i), n = a < 0 ? -1 : h.slice(a).search(/<\/mx-reply>/i);
+        return n < 0 ? [-1, 0] : [a, n + 11];
+    }
+    const noQuote = h => { const [a, len] = findQuote(h); return a < 0 ? h : h.slice(0, a) + h.slice(a + len); };
     /**
-     * Inhalt ohne Zitat der beantworteten Nachricht. Entfernt wird nur, was wirklich mit ihr übereinstimmt – selbst gebaute Zitate
-     * (oder eine nicht ladbare Nachricht) zählen als eigener Text.
+     * Inhalt ohne Zitat der beantworteten Nachricht, je Ereignis nur einmal berechnet. Entfernt wird nur, was wirklich mit ihr
+     * übereinstimmt – selbst gebaute Zitate (oder eine nicht ladbare Nachricht) zählen als eigener Text.
+     * Ohne Heim-Server wird nichts nachgeladen (Verhalten wie bisher: Rückfall nach seiner Form entfernen).
      */
-    async function own(roomId, c) {
+    const stripped = new WeakMap();
+    function own(roomId, c) {
+        if (!stripped.has(c)) stripped.set(c, strip(roomId, c));
+        return stripped.get(c);
+    }
+    async function strip(roomId, c) {
         const rel = c['m.relates_to'] && c['m.relates_to']['m.in_reply_to'];
         const body = String(c.body || ''), formatted = String(c.formatted_body || '');
-        if (!rel || !rel.event_id || (!/^> /.test(body) && !/<mx-reply>/i.test(formatted))) return c;
+        if (!rel) return c;
+        if (!wanted()) return Object.assign({}, c, { body: splitQuote(body)[1], formatted_body: noQuote(formatted) });
+        const [a, len] = findQuote(formatted);
+        if (!rel.event_id || (!/^> /.test(body) && a < 0)) return c;
         const p = await parentEvent(roomId, rel.event_id), pc = p && p.content;
         if (!pc || typeof pc.body !== 'string') return c;
         const out = Object.assign({}, c);
         const [quoted, rest] = splitQuote(body), original = squeeze(splitQuote(pc.body)[1]);
         if (quoted && squeeze(quoted) === original) out.body = rest;
-        const a = formatted.search(/<mx-reply>/i), len = a < 0 ? -1 : formatted.slice(a).search(/<\/mx-reply>/i);
-        if (len >= 0) {
-            const inner = squeeze(visible(formatted.slice(a + 10, a + len))), want = [original, squeeze(visible(String(pc.formatted_body || '').replace(/<mx-reply>[\s\S]{0,20000}?<\/mx-reply>/i, '')))].filter(Boolean);
-            if (want.some(w => inner.endsWith(w) && /^(In reply to\s*@\S+)?\s*$/.test(inner.slice(0, inner.length - w.length)))) out.formatted_body = formatted.slice(0, a) + formatted.slice(a + len + 11);
+        if (a >= 0) {
+            const inner = squeeze(visible(formatted.slice(a + 10, a + len - 11))), want = [original, squeeze(visible(noQuote(String(pc.formatted_body || ''))))].filter(Boolean);
+            if (want.some(w => inner.endsWith(w) && /^(In reply to\s*@\S+)?\s*$/.test(inner.slice(0, inner.length - w.length)))) out.formatted_body = formatted.slice(0, a) + formatted.slice(a + len);
         }
         return out;
     }
@@ -217,7 +237,7 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
         if (!hooks.message || !wanted() || ev.sender === me || !ev.sender || (ev.origin_server_ts && clock() - ev.origin_server_ts > MAX_AGE)) return false;
         let c = ev.content || {};
         const edited = !!(c['m.relates_to'] && c['m.relates_to'].rel_type === 'm.replace');
-        if (edited && c['m.new_content']) c = c['m.new_content']; else c = await own(roomId, c);
+        if (edited && c['m.new_content']) c = c['m.new_content']; else if (ev.content) c = await own(roomId, ev.content);
         const h = parseHtml(c.formatted_body);
         return !!(await hooks.message(roomId, { id: ev.event_id, edited, user: { id: ev.sender, name: String(ev.sender).replace(/^@/, '').split(':')[0] }, text: String(c.body || ''), html: () => h.text, links: h.links, approved: vet(roomId).then(v => v.ok) }));
     }
@@ -293,9 +313,10 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
                 }
                 if (e.type === 'm.reaction') {
                     const rel = (e.content || {})['m.relates_to'];
-                    if (rel && rel.rel_type === 'm.annotation' && e.sender !== me && wanted()) queue(id, async () => { if ((await vet(id)).ok) hook('reaction', id, { target: String(rel.event_id), key: String(rel.key), user: { id: e.sender, name: String(e.sender).replace(/^@/, '').split(':')[0] } }); });
+                    if (rel && rel.rel_type === 'm.annotation' && e.sender !== me && wanted()) queue(id, async () => { if ((await vet(id)).ok && joined.has(id)) hook('reaction', id, { event: e.event_id, target: String(rel.event_id), key: String(rel.key), user: { id: e.sender, name: String(e.sender).replace(/^@/, '').split(':')[0] } }); });
                     continue;
                 }
+                if (e.type === 'm.room.redaction') { const t = e.redacts || (e.content || {}).redacts; if (t && wanted()) queue(id, () => hook('unreact', id, String(t))); continue; }
                 if (e.type !== 'm.room.message') continue;
                 if (wanted()) vet(id).then(v => { if (v.ok && joined.has(id)) hook('seen', id); }).catch(() => {});   // erst nach der Freigabe merken
                 queue(id, () => screen(id, e).then(gone => (gone ? null : onMessage(id, e))));
@@ -311,6 +332,7 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
                 if (since) q.set('since', since);
                 const j = await hs('GET', '/sync?' + q.toString(), undefined, { timeout: 70000 });
                 const initial = !since;
+                if (!st.connected) hook('online');   // Verbindung steht (wieder): aufgeschobene Aufgaben gleich versuchen
                 since = String(j.next_batch || since); backoff = 1000; st.connected = true; st.lastError = ''; st.lastSync = clock();
                 await handleSync(j, initial);
             } catch (e) {

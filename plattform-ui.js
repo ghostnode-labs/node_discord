@@ -167,7 +167,7 @@ window.PLAT = (() => {
     const cmd = n => '<code>' + (S.plat === 'telegram' ? '/' : '!') + n + '</code>';
     function eventsView(d) {
         const list = d.events || [];
-        return h2('📅 Nächste Termine', d.error ? '<p class="muted">⚠ ' + esc(d.error) + '</p>' : list.length ? wide('<table><tr><th>Wann</th><th>Was</th><th>Wo</th></tr>' + list.map(e => '<tr><td>' + esc(dtl(e.start * 1000)) + '</td><td>' + esc(e.title) + '</td><td>' + esc(e.location || '') + '</td></tr>').join('') + '</table>') : '<p class="muted">Keine Termine in den nächsten 90 Tagen.</p>')
+        return h2('📅 Nächste Termine', d.error ? '<p class="muted">⚠ ' + esc(d.error) + '</p>' : list.length ? wide('<table><tr><th>Wann</th><th>Was</th><th>Wo</th></tr>' + list.map(e => '<tr><td>' + esc(dtl(e.start * 1000)) + '</td><td>' + esc(e.title) + (e.cancelled ? ' <b>(abgesagt)</b>' : '') + '</td><td>' + esc(e.location || '') + '</td></tr>').join('') + '</table>') : '<p class="muted">Keine Termine in den nächsten 90 Tagen.</p>')
             + h2('🔔 In diesem Raum ankündigen', check('pEvRemind', d.cfg.remind, 'Erinnerung vor Beginn') + '<label class="f"><span>Minuten vorher (10 bis 10080)</span><input type="number" id="pEvMin" min="10" max="10080" value="' + esc(d.cfg.minutes) + '"></label>'
                 + check('pEvCancel', d.cfg.cancel, 'Absage oder Verschiebung melden') + hint('Neue Termine meldet der Bereich „Auto-Posts“. Quelle ist der öffentliche Kalender der Webseite.') + saveBtn('evsave'));
     }
@@ -191,7 +191,7 @@ window.PLAT = (() => {
             + h2('Gibt es hier nicht', '<p class="muted">Starboard und eigene Sprachkanäle hängen an Discord-Funktionen (Reaktions-Ränge, Kanäle anlegen) und bleiben dort.</p>');
     }
     const devView = d => h2('🤖 Automatik: Entwickler-Feeds', [0, 1, 2].map(i => '<label class="f"><span>GitHub-Repository ' + (i + 1) + ' (besitzer/name)</span><input type="text" data-repo maxlength="140" value="' + esc(d.repos[i] || '') + '"></label>').join('')
-        + hint('Neue Releases werden mit Titel und Link gemeldet; nach einem Neustart wird nichts nachgeholt. CI- und Status-Kanäle bleiben Discord vorbehalten (Status gibt es unter „Auto-Posts“).') + saveBtn('devsave'));
+        + hint('GitHub ist ein US-Anbieter (CLOUD Act) – abgefragt wird nur, wenn hier ein Repository eingetragen ist. Neue Releases werden mit Titel und Link gemeldet; nach einem Neustart wird nichts nachgeholt. CI- und Status-Kanäle bleiben Discord vorbehalten (Status gibt es unter „Auto-Posts“).') + saveBtn('devsave'));
     function drawDetail() { if (S.detail) put('detail', detail()); }
 
     function schedTable(list) {

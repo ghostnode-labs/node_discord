@@ -11,7 +11,8 @@ const { BALL } = require('./extras');
 
 const DAY = 86400000;
 const XP_PAUSE = 60000, XP_KEEP = 180 * DAY, GW_KEEP = 30 * DAY, SG_KEEP = 90 * DAY;
-const MAX_XP = 2000, MAX_GW = 50, MAX_ENTRANTS = 5000, MAX_SG = 100, MAX_SG_DAY = 3, REPO = /^[A-Za-z0-9_.-]{1,39}\/[A-Za-z0-9_.-]{1,100}$/;
+const MAX_XP = 2000, MAX_GW = 50, MAX_ENTRANTS = 5000, MAX_SG = 100, MAX_SG_DAY = 3, MAX_REPOS = 15;
+const REPO = /^(?!\.{1,2}\/)[A-Za-z0-9_.-]{1,39}\/(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}$/;
 const bad = m => { throw new Error(m); };
 const clean = (v, max) => String(v === undefined || v === null ? '' : v).replace(/\p{C}/gu, ' ').replace(/[@<>*`]/g, '').replace(/\s+/g, ' ').trim().slice(0, max);
 const cleanName = v => clean(v, 40).replace(/[.:\/\\。．｡]+/g, ' ').trim() || 'jemand';   // Namen nie als Link
@@ -57,6 +58,20 @@ function create(core) {
         return { content: top.length ? '🏆 Rangliste\n' + top.map(x => x.rank + '. ' + x.name + ' – Level ' + x.level + ' (' + x.xp + ' XP)').join('\n') : 'Noch keine Punkte.' };
     } });
 
+    // Teilnahmen und Stimmen gleich auf die Platte (gebündelt), Zähler unter den Nachrichten nur alle paar Sekunden neu zeichnen
+    let writing = null;
+    const soon = () => { if (writing) return; writing = setTimeout(() => { writing = null; core.flush(); }, 200); if (writing.unref) writing.unref(); };
+    const dirty = new Map();
+    function redraw(id, key, msg, buttons) {
+        if (dirty.has(id)) return;
+        const t = setTimeout(async () => {
+            dirty.delete(id);
+            try { await api(key).buttons(core.ref(key), msg, buttons()); } catch (e) { log('Knopf-Zähler:', e.message); }
+        }, core.redrawMs === undefined ? 3000 : core.redrawMs);
+        if (t.unref) t.unref();
+        dirty.set(id, t);
+    }
+
     // ---------------- Gewinnspiele ----------------
     const open = key => d().giveaways.filter(g => g.key === key && !g.done);
     const joinButtons = g => [[{ text: '🎉 Teilnehmen (' + Object.keys(g.entrants).length + ')', data: 'gw:' + g.id }]];
@@ -67,7 +82,7 @@ function create(core) {
         if (!(minutes >= 1 && minutes <= 43200)) bad('Dauer: 1 Minute bis 30 Tage.');
         if (d().giveaways.length >= MAX_GW) bad('Zu viele Gewinnspiele – erst alte löschen.');
         const a = api(key), plat = parts(key).plat, g = { id: crypto.randomBytes(5).toString('hex'), key, prize, winners, end: now() + minutes * 60000, seed: crypto.randomBytes(16).toString('hex'), entrants: {}, drawn: [], done: false, msg: '' };
-        const msg = render({ content: '🎁 **Gewinnspiel: ' + prize + '**\nBis ' + when(g.end) + ' · ' + winners + ' Gewinn(e)\nMitmachen: ' + (plat === 'telegram' ? 'Knopf drücken' : 'mit 🎉 reagieren oder `!teilnehmen` schreiben') + '\nPrüfzahl: ' + sha(g.seed).slice(0, 16) });
+        const msg = render({ content: '🎁 **Gewinnspiel: ' + prize + '**\nBis ' + when(g.end) + ' · ' + winners + ' Gewinn(e)\nMitmachen: ' + (plat === 'telegram' ? 'Knopf drücken' : 'mit 🎉 reagieren oder `!teilnehmen` schreiben') + '\nPrüfzahl: ' + sha(g.seed) });
         const r = plat === 'telegram' ? await a.post(core.ref(key), msg, joinButtons(g)) : await a.send(core.ref(key), msg);
         if (!r.ok) bad(r.error);
         g.msg = r.id; d().giveaways.push(g); core.flush();
@@ -79,34 +94,56 @@ function create(core) {
         if (!core.active()) return 'Gerade pausiert.';
         if (g.entrants[uid]) return 'Du bist schon dabei.';
         if (Object.keys(g.entrants).length >= MAX_ENTRANTS) return 'Das Gewinnspiel ist voll.';
-        g.entrants[uid] = cleanName(name); save();
+        g.entrants[uid] = cleanName(name); soon();
         return 'Du bist dabei. Viel Glück!';
     }
+    /** Gewinner müssen noch da sein; ist das nicht prüfbar, bleiben sie gültig */
+    async function left(key, uid) {
+        try {
+            const a = api(key);
+            if (parts(key).plat === 'telegram') return !!(await a.mod.member({ id: core.ref(key).id }, uid)).left;
+            return ['leave', 'ban'].includes(await a.mod.membership(core.ref(key), uid));
+        } catch (e) { return false; }
+    }
     async function draw(g) {
-        const names = [], list = order(g).filter(id => !g.drawn.includes(id)).slice(0, g.winners);
-        g.done = true; g.drawn.push(...list); g.round = (g.round || 0) + 1; g.endedAt = g.endedAt || now(); core.flush();   // erst merken, dann melden: nie doppelt
-        for (const id of list) names.push(g.entrants[id]);
+        g.done = true; g.round = (g.round || 0) + 1; g.endedAt = g.endedAt || now(); core.flush();   // erst merken, dann ziehen und melden: nie doppelt
+        const list = [];
+        for (const id of order(g)) {
+            if (list.length >= g.winners) break;
+            if (!g.drawn.includes(id) && g.entrants[id] && !(await left(g.key, id))) list.push(id);
+        }
+        g.drawn.push(...list); core.flush();
+        const names = list.map(id => g.entrants[id]).filter(Boolean);
         await say(g.key, '🎁 **' + g.prize + '** – ' + (g.round > 1 ? 'neu gezogen' : 'Auslosung') + ': ' + (names.length ? names.join(', ') : 'niemand (keine weiteren Teilnehmenden)')
             + '\n' + Object.keys(g.entrants).length + ' dabei · Zufallszahl ' + g.seed + ' (Reihenfolge = SHA-256 aus „Zufallszahl|Kennung“)');
     }
     const byId = id => d().giveaways.find(g => g.id === String(id)) || bad('Gewinnspiel nicht gefunden.');
-    const gwView = g => ({ id: g.id, prize: g.prize, winners: g.winners, end: g.end, done: g.done, count: Object.keys(g.entrants).length, drawn: g.drawn.map(id => g.entrants[id] || '?'), round: g.round || 0 });
+    const gwView = g => ({ id: g.id, prize: g.prize, winners: g.winners, end: g.end, done: g.done, count: Object.keys(g.entrants).length, drawn: g.drawn.map(id => { const n = g.entrants[id] || '?'; return Object.values(g.entrants).filter(x => x === n).length > 1 ? n + ' (' + id + ')' : n; }), round: g.round || 0 });
     platform.register('teilnehmen', { desc: 'Beim laufenden Gewinnspiel mitmachen („zurueck“ = austreten)', when: () => !!core.homeId(), roomOn: room => open(room).length > 0, run: (t, c) => {
-        const g = open(c.room).at(-1);
-        if (/^zur(ü|ue)ck$/i.test(t)) { if (g.entrants[c.user.id]) { delete g.entrants[c.user.id]; save(); } return { content: 'Du bist nicht mehr dabei.' }; }
-        return { content: join(g, c.user.id, c.user.name) };
+        if (/^zur(ü|ue)ck$/i.test(t)) {
+            const mine = open(c.room).filter(g => g.entrants[c.user.id]);
+            for (const g of mine) delete g.entrants[c.user.id];
+            if (mine.length) soon();
+            return { content: mine.length ? 'Du bist nicht mehr dabei (' + mine.map(g => g.prize).join(', ') + ').' : 'Du warst bei keinem laufenden Gewinnspiel dabei.' };
+        }
+        return { content: join(open(c.room).at(-1), c.user.id, c.user.name) };
     } });
 
     // ---------------- Vorschläge ----------------
     const votes = s => [[{ text: '👍 ' + s.up.length, data: 'sg:' + s.id + ':up' }, { text: '👎 ' + s.down.length, data: 'sg:' + s.id + ':down' }]];
+    const quota = new Map();
     async function suggest(text, c) {
         const key = c.room, body = clean(text, 500);
         if (!body) return { content: 'So geht es: `' + c.prefix + 'vorschlag Deine Idee`' };
         const mine = d().suggestions.filter(s => s.key === key);
-        if (mine.filter(s => s.user === c.user.id && now() - s.at < DAY).length >= MAX_SG_DAY) return { content: '⚠ Höchstens ' + MAX_SG_DAY + ' Vorschläge am Tag.' };
+        // Tagesgrenze getrennt vom Gespeicherten (nur im Arbeitsspeicher): Löschen setzt sie nicht zurück
+        const k = key + '|' + c.user.id, today = (quota.get(k) || []).filter(t => now() - t < DAY);
+        if (Math.max(today.length, mine.filter(s => s.user === c.user.id && now() - s.at < DAY).length) >= MAX_SG_DAY) return { content: '⚠ Höchstens ' + MAX_SG_DAY + ' Vorschläge am Tag.' };
         if (mine.length >= MAX_SG) d().suggestions.splice(d().suggestions.indexOf(mine[0]), 1);
         const s = { id: crypto.randomBytes(5).toString('hex'), key, n: mine.reduce((m, x) => Math.max(m, x.n), 0) + 1, user: c.user.id, name: cleanName(c.user.name), text: body, at: now(), state: '', up: [], down: [], msg: '' };
         d().suggestions.push(s); save();
+        if (quota.size > 5000) quota.clear();
+        quota.set(k, today.concat(now()));
         const a = api(key), msg = render({ content: '💡 **Vorschlag #' + s.n + '** von ' + s.name + '\n' + s.text });
         const r = parts(key).plat === 'telegram' ? await a.post(core.ref(key), msg, votes(s)) : await a.send(core.ref(key), msg);
         if (!r.ok) { d().suggestions.splice(d().suggestions.indexOf(s), 1); save(); return { content: '⚠ Konnte den Vorschlag nicht posten.' }; }
@@ -130,12 +167,12 @@ function create(core) {
     });
 
     // ---------------- Knöpfe (Telegram) und Reaktionen (GhostChat) ----------------
-    async function callback(key, q) {
+    function callback(key, q) {
         const [kind, id, way] = q.data.split(':');
         if (kind === 'gw') {
             const g = d().giveaways.find(x => x.id === id && x.key === key);
             const before = g ? Object.keys(g.entrants).length : 0, text = join(g, q.user.id, q.user.name);
-            if (g && Object.keys(g.entrants).length !== before) await api(key).buttons(core.ref(key), g.msg, joinButtons(g));
+            if (g && Object.keys(g.entrants).length !== before) redraw(g.id, key, g.msg, () => joinButtons(g));
             return text;
         }
         const s = kind === 'sg' && d().suggestions.find(x => x.id === id && x.key === key);
@@ -144,38 +181,60 @@ function create(core) {
         const had = s[way].includes(q.user.id);
         s.up = s.up.filter(u => u !== q.user.id); s.down = s.down.filter(u => u !== q.user.id);
         if (!had && s.up.length + s.down.length < MAX_ENTRANTS) s[way].push(q.user.id);
-        save();
-        await api(key).buttons(core.ref(key), s.msg, votes(s));
+        soon();
+        redraw(s.id, key, s.msg, () => votes(s));
         return had ? 'Stimme zurückgenommen.' : 'Danke für deine Stimme.';
     }
-    /** GhostChat: 🎉 auf die Gewinnspiel-Nachricht = dabei; 👍/👎 zählt der Raum selbst */
+    /** GhostChat: 🎉 auf die Gewinnspiel-Nachricht = dabei (Zurücknehmen trägt aus); 👍/👎 zählt der Raum selbst */
     function reaction(key, r) {
         if (r.key.replace(/️/g, '') !== '🎉') return;
         const g = open(key).find(x => x.msg === r.target);
-        if (g) join(g, r.user.id, r.user.name);
+        if (!g) return;
+        join(g, r.user.id, r.user.name);
+        if (r.event && g.entrants[r.user.id]) { g.reacts = g.reacts || {}; g.reacts[r.event] = r.user.id; soon(); }
+    }
+    function unreact(key, event) {
+        for (const g of open(key)) { const uid = g.reacts && g.reacts[event]; if (uid) { delete g.entrants[uid]; delete g.reacts[event]; soon(); } }
     }
 
     // ---------------- Termine ----------------
     const eventId = x => x.title + '|' + x.start;
+    const MISSES = 3;   // erst nach drei erfolgreichen Abrufen ohne den Termin gilt er als abgesagt
     async function events() {
         const keys = Object.keys(d().rooms).filter(k => !d().gone[k] && (cfg(k).events.remind || cfg(k).events.cancel));
         for (const k of Object.keys(d().marks)) if (!keys.includes(k)) delete d().marks[k];
         if (!keys.length || !core.sources.events) return;
         let list;
-        try { list = (await core.sources.events()) || []; } catch (e) { log('Termine:', e.message); return; }   // Quelle nicht erreichbar: nichts als abgesagt werten
+        try { list = await core.sources.events(); if (!Array.isArray(list)) throw new Error('keine Terminliste'); }
+        catch (e) { log('Termine:', e.message); return; }   // Quelle nicht erreichbar: nichts als abgesagt werten
         const ids = new Set(list.map(eventId)), lastStart = list.length ? Math.max(...list.map(x => x.start)) : 0, t = now() / 1000;
+        const head = x => '**' + clean(x.title, 200) + '** – ' + when(x.start * 1000);
         for (const key of keys) {
-            const c = cfg(key).events, m = d().marks[key] = d().marks[key] || { known: {}, reminded: {} };
+            const c = cfg(key).events, first = !d().marks[key], m = d().marks[key] = d().marks[key] || { known: {}, reminded: {} };
+            m.missing = m.missing || {}; m.off = m.off || {};
+            for (const [id, start] of Object.entries(m.off)) if (start < t - 86400) delete m.off[id];
             for (const [id, x] of Object.entries(m.known)) {
-                if (x.start < t - 86400) { delete m.known[id]; delete m.reminded[id]; continue; }
-                // die Quelle zeigt nur die nächsten 10: „fehlt“ heißt nur dann abgesagt, wenn er noch in diesem Fenster liegen müsste
-                if (c.cancel && x.start > t && !ids.has(id) && (list.length < 10 || x.start < lastStart)) { delete m.known[id]; core.flush(); await say(key, '❌ Abgesagt oder verschoben: **' + x.title + '** – ' + when(x.start * 1000)); }
+                if (x.start < t - 86400) { delete m.known[id]; delete m.reminded[id]; delete m.missing[id]; continue; }
+                if (ids.has(id) || !list.length) { delete m.missing[id]; continue; }   // eine leere Liste sagt nie etwas ab
+                const renamed = list.find(y => y.start === x.start && !m.known[eventId(y)]);
+                if (renamed) { const n = eventId(renamed); m.known[n] = { title: clean(renamed.title, 200), start: x.start }; if (m.reminded[id]) m.reminded[n] = true; delete m.known[id]; delete m.reminded[id]; delete m.missing[id]; continue; }
+                // die Quelle zeigt nur die nächsten 10: „fehlt“ zählt nur, solange er noch in diesem Fenster liegen müsste
+                if (!(x.start > t && (list.length < 10 || x.start < lastStart))) continue;
+                m.missing[id] = (m.missing[id] || 0) + 1;
+                if (m.missing[id] < MISSES) continue;
+                delete m.known[id]; delete m.missing[id];
+                if (c.cancel) { core.flush(); await say(key, '❌ Abgesagt oder verschoben: ' + head(x)); }
             }
             for (const x of list) {
                 const id = eventId(x);
                 if (x.start <= t) continue;
+                if (x.cancelled === true) {   // ausdrücklich abgesagt: sofort melden, nie ankündigen oder erinnern
+                    delete m.known[id]; delete m.missing[id];
+                    if (!m.off[id]) { m.off[id] = x.start; if (c.cancel && !first) { core.flush(); await say(key, '❌ Abgesagt: ' + head(x)); } }
+                    continue;
+                }
                 m.known[id] = { title: clean(x.title, 200), start: x.start };
-                if (c.remind && !m.reminded[id] && x.start - t <= c.minutes * 60) { m.reminded[id] = true; core.flush(); await say(key, '⏰ Gleich: **' + clean(x.title, 200) + '** – ' + when(x.start * 1000) + (x.location ? ' · ' + clean(x.location, 100) : '')); }
+                if (c.remind && !m.reminded[id] && x.start - t <= c.minutes * 60) { m.reminded[id] = true; core.flush(); await say(key, '⏰ Gleich: ' + head(x) + (x.location ? ' · ' + clean(x.location, 100) : '')); }
             }
         }
         save();
@@ -202,12 +261,12 @@ function create(core) {
         const x = d();
         let changed = false;
         for (const [k, t] of Object.entries(x.xp)) { for (const [id, u] of Object.entries(t || {})) if (!u || !(u.last > now() - XP_KEEP)) { delete t[id]; changed = true; } if (!t || !Object.keys(t).length) delete x.xp[k]; }
-        const gw = x.giveaways.filter(g => g && g.entrants && !(g.done && now() - (g.endedAt || g.end) > GW_KEEP));
+        const gw = x.giveaways.filter(g => g && g.entrants && !(now() - (g.endedAt || g.end) > GW_KEEP));   // auch offene, falls sie nie gezogen werden konnten
         const sg = x.suggestions.filter(s => s && s.at > now() - SG_KEEP);
         if (gw.length !== x.giveaways.length || sg.length !== x.suggestions.length) { x.giveaways = gw; x.suggestions = sg; changed = true; }
         if (changed) save();
         if (!core.active()) { seen.clear(); return; }
-        for (const g of x.giveaways.filter(y => !y.done && y.end <= now())) await draw(g);
+        for (const g of x.giveaways.filter(y => !y.done && y.end <= now())) if (d().giveaways.includes(g) && !g.done) await draw(g);
         if (now() - lastEvents >= 5 * 60000) { lastEvents = now(); await events(); }
         if (now() - lastFeeds >= 10 * 60000) { lastFeeds = now(); await feeds(); }
     }
@@ -220,10 +279,11 @@ function create(core) {
     /** meinedaten: was über die Person hier gespeichert ist; erase löscht Punkte, Teilnahmen (laufend und beendet), Vorschläge und Stimmen */
     function personal(key, uid, erase) {
         const x = d(), u = table(key)[uid], gws = x.giveaways.filter(g => g.key === key && g.entrants[uid]), own = x.suggestions.filter(s => s.key === key && s.user === uid);
-        const out = { xp: u ? u.xp : 0, level: u ? levelOf(u.xp).level : 0, has: !!u, giveaways: gws.length, suggestions: own.length };
+        const voted = x.suggestions.filter(s => s.key === key && (s.up.includes(uid) || s.down.includes(uid))).map(s => ({ n: s.n, way: s.up.includes(uid) ? '👍' : '👎' }));
+        const out = { xp: u ? u.xp : 0, level: u ? levelOf(u.xp).level : 0, has: !!u, giveaways: gws.length, suggestions: own.map(s => ({ n: s.n, text: s.text })), votes: voted };
         if (erase) {
             if (u) delete x.xp[key][uid];
-            for (const g of gws) { delete g.entrants[uid]; g.drawn = g.drawn.filter(i => i !== uid); }
+            for (const g of gws) { delete g.entrants[uid]; g.drawn = g.drawn.filter(i => i !== uid); for (const [e, who] of Object.entries(g.reacts || {})) if (who === uid) delete g.reacts[e]; }
             x.suggestions = x.suggestions.filter(s => !own.includes(s));
             for (const s of x.suggestions) if (s.key === key) { s.up = s.up.filter(i => i !== uid); s.down = s.down.filter(i => i !== uid); }
             save();
@@ -261,11 +321,14 @@ function create(core) {
             const repos = (Array.isArray(b.repos) ? b.repos : []).map(r => String(r).trim()).filter(Boolean);
             if (repos.length > 3) bad('Höchstens 3 Repositorys je Raum.');
             for (const r of repos) if (!REPO.test(r) || r.includes('..')) bad('So geht es: besitzer/name');
+            const all = new Set(repos);
+            for (const k of Object.keys(d().rooms)) if (k !== key) for (const r of cfg(k).repos) all.add(r);
+            if (all.size > MAX_REPOS) bad('Insgesamt höchstens ' + MAX_REPOS + ' verschiedene Repositorys.');
             setCfg(key, { repos }); return { repos };
         },
     };
 
-    return { message, callback, reaction, tick, purge, move, personal, OPS, _t: { events, feeds, order } };
+    return { message, callback, reaction, unreact, tick, purge, move, personal, OPS, _t: { events, feeds, order } };
 }
 
 module.exports = { create };

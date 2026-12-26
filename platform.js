@@ -51,9 +51,9 @@ function lines(msg) {
     }
     return out.filter(Boolean);
 }
-const strip = t => String(t).replace(/\*\*/g, '').replace(/`/g, '');
+const strip = t => String(t).replace(/\*\*/g, '').replace(/~~/g, '').replace(/`/g, '');
 const esc = t => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-const html = t => esc(t).replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/`([^`\n]+)`/g, '<code>$1</code>');
+const html = t => esc(t).replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/~~([^~\n]+)~~/g, '<s>$1</s>');
 /** → { text (Klartext), html (nur <b>, <code>, <br> bzw. \n) } */
 function render(msg, max = 3800) {
     const l = lines(msg).join('\n\n').slice(0, max);

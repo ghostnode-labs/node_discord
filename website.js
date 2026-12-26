@@ -157,7 +157,7 @@ function create(core) {
             const r = await siteCall('svc_calendar', { count: Math.max(1, Math.min(10, Number(o.anzahl) || 5)) });
             const items = r.items || [];
             if (!items.length) return { content: 'Keine Termine in den nächsten 90 Tagen. 📅' };
-            return { embeds: [{ title: '📅 Nächste Termine', color: COLOR, description: items.map(x => '📅 **' + x.title + '** – ' + (x.all_day ? '<t:' + x.start + ':D>' : '<t:' + x.start + ':f>') + ' (<t:' + x.start + ':R>)' + (x.location ? ' · 📍 ' + x.location : '')).join('\n').slice(0, 4000) }] };
+            return { embeds: [{ title: '📅 Nächste Termine', color: COLOR, description: items.map(x => '📅 ' + (x.cancelled === true ? '~~' + x.title + '~~ (abgesagt)' : '**' + x.title + '**') + ' – ' + (x.all_day ? '<t:' + x.start + ':D>' : '<t:' + x.start + ':f>') + ' (<t:' + x.start + ':R>)' + (x.location ? ' · 📍 ' + x.location : '')).join('\n').slice(0, 4000) }] };
         },
         async online(it) {
             if (off(it.guild_id, 'online')) return eph('Dieser Befehl ist auf diesem Server ausgeschaltet.');

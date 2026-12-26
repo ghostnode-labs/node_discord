@@ -132,10 +132,12 @@ function create(core) {
             if (!gone) com.message(plat + ':' + id, m).catch(e => log('Level:', e.message));
             return gone;
         },
-        callback: (id, q) => com.callback(plat + ':' + id, q).catch(e => { log('Knopf:', e.message); return 'Das hat nicht geklappt.'; }),
+        callback: (id, q) => com.callback(plat + ':' + id, q),
         reaction: (id, r) => com.reaction(plat + ':' + id, r),
+        unreact: (id, event) => com.unreact(plat + ':' + id, event),
+        online: () => mod.online(),
         /** die Webseite lehnt die Gruppe ab: Gemerktes sofort weg */
-        refused(id) { const key = plat + ':' + id; if (plat === 'telegram') delete data.chats[id]; delete data.seen[key]; mod.unsee(key); cache.delete(key); save(); },
+        refused(id) { const key = plat + ':' + id; if (plat === 'telegram') delete data.chats[id]; delete data.seen[key]; mod.unsee(key); com.purge(key); cache.delete(key); save(); },
         /** Bot ist (wieder) im Raum */
         here(id) { back(plat + ':' + id); },
         seen(c) {
@@ -182,7 +184,7 @@ function create(core) {
     const mod = moderation.create({ platform, data: () => data, save, flush, now, log, homeId, active, roomCfg, roomW, batchMs: core.batchMs, blocked: plat => plat === 'telegram' && adultBroken,
         adapters: plat => (plat === 'telegram' ? tg() : mx()) });
     const com = community.create({ platform, data: () => data, save, flush, now, log, homeId, active, roomCfg, roomW, sources: core.sources || {},
-        adapters: plat => (plat === 'telegram' ? tg() : mx()), deliver: (key, c) => deliver(key, c),
+        adapters: plat => (plat === 'telegram' ? tg() : mx()), deliver: (key, c) => deliver(key, c), redrawMs: core.redrawMs,
         ref: key => { const t = split(key); return t.plat === 'telegram' ? (adultBroken ? null : data.chats[t.id]) : t.id; } });
     if (tg()) tg().bind(hooks('telegram'));
     if (mx()) mx().bind(hooks('matrix'));
@@ -351,9 +353,10 @@ function create(core) {
     platform.register('erinnere', { desc: 'Erinnerung in diesem Raum: 2h Text · liste · loeschen Nr.', usage: 'Zeit Text', when: () => !!homeId(), run: (t, c) => remind(t, c) });
     platform.register('meinedaten', { desc: 'Was der Bot über dich gespeichert hat (hier) – „loeschen“ entfernt es', usage: '[loeschen]', when: () => !!homeId(), run: (t, c) => {
         const list = mine(c), erase = /^(loeschen|löschen)$/i.test(t), p = mod.personal(c.room, c.user.id, erase), q = com.personal(c.room, c.user.id, erase);
-        const more = (q.has ? ', Level ' + q.level + ' (' + q.xp + ' XP)' : '') + (q.giveaways ? ', ' + q.giveaways + ' Gewinnspiel-Teilnahmen' : '') + (q.suggestions ? ', ' + q.suggestions + ' Vorschläge' : '');
+        const more = (q.has ? ', Level ' + q.level + ' (' + q.xp + ' XP)' : '') + (q.giveaways ? ', ' + q.giveaways + ' Gewinnspiel-Teilnahmen' : '') + (q.suggestions.length ? ', ' + q.suggestions.length + ' Vorschläge' : '') + (q.votes.length ? ', ' + q.votes.length + ' Stimmen' : '');
+        const texts = (q.suggestions.length ? '\nDeine Vorschläge:\n' + q.suggestions.slice(-5).map(s => '• #' + s.n + ': ' + s.text.slice(0, 300)).join('\n') : '') + (q.votes.length ? '\nDeine Stimmen: ' + q.votes.slice(-20).map(v => '#' + v.n + ' ' + v.way).join(', ') : '');
         if (erase) { data.reminders = data.reminders.filter(r => !list.includes(r)); save(); return { content: 'Gelöscht: ' + list.length + ' Erinnerungen in diesem Raum' + (p.seen ? ' und „zuletzt gesehen“' : '') + (more ? ', außerdem gelöscht: ' + more.slice(2) : '') + '.' + (p.warns ? ' Verwarnungen verfallen nach 90 Tagen.' : '') }; }
-        return { content: 'In diesem Raum gespeichert: ' + list.length + ' offene Erinnerungen (`' + c.prefix + 'erinnere liste`), ' + p.warns + ' Verwarnungen' + (p.seen ? ', Name und „zuletzt gesehen“' : '') + more + '. Nachrichteninhalte speichert der Bot nicht.'
+        return { content: 'In diesem Raum gespeichert: ' + list.length + ' offene Erinnerungen (`' + c.prefix + 'erinnere liste`), ' + p.warns + ' Verwarnungen' + (p.seen ? ', Name und „zuletzt gesehen“' : '') + more + '. Nachrichteninhalte speichert der Bot nicht, außer Vorschlägen, die du selbst einreichst.' + texts
             + (p.about.length ? '\nModerations-Protokoll über dich:\n' + p.about.slice(0, 10).map(e => '• ' + when(e.at) + ' – ' + e.label + (e.reason ? ': ' + e.reason : '')).join('\n') : '') };
     } });
     async function runReminders() {
@@ -385,7 +388,7 @@ function create(core) {
                     if (r && r.tag && cursor.release !== null && cursor.release !== r.tag) await broadcast(keys, '🎉 Neue VRC-Nexus-Version ' + r.version + '\n' + r.url);
                     if (r && r.tag) cursor.release = r.tag;
                 } else if (what === 'events') {
-                    const items = (await src.events()) || [], id = x => x.title + '|' + x.start;
+                    const items = ((await src.events()) || []).filter(x => x.cancelled !== true), id = x => x.title + '|' + x.start;   // abgesagte nie ankündigen
                     if (cursor.events) for (const x of items.filter(y => !cursor.events.has(id(y))).slice(0, 3)) await broadcast(keys, '📅 Neuer Termin: **' + x.title + '** – ' + when(x.start * 1000) + (x.location ? ' · ' + x.location : ''));
                     cursor.events = new Set([...(cursor.events || []), ...items.map(id)].slice(-200));
                 } else {

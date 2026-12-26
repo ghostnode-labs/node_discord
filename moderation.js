@@ -332,6 +332,8 @@ function create(core) {
         for (const [k, r] of Object.entries(x.members)) { for (const [uid, m] of Object.entries(r || {})) if (!m || !(m.last > cut)) { delete r[uid]; n++; } if (!r || !Object.keys(r).length) delete x.members[k]; }
         if (n) save();
     }
+    /** Verbindung wieder da: Wartezeiten zurücksetzen */
+    function online() { for (const u of d().unmutes) if (u && u.next) { delete u.next; delete u.tries; } save(); }
     /** Raum endgültig gelöscht */
     function purge(key) { const x = d(); delete x.modlog[key]; delete x.warns[key]; delete x.members[key]; x.unmutes = x.unmutes.filter(u => u.key !== key); }
     /** Gruppe wurde umgewandelt (neue ID) */
@@ -350,7 +352,7 @@ function create(core) {
     /** Gruppe nicht (mehr) freigegeben: gesehene Personen sofort weg */
     const unsee = key => { const x = d(); if (x.members[key]) { delete x.members[key]; save(); } };
 
-    return { act, message, rights, members, history, setAutomod, automod: cfg, tick, purge, move, personal, unsee };
+    return { act, message, rights, members, history, setAutomod, automod: cfg, tick, purge, move, personal, unsee, online };
 }
 
 module.exports = { create, NEEDS, linkHit };

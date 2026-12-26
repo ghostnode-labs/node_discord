@@ -21,6 +21,7 @@ function fakes(o = {}) {
     const opt = { allow: true, gap: 0, createVersion: '', onPut: null };
     const tgFetch = async (u, init) => {
         const method = u.split('/').pop(), p = JSON.parse(init.body || '{}'); calls.push([method, p]);
+        if (opt.tgSlow) await new Promise(r => setTimeout(r, 20));
         const ok = result => ({ ok: true, status: 200, json: async () => ({ ok: true, result }) }), no = () => ({ ok: false, status: 400, json: async () => ({ ok: false, error_code: 400, description: 'Bad Request: user not found' }) });
         if (method === 'getChat') return ok(chats[p.chat_id]);
         if (method === 'getChatMember') return members[p.user_id] ? ok(Object.assign({ user: { id: p.user_id, first_name: 'U' + p.user_id, username: 'u' + p.user_id } }, members[p.user_id])) : no();
@@ -41,6 +42,7 @@ function fakes(o = {}) {
         if (/\/state\/[^/]+\/$/.test(p)) return res(404, { errcode: 'M_NOT_FOUND' });
         if (/\/state$/.test(p)) return res(200, (opt.createVersion ? [{ type: 'm.room.create', state_key: '', sender: '@gruender:x', content: { room_version: opt.createVersion } }] : []).concat({ type: 'm.room.power_levels', state_key: '', content: pl() }));
         if (/joined_members$/.test(p)) return res(200, { joined: { '@bot:x': {}, '@mod:x': {}, '@mia:x': { display_name: 'Mia' } } });
+        if (/\/event\//.test(p) && opt.onEvent) opt.onEvent();
         if (/\/event\//.test(p) && opt.noEvent) return res(404, { errcode: 'M_NOT_FOUND' });
         if (/\/event\//.test(p)) return res(200, { sender: '@mia:x', content: opt.parent || { body: 'x' } });
         mx.push([p.replace(/^\/rooms\/[^/]+\//, '').replace(/\/[0-9a-f-]{36}$/, ''), body]);
@@ -422,4 +424,76 @@ test('R6: /kick hebt keine dauerhafte Einschränkung auf', async () => {
     f.members[TG.MIA] = { status: 'restricted', until_date: 0 };
     await f.say(TG.CHEF, '/kick', { reply: TG.MIA });
     assert.deepStrictEqual(f.acted(), []); assert.match(f.replies().at(-1), /dauerhaft eingeschränkt/);
+});
+
+// ---------------- Nach der Prüfung von efd0ab4 ----------------
+const tgmsg = (chat, from, text, extra) => ({ update_id: 1, message: Object.assign({ message_id: Math.floor(Math.random() * 1e6), date: Math.floor(Date.now() / 1000), chat, from: { id: from, first_name: 'U' }, text }, extra) });
+function eil(extra = {}) {
+    const calls = [], wirkung = [], seen = [], member = [];
+    const PL = platform.create({ H: {}, WH: {}, log: () => {} });
+    const adult = { tgChatOk: c => c.id === -200, tgKnows: n => n === 'safeword', tgRun: async (n, a, c) => { wirkung.push(c.user); return { content: 'Pause' }; }, tgSeen: async (c, p) => { if (extra.slow) await new Promise(r => setTimeout(r, 2)); seen.push(p.id); },
+        tgMemberUpdate: async cm => { member.push(cm.new_chat_member.user.id); }, tgJoinRequest: async () => {} };
+    const screened = [];
+    const T = telegram.create({ cfg: { token: '123456:' + 'a'.repeat(35) }, adult, site: { call: async () => { if (extra.site) await extra.site; return { allowed: extra.allowed !== false }; } }, platform: PL, log: () => {}, fetchFn: async (u, o) => { const p = JSON.parse(o.body); calls.push([u.split('/').pop(), p]); return { ok: true, status: 200, json: async () => ({ ok: true, result: {} }) }; } });
+    T.admin.bind({ wanted: () => true, message: async (id, m) => { screened.push(m.text); return false; } });
+    return { T, PL, calls, wirkung, seen, member, screened };
+}
+
+test('M1: /safeword wirkt jedes Mal sofort und läuft zusätzlich durch AutoMod; nur die Antwort ist gebremst', async () => {
+    const f = eil();
+    const c = { id: -100, type: 'supergroup', title: 'G' };
+    await f.T._t.handle([tgmsg(c, 5, '/safeword pfui https://boese.example'), tgmsg(c, 5, '/safeword'), tgmsg(c, 5, '/safeword')]);
+    assert.strictEqual(f.wirkung.length, 3);
+    assert.strictEqual(f.screened.length, 3, 'keine Umgehung');
+    assert.strictEqual(f.calls.filter(x => x[0] === 'sendMessage').length, 1);
+    const g = eil({ allowed: false });
+    await g.T._t.handle([tgmsg(c, 5, '/safeword')]); assert.strictEqual(g.wirkung.length, 1, 'auch ohne Freigabe');
+});
+
+test('M3: Mitglieder der 18+-Gruppen gehen nie verloren und warten nicht hinter Befehlen', async () => {
+    let frei; const haengt = new Promise(r => { frei = r; });
+    const f = eil({ site: haengt, slow: false });
+    const c = { id: -200, type: 'supergroup', title: 'A' };
+    const viele = Array.from({ length: 230 }, (_, i) => tgmsg(c, 1000 + i, '/hilfe'));
+    viele.push(tgmsg(c, 9, undefined, { new_chat_members: [{ id: 7777, first_name: 'neu' }] }), { update_id: 2, chat_member: { chat: c, new_chat_member: { status: 'member', user: { id: 8888 } } } });
+    const fertig = f.T._t.handle(viele);
+    await new Promise(r => setTimeout(r, 100));
+    assert.ok(f.member.includes(8888), 'chat_member wartet nicht');
+    assert.ok(f.seen.includes(7777) && f.seen.includes(1229), 'niemand verworfen');
+    frei(); await fertig;
+});
+
+test('my_chat_member in der Reihenfolge der Gruppe: ältere Nachrichten tragen sie nicht wieder ein', async () => {
+    const f = fakes(); const c = { id: -100, type: 'supergroup', title: 'Testgruppe' };
+    f.opt.tgSlow = true;
+    await f.T._t.handle([tgmsg(c, 20, 'a', { date: Math.floor(f.now() / 1000) }), tgmsg(c, 20, 'b', { date: Math.floor(f.now() / 1000) }), { update_id: 3, my_chat_member: { chat: c, new_chat_member: { status: 'kicked' } } }]);
+    await settle(); await settle();
+    assert.deepStrictEqual(f.R._data().chats, {});
+});
+
+test('M2: Zitat-Suche bleibt linear, einmal je Nachricht; ohne Heim-Server wird nichts nachgeladen', async () => {
+    const boese = '<mx-reply>'.repeat(6000), antwort = { 'm.relates_to': { 'm.in_reply_to': { event_id: '$a' } } };
+    for (const nohome of [false, true]) {
+        const f = fakes({ nohome }); f.opt.parent = { body: 'x', formatted_body: boese }; let laden = 0; f.opt.onEvent = () => laden++;
+        if (!nohome) await f.R.handle({ op: 'automod_set', key: mxk, on: true, words: ['pfui'] }, 'x');
+        const events = Array.from({ length: 8 }, (_, i) => ({ type: 'm.room.message', event_id: '$q' + i + nohome, sender: '@mia:x', origin_server_ts: f.now(), content: Object.assign({ msgtype: 'm.text', body: '> <@a:x> y\n\nhallo', format: 'org.matrix.custom.html', formatted_body: '<mx-reply>y</mx-reply>hallo' }, antwort, { 'm.relates_to': { 'm.in_reply_to': { event_id: '$a' + i + nohome } } }) }));
+        const start = Date.now();
+        await f.M._t.handleSync({ rooms: { join: { '!ok:x': { timeline: { events } } } } }, false);
+        for (let i = 0; i < 10; i++) await settle();
+        assert.ok(Date.now() - start < 1500, String(Date.now() - start));
+        assert.strictEqual(laden, nohome ? 0 : 8);
+    }
+});
+
+test('HTML wie im Browser: Kommentar-Enden, Zahlen ohne Semikolon, <a/href, Leerzeichen, //domain', async () => {
+    const f = fakes(); await automodMx(f);
+    for (const h of ['p<!-->fui', 'p<!-- x --!>fui', '&#112fui', '<a/href="https://evil.com">x</a>', '<a href="  https://evil.com">x</a>', '<a href="//evil.com/a">x</a>']) assert.strictEqual(await weg(f, 'harmlos', fmt(h)), true, 'FALL ' + h);
+    for (const m of ['<!---->', '<!--x--!>'].map(x => x.repeat(8000))) { const s = Date.now(); await weg(f, 'x', fmt(m)); assert.ok(Date.now() - s < 300, m.slice(0, 8) + (Date.now() - s)); }
+});
+
+test('nach Verbindungsabbruch wird das Aufheben gleich wieder versucht', async () => {
+    const f = fakes(); await stumm(f.R, '@mia:x', 1); f.M._t.joined.clear(); f.step(2 * 60000);
+    for (let i = 0; i < 6; i++) { await f.R.tick(); f.step(3600000); }
+    await f.R.tick(); f.M._t.joined.add('!ok:x'); f.R.hooks('matrix').online(); await f.R.tick();
+    assert.strictEqual(f.levels['@mia:x'], undefined);
 });

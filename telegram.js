@@ -162,10 +162,11 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
     }
     // je Chat nacheinander, Chats nebeneinander: eine langsame Freigabe oder AutoMod in einer Gruppe hält keine andere auf
     const chains = new Map(), QUEUE = 200;
-    function queue(id, job) {
+    let pressing = 0;
+    function queue(id, job, keep) {   // keep: nie verwerfen (Zugehörigkeit des Bots; Reihenfolge bleibt)
         let q = chains.get(id);
         if (!q) chains.set(id, q = { p: Promise.resolve(), n: 0 });
-        if (q.n >= QUEUE) { if (!q.full) log('Telegram: Warteschlange eines Chats voll – Nachrichten werden übersprungen'); q.full = true; return q.p; }
+        if (!keep && q.n >= QUEUE) { if (!q.full) log('Telegram: Warteschlange eines Chats voll – Nachrichten werden übersprungen'); q.full = true; return q.p; }
         q.n++;
         q.p = q.p.then(job).catch(e => log('Telegram: Nachricht:', e.message)).finally(() => { if (!--q.n) chains.delete(id); });
         return q.p;
@@ -175,6 +176,24 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
         const r = adult && adult.tgKnows && typeof m.text === 'string' && /^\/([A-Za-z0-9_]{1,32})(?:@([A-Za-z0-9_]{3,64}))?(?:\s|$)/.exec(m.text.trim());
         return !!r && adult.tgKnows(r[1]) && !(r[2] && botName && r[2].toLowerCase() !== botName.toLowerCase());
     }
+    // 18+-Schutz (Beitrittsanfragen, Mitglieder): eigene Reihe je Chat, nie verworfen und nie hinter Befehlen oder AutoMod
+    const guards = new Map();
+    function protect(id, job) {
+        const p = (guards.get(id) || Promise.resolve()).then(job).catch(e => log('Telegram: Mitglied:', e.message)).finally(() => { if (guards.get(id) === p) guards.delete(id); });
+        guards.set(id, p);
+        return p;
+    }
+    /** /safeword: die Wirkung tritt sofort und jedes Mal ein; nur die Antwort ist je Person gebremst */
+    const answered = new Map();
+    async function safeword(m) {
+        const r = /^\/([A-Za-z0-9_]{1,32})(?:@[A-Za-z0-9_]{3,64})?(?:\s+([\s\S]*))?$/.exec(m.text.trim());
+        const res = await adult.tgRun('safeword', r[2] || '', { chat: m.chat, user: String(m.from.id), userName: String(m.from.username || '') });
+        const k = m.chat.id + ':' + m.from.id;
+        if (!res || answered.get(k) > clock() - 10000) return;
+        if (answered.size > 5000) answered.clear();
+        answered.set(k, clock());
+        const o = render(res); await send(m.chat, o.text, o.html, m.message_id);
+    }
     async function adultSeen(m) {
         if (!(adult && m.chat && adult.tgChatOk(m.chat))) return;
         const who = [m.from].concat(Array.isArray(m.new_chat_members) ? m.new_chat_members : []).filter(Boolean);
@@ -182,7 +201,8 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
     }
     async function onCallback(q) {
         const m = q.message, ok = text => call('answerCallbackQuery', Object.assign({ callback_query_id: q.id }, text ? { text: String(text).slice(0, 190) } : {})).catch(() => {});
-        if (!hooks.callback || !wanted() || !m || !group(m.chat) || adultChat(m.chat) || !q.from || q.from.is_bot || !(await approved(m.chat))) return ok();
+        if (!hooks.callback || !wanted() || !m || !group(m.chat) || adultChat(m.chat) || !q.from || q.from.is_bot) return ok();
+        if (!(await approved(m.chat))) return ok();
         return ok(await hooks.callback(String(m.chat.id), { data: String(q.data || ''), message: m.message_id, user: { id: String(q.from.id), name: q.from.first_name || q.from.username || '' } }));
     }
     /** → fertig, wenn alles aus diesem Abruf abgearbeitet ist (der Abruf selbst wartet nicht darauf) */
@@ -191,26 +211,36 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
         for (const u of updates) {
             offset = Math.max(offset, Number(u.update_id) + 1);
             // 🔞 *** Beitrittsanfragen und Mitglieder der 18+-Gruppen: entschieden wird nur in adult.js (Webseite fragen), hier nur ausgeführt
-            if (adult && u.chat_join_request) { const r = u.chat_join_request; waits.push(queue(String(r.chat && r.chat.id), () => adult.tgJoinRequest(r))); continue; }
-            if (adult && u.chat_member) { const r = u.chat_member; waits.push(queue(String(r.chat && r.chat.id), () => adult.tgMemberUpdate(r))); continue; }
-            if (u.callback_query) { const q = u.callback_query; waits.push(queue('knopf ' + (q.message && q.message.chat && q.message.chat.id), () => onCallback(q))); continue; }
-            if (u.my_chat_member) {   // Bot hinzugefügt oder entfernt
+            if (adult && u.chat_join_request) { const r = u.chat_join_request; waits.push(protect(String(r.chat && r.chat.id), () => adult.tgJoinRequest(r))); continue; }
+            if (adult && u.chat_member) { const r = u.chat_member; waits.push(protect(String(r.chat && r.chat.id), () => adult.tgMemberUpdate(r))); continue; }
+            if (u.callback_query) {   // Knopfdrücke nicht einreihen (Eintragen dauert nichts); bei extremem Andrang freundlich vertrösten
+                const q = u.callback_query;
+                if (pressing >= 1000) { call('answerCallbackQuery', { callback_query_id: q.id, text: 'Gerade viel los – bitte gleich noch einmal drücken.' }).catch(() => {}); continue; }
+                pressing++; waits.push(onCallback(q).catch(e => log('Telegram: Knopf:', e.message)).finally(() => { pressing--; })); continue;
+            }
+            if (u.my_chat_member) {   // Bot hinzugefügt oder entfernt – in der Reihenfolge der Gruppe, sonst tragen ältere Nachrichten sie wieder ein
                 const c = u.my_chat_member.chat, now2 = u.my_chat_member.new_chat_member;
                 if (group(c)) {
-                    if (!now2 || now2.status === 'left' || now2.status === 'kicked' || (now2.status === 'restricted' && now2.is_member === false)) gone(String(c.id));
-                    else { here(String(c.id)); if (adultChat(c)) hook('hide', String(c.id)); else remember(c); }
+                    waits.push(queue(String(c.id), () => {
+                        if (!now2 || now2.status === 'left' || now2.status === 'kicked' || (now2.status === 'restricted' && now2.is_member === false)) gone(String(c.id));
+                        else { here(String(c.id)); if (adultChat(c)) hook('hide', String(c.id)); else remember(c); }
+                    }, true));
                 }
                 continue;
             }
             if (u.edited_message) { const m = u.edited_message; waits.push(queue(String(m.chat && m.chat.id), () => screen(m, true))); continue; }
             if (!u.message) continue;
             const m = u.message;
-            if (urgent(m)) { waits.push((async () => { await track(m); await onMessage(m); await adultSeen(m); })().catch(e => log('Telegram: Befehl:', e.message))); continue; }
-            waits.push(queue(String(m.chat && m.chat.id), async () => {
+            const id = String(m.chat && m.chat.id), eil = urgent(m);
+            if (adult && m.chat && adult.tgChatOk(m.chat)) waits.push(protect(id, () => adultSeen(m)));
+            const safe = eil && m.from && !m.from.is_bot && /^\/safeword(?:@|\s|$)/i.test(m.text.trim());
+            if (safe) waits.push(safeword(m).catch(e => log('Telegram: Safeword:', e.message)));
+            else if (eil) waits.push(onMessage(m).catch(e => log('Telegram: Befehl:', e.message)));
+            // Eil-Befehle laufen zusätzlich durch die normale Reihe (AutoMod, Flut) – sie sind keine Umgehung
+            waits.push(queue(id, async () => {
                 await track(m).catch(e => log('Telegram: Verwaltung:', e.message));
                 if (await screen(m).catch(e => { log('Telegram: AutoMod:', e.message); return false; })) return;
-                await adultSeen(m);
-                await onMessage(m).catch(e => log('Telegram: Befehl:', e.message));
+                if (!eil) await onMessage(m).catch(e => log('Telegram: Befehl:', e.message));
             }));
         }
         return Promise.all(waits);
@@ -295,7 +325,7 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
         async ready(ref) { const l = await lookup(ref); return l.ok ? { ok: true, room: l.chat } : { ok: false, error: l.error }; },
         async member(chat, uid) {
             const m = await call('getChatMember', who(chat, uid));
-            return Object.assign(rightsOf(m), { bot: Number(uid) === botId, name: (m.user && (m.user.first_name || m.user.username)) || '', username: (m.user && m.user.username) || '', status: m.status || '', until: Number(m.until_date) || 0 });
+            return Object.assign(rightsOf(m), { bot: Number(uid) === botId, name: (m.user && (m.user.first_name || m.user.username)) || '', username: (m.user && m.user.username) || '', status: m.status || '', until: Number(m.until_date) || 0, left: m.status === 'left' || m.status === 'kicked' || (m.status === 'restricted' && m.is_member === false) });
         },
         async self(chat) { return rightsOf(await call('getChatMember', who(chat, botId))); },
         botId: () => String(botId),

@@ -264,8 +264,28 @@ function create(core) {
     }
 
     /** neueste Releases eines Repos (auch für GhostChat/Telegram, community.js) – nur Titel und Link, nie 18+ */
+    // eigenes, kleines Kontingent (je Stunde) und eigene Zwischenstände: Raum-Feeds dürfen die Discord-Feeds nie anhalten
+    const own = { used: [], etags: new Map(), cache: new Map(), blocked: 0 };
     async function releases(repo) {
-        const list = await gh('/repos/' + repo + '/releases?per_page=5');
+        const t = now();
+        own.used = own.used.filter(x => x > t - 3600000);
+        if (t < own.blocked || own.used.length >= 20) throw uErr('Kontingent der Raum-Feeds erschöpft – später erneut.');
+        own.used.push(t);
+        const url = 'https://api.github.com/repos/' + repo + '/releases?per_page=5', h = { Accept: 'application/vnd.github+json', 'User-Agent': 'ghostnode-bot', 'X-GitHub-Api-Version': '2022-11-28' };
+        if (token()) h.Authorization = 'Bearer ' + token();
+        if (own.etags.has(url)) h['If-None-Match'] = own.etags.get(url);
+        let r;
+        try { r = await fetchFn(url, { headers: h, signal: AbortSignal.timeout(10000) }); } catch (e) { throw uErr('GitHub nicht erreichbar.'); }
+        const head = k => (r.headers && r.headers.get ? r.headers.get(k) : null);
+        const rest = head('x-ratelimit-remaining') === null ? NaN : Number(head('x-ratelimit-remaining')), reset = Number(head('x-ratelimit-reset'));
+        if (rest < 20) own.blocked = reset ? reset * 1000 + 5000 : t + 3600000;   // den Rest den Discord-Feeds lassen
+        let list = own.cache.get(url) || [];
+        if (r.status !== 304) {
+            if (!r.ok) throw uErr('GitHub meldet HTTP ' + r.status + '.');
+            list = await r.json().catch(() => []);
+            if (head('etag')) own.etags.set(url, head('etag'));
+            own.cache.set(url, list);
+        }
         return (Array.isArray(list) ? list : []).filter(r => r && !r.draft && !/🔞|nsfw|18\+/i.test(String(r.name) + ' ' + r.tag_name)).map(r => ({ id: String(r.id), name: clip(r.name || r.tag_name, 120), url: /^https:\/\/github\.com\//.test(r.html_url || '') ? r.html_url : '' }));
     }
     return { tick, actions, cfg, releases, FEEDS, DEFAULT_REPOS, _test: { gh, eventEmbed, releaseEmbed, ciEmbed, statusEmbed, reset: () => { lastGh = -Infinity; lastStatus = -Infinity; etags.clear(); cache.clear(); ghBlockedUntil = 0; } } };
