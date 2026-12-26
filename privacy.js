@@ -62,7 +62,7 @@ function userIds(d) {
     for (const t of Object.values(d.tickets || {})) add(t.user);
     for (const c of Object.values((d.checkins || {}).items || {})) keys(c.resp);
     Object.values(d.temp || {}).forEach(add);
-    const a = d.adult || {}; keys(a.cards); keys(a.lights); keys(a.safe); keys(a.granted); keys(a.pinged);
+    const a = d.adult || {}; keys(a.cards); keys(a.lights); keys(a.safe); keys(a.granted); keys(a.pinged); keys(a.retry); keys(a.grantedRoles);
     for (const e of Object.values(a.events || {})) keys(e.rsvp);
     const n = d.nexus || {}; keys(n.sup_granted); keys((n.vs || {}).granted);
     for (const l of arr((d.wsite || {}).log)) add(l.uid);
@@ -150,7 +150,7 @@ function erase(d, uid, scope, now) {
     if (has(a.lights, uid)) { if (left || a.lights[uid] !== 'rot') hide(a.lights, label); else hidden.kept.push('deine eigene Pause (Rot) – sie schützt dich und endet nur durch dich'); }
     if (has(a.safe, uid)) { if (left || a.safe[uid] <= now) hide(a.safe, label); else hidden.kept.push('die laufende Safeword-Pause – sie schützt dich und endet von selbst'); }
     const n = d.nexus || {};
-    if (left) { hide(a.granted, 'vom Bot vergebene Rollen'); hide(a.pinged, 'vom Bot vergebene Rollen'); hide(a.retry, 'vom Bot vergebene Rollen'); drop(n.sup_granted, 'vom Bot vergebene Rollen'); drop((n.vs || {}).granted, 'vom Bot vergebene Rollen'); }
+    if (left) { hide(a.granted, 'vom Bot vergebene Rollen'); hide(a.pinged, 'vom Bot vergebene Rollen'); hide(a.retry, 'vom Bot vergebene Rollen'); hide(a.grantedRoles, 'vom Bot vergebene Rollen'); drop(n.sup_granted, 'vom Bot vergebene Rollen'); drop((n.vs || {}).granted, 'vom Bot vergebene Rollen'); }
     else {
         if (has(n.sup_granted, uid) || has((n.vs || {}).granted, uid)) kept.push('die Liste der Rollen, die der Bot dir gegeben hat – nur damit er sie wieder entfernen kann');
         if (has(a.granted, uid) || has(a.pinged, uid)) hidden.kept.push('die Rolle aus dem geschützten Bereich – damit der Bot sie prüfen und entfernen kann');
@@ -204,6 +204,7 @@ function userData(d, uid, { full = false } = {}) {
     if (has(a.safe, uid)) hidden.push(['pause_bis', iso(a.safe[uid])]);
     if (has(a.granted, uid)) hidden.push(['rolle_seit', iso(a.granted[uid])]);
     if (has(a.pinged, uid)) hidden.push(['hinweis_rollen', a.pinged[uid]]);
+    if (has(a.retry, uid)) hidden.push(['offener_entzug', { versuche: a.retry[uid].n, naechster: iso(a.retry[uid].next) }]);
     const rsvp = Object.values(a.events || {}).filter(e => has(e.rsvp, uid)).map(e => ({ titel: e.title, antwort: e.rsvp[uid] }));
     if (rsvp.length) hidden.push(['zusagen', rsvp]);
     const audit = arr(a.audit).filter(x => x.by === uid || String(x.what).includes(uid)).map(x => ({ zeit: iso(x.at), vorgang: x.what }));

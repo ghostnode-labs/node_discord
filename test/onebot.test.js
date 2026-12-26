@@ -29,6 +29,7 @@ function world(opts = {}) {
     const rest = async (m, route, body) => {
         calls.push({ m, route, body });
         if (w0.fail) w0.fail(m, route);
+        if (w0.stall) await w0.stall(m, route);
         const r = route.split('?')[0];
         if (r === '/guilds/' + G) return { id: G, name: 'Test', owner_id: OWNER, roles };
         let x = /^\/guilds\/\d+\/members\/(\w+)$/.exec(r);
@@ -59,7 +60,7 @@ function world(opts = {}) {
     S.extend(W.actions(S.helpers)); S.extend(A.actions(S.helpers));
     const sess = (uid, n18) => ({ user: { id: uid, name: 'Tester' }, via: 'ghostnode', site: n18 ? ['discord.manage', 'nsfw18'] : ['discord.manage'] });
     const it = (uid, ch, name, options = [], extra = {}) => Object.assign({ id: 'I', token: 'T', type: 2, guild_id: G, channel_id: ch, channel: channels.find(c => c.id === ch), member: { user: { id: uid, username: 'u' + uid.slice(-2) }, roles: members[uid] || [], permissions: '0' }, data: { name, options } }, extra);
-    return { set hook(f) { w0.hook = f; }, set fail(f) { w0.fail = f; }, calls, posted, site, store, S, A, W, rest, sess, it, members, channels, roles };
+    return { set hook(f) { w0.hook = f; }, set fail(f) { w0.fail = f; }, set stall(f) { w0.stall = f; }, calls, posted, site, store, S, A, W, rest, sess, it, members, channels, roles };
 }
 
 test('Signierte Gegenrichtung Webseite → Bot: Signatur, Zeitstempel, Einmal-Nummer', async () => {
@@ -516,4 +517,108 @@ test('🔞 C3: Vorschläge nach Safeword während der Abfrage → leere Liste', 
     const p = w.W.autocomplete(w.it(V18, C_NSFW, 'nsfw', [{ name: 'tags', value: 'f', focused: true }])); await tickle();
     await w.A.H.safeword(w.it(V18, C_NSFW, 'safeword'), {}); go();
     assert.deepStrictEqual(await p, []);
+});
+
+// ---------------- 2.25.1 Nachbesserung ----------------
+const R_NEU = '600000000000000006';
+const holdRole = (w, method) => { let go; const gate = new Promise(r => { go = r; }); let once = true; w.stall = async (m, r) => { if (once && m === method && r.endsWith('/roles/' + R_18)) { once = false; await gate; } }; return go; };
+
+test('🔞 M2: /verifizieren während eines laufenden Entzugs – die neue Rolle bleibt gemerkt', async () => {
+    const w = ready();
+    await w.A.H.verifizieren(w.it(V18, C_SFW, 'verifizieren'));
+    const go = holdRole(w, 'DELETE');
+    w.site.verified.delete(V18); w.A._test.reset();
+    const p = w.A.tick(Date.now() + 7e6); await tickle();
+    w.site.verified.add(V18); w.A._test.vcache.clear();
+    const q = w.A.H.verifizieren(w.it(V18, C_SFW, 'verifizieren')); await tickle();
+    go(); await Promise.all([p, q]);
+    const last = w.calls.filter(c => c.m !== 'GET' && c.route && c.route.endsWith('/roles/' + R_18)).at(-1);
+    assert.strictEqual(last.m, 'PUT'); assert.ok(w.A.cfg(G).granted[V18], 'Rolle da → gemerkt');
+});
+
+test('🔞 M2: ein hängender Aufruf hält die Reihe nicht auf; Not-Aus wirkt sofort', async () => {
+    const w = world(); const c = w.A.cfg(G); c.on = true; c.role = R_18;
+    const A = adultMod.create({ rest: w.rest, log: () => {}, store: w.store, site: { call: async a => (a === 'nsfw_state' ? { on: true } : { verified: [V18] }) }, botId: () => 'BOT', lineMs: 100 });
+    w.stall = (m) => (m === 'PUT' ? new Promise(() => {}) : undefined);
+    A.H.verifizieren(w.it(V18, C_SFW, 'verifizieren')); await tickle();
+    const done = await Promise.race([A.sitePanic().then(() => 'fertig'), new Promise(r => setTimeout(() => r('hängt'), 1500))]);
+    assert.strictEqual(done, 'fertig');
+    assert.ok((await A.check(G, {})) !== '');
+});
+
+test('🔞 M3: Rollenwechsel und geleertes Feld – beim Entzug verschwinden alle gegebenen Rollen', async () => {
+    for (const next of [R_NEU, '']) {
+        const w = ready();
+        await w.A.H.verifizieren(w.it(V18, C_SFW, 'verifizieren'));
+        delete w.A.cfg(G).grantedRoles[V18];   // alter Eintrag ohne Rollen-ID
+        w.roles.push({ id: R_NEU, name: 'neu', permissions: '0', position: 3 });
+        const A = w.A.actions(Object.assign({}, w.S.helpers, { need: () => {}, assignable: async () => {} }));
+        await A.adult_save({ w: { gid: G }, b: { role: next }, s: w.sess(MGR, true), who: 'x' });
+        w.calls.length = 0;
+        await w.W.siteHandle('nsfw_off', {});
+        assert.strictEqual(roleDel(w, R_18), 1, 'alte Rolle weg (' + (next || 'geleert') + ')');
+        assert.strictEqual(w.A.cfg(G).granted[V18], undefined);
+    }
+});
+
+test('🔞 S1/S3/S4: später Entzug behält die Rolle, wenn 18+ wieder an und die Person verifiziert ist; Protokoll ohne Wiederholungen', async () => {
+    const w = ready();
+    await w.A.H.verifizieren(w.it(V18, C_SFW, 'verifizieren'));
+    w.fail = (m, r) => { if (m === 'DELETE') boom(500); };
+    await w.W.siteHandle('nsfw_off', {});
+    for (let i = 0; i < 3; i++) await w.A.stripAll(G, 'x');
+    assert.strictEqual(w.A.cfg(G).audit.filter(a => /NICHT entzogen/.test(a.what)).length, 1);
+    w.fail = null; w.calls.length = 0; w.A._test.reset();
+    await w.A.tick(Date.now() + 36e5);
+    assert.strictEqual(roleDel(w, R_18), 0, 'Rolle bleibt'); assert.ok(w.A.cfg(G).granted[V18]); assert.deepStrictEqual(w.A.cfg(G).retry, {});
+    w.A.cfg(G).retry.weg = { n: 1, next: 0, role: true }; await w.A.tick(Date.now() + 2 * 36e5);
+    assert.deepStrictEqual(w.A.cfg(G).retry, {}, 'übrig gebliebene Einträge weg');
+    const privacy = require('../privacy');
+    w.A.cfg(G).retry['700000000000000077'] = { n: 1, next: 0, role: true };
+    assert.ok(privacy.userIds(w.store.get(G)).has('700000000000000077'));
+});
+
+test('🔞 S2: neu genommene Ping-Rolle wird von einem alten offenen Entzug nicht wieder weggenommen', async () => {
+    const w = ready(), a = w.A.cfg(G);
+    a.retry[V18] = { n: 1, next: 0, why: 'Pause', role: false }; a.pinged[V18] = [R_PING];
+    await w.A.H['18plus-ping'](w.it(V18, C_NSFW, '18plus-ping'), { rolle: R_PING });
+    w.calls.length = 0; await w.A.tick(Date.now() + 36e5);
+    assert.strictEqual(roleDel(w, R_PING), 0);
+});
+
+test('🔞 S5: Safeword in der Rate-Limit-Wartezeit → Zusage wird zurückgenommen', async () => {
+    const w = ready();
+    w.A.cfg(G).events.e1 = { title: 'F', desc: '', place: '', start: 0, at: Date.now(), rsvp: {}, channel: C_NSFW };
+    const res = await w.A.onComponent(Object.assign(w.it(V18, C_NSFW, 'x'), { type: 3, data: { custom_id: 'ad:rsvp:e1:y' } }));
+    assert.strictEqual(w.A.cfg(G).events.e1.rsvp[V18], 'y');
+    await w.A.H.safeword(w.it(V18, C_NSFW, 'safeword'), {});
+    assert.ok(res.still());
+    const back = res.undo();
+    assert.strictEqual(w.A.cfg(G).events.e1.rsvp[V18], undefined); assert.match(back.data.content, /nicht gespeichert/);
+});
+
+test('🔞 S6: schon vorhandene Ping-Rollen werden beim ersten Abschalten einmal erfasst; nicht lesbar → ins Protokoll', async () => {
+    let w = ready();
+    w.members[U2] = [R_PING];
+    const rest = w.rest;
+    const A = adultMod.create({ rest: async (m, r, b) => (/\/members\?limit/.test(r) ? Object.entries(w.members).map(([id, roles]) => ({ user: { id }, roles })) : rest(m, r, b)), log: () => {}, store: w.store, site: { call: async () => ({ on: true }) }, botId: () => 'BOT' });
+    w.calls.length = 0;
+    await A.sitePanic();
+    assert.ok(w.calls.some(c => c.m === 'DELETE' && c.route === '/guilds/' + G + '/members/' + U2 + '/roles/' + R_PING));
+    w = ready(); w.fail = (m, r) => { if (/members\?limit/.test(r)) boom(403); };
+    await w.A.sitePanic();
+    assert.ok(w.A.cfg(G).audit.some(x => /Mitgliederliste/.test(x.what)));
+});
+
+test('🔞 M2: ein spät zu Ende kommender Entzug vergisst eine neuere Vergabe nicht', async () => {
+    const w = world(); const c = w.A.cfg(G); c.on = true; c.role = R_18;
+    const site = { call: async a => (a === 'nsfw_state' ? { on: true } : { verified: [V18] }) };
+    const A = adultMod.create({ rest: w.rest, log: () => {}, store: w.store, site, botId: () => 'BOT', lineMs: 100 });
+    await A.H.verifizieren(w.it(V18, C_SFW, 'verifizieren'));
+    const go = holdRole(w, 'DELETE');
+    const p = A.stripAll(G, 'x'); await tickle();
+    A.open(G);
+    await A.H.verifizieren(w.it(V18, C_SFW, 'verifizieren'));
+    go(); await p;
+    assert.ok(A.cfg(G).granted[V18], 'neuere Vergabe bleibt gemerkt');
 });

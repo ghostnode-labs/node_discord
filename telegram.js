@@ -140,20 +140,28 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
             user: foreign ? { id: String(sc.id), name: sc.title || sc.username || 'Kanal' } : { id: String(m.from.id), name: m.from.first_name || m.from.username || '', username: m.from.username || '', bot: !!m.from.is_bot }, text, links }));
     }
     const CONTENT = ['text', 'caption', 'photo', 'video', 'audio', 'voice', 'document', 'sticker', 'animation', 'video_note', 'poll', 'location', 'contact', 'dice', 'venue', 'story', 'game', 'paid_media'];
+    /** „/befehl[@bot] Text“ → [_, befehl, bot, Text]; bei /ampel zählt auch ein Satzzeichen direkt dahinter („/ampel, rot“) */
+    const parseCommand = text => { const s = String(text).trim(); return /^\/([A-Za-z0-9_]{1,32})(?:@([A-Za-z0-9_]{3,64}))?(?:\s+([\s\S]*))?$/.exec(s) || /^\/(ampel)(?:@([A-Za-z0-9_]{3,64}))?([^A-Za-z0-9_@\s][\s\S]*)$/i.exec(s); };
     async function onMessage(m) {
         if (!m || !m.chat || !m.from || m.from.is_bot || typeof m.text !== 'string') return;
-        const r = /^\/([A-Za-z0-9_]{1,32})(?:@([A-Za-z0-9_]{3,64}))?(?:\s+([\s\S]*))?$/.exec(m.text.trim());
+        const r = parseCommand(m.text);
         if (!r) return;
         if (r[2] && botName && r[2].toLowerCase() !== botName.toLowerCase()) return;   // gilt einem anderen Bot
         if (m.date && clock() - m.date * 1000 > MAX_AGE) {
             // verspätetes rot/aus schützt trotzdem (wie Safeword, hebt nie etwas auf); verspätetes grün/gelb und alles andere nie
-            if (adult && adult.tgKnows(r[1]) && r[1].toLowerCase() === 'ampel' && /^(rot|aus)(\s|$)/i.test(String(r[3] || '').trim())) return safeword(m);
+            const light = adult && adult.tgKnows(r[1]) && r[1].toLowerCase() === 'ampel' && adult.tgLight ? adult.tgLight(r[3]) : '';
+            if (light === 'aus') return safeword(m);   // hebt nie ein Rot auf
+            if (light === 'rot') {   // wirklich Rot, nicht nur eine Pause
+                const res = await adult.tgRun('ampel', 'rot', { chat: m.chat, user: String(m.from.id), userName: String(m.from.username || '') });
+                if (!res) return safeword(m);
+                const o = render(res); await send(m.chat, o.text, o.html, m.message_id);
+            }
             return;
         }
         const room = 'telegram:' + m.chat.id;
         if (adult && adult.tgKnows(r[1])) {   // 🔞 *** / Ampel / Safeword: nur über adult.js
             // Schutz (rot/aus) wirkt sofort beim Eintreffen; alles andere merkt sich den Stand, bevor auf die Gruppen-Freigabe gewartet wird
-            const off = r[1].toLowerCase() === 'ampel' && /^(rot|aus)(\s|$)/i.test(String(r[3] || '').trim());
+            const off = r[1].toLowerCase() === 'ampel' && !!adult.tgLight && ['rot', 'aus'].includes(adult.tgLight(r[3]));
             const since = !off && adult.watch ? adult.watch('', 't:' + m.from.id) : null;
             if (!off && !(await chatOk(m.chat)).ok) return;
             const res = await adult.tgRun(r[1], r[3] || '', { chat: m.chat, user: String(m.from.id), userName: String(m.from.username || ''), since });
@@ -182,12 +190,14 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
     }
     /** /safeword und alle Befehle aus adult.js warten nie hinter anderen Nachrichten (Schutz) */
     function urgent(m) {
-        const r = adult && adult.tgKnows && typeof m.text === 'string' && /^\/([A-Za-z0-9_]{1,32})(?:@([A-Za-z0-9_]{3,64}))?(?:\s|$)/.exec(m.text.trim());
+        const r = adult && adult.tgKnows && typeof m.text === 'string' && parseCommand(m.text);
         return !!r && adult.tgKnows(r[1]) && !(r[2] && botName && r[2].toLowerCase() !== botName.toLowerCase());
     }
     /* Eil-Befehle, die etwas freigeben oder holen (/nsfw, /ampel gruen), sind begrenzt: höchstens 8 zugleich, je Person eines.
      * Kein Nachholen (ein späteres Ausführen könnte ein inzwischen gesetztes Rot aufheben). Safeword und Ampel rot/gelb/aus nie begrenzt. */
-    const HEAVY = /^\/(?:nsfw(?:@\S+)?(?:\s|$)|ampel(?:@\S+)?\s+(?:gruen|grün)\s*$)/i, MAX_HEAVY = 8, running18 = new Set(), told = new Map();
+    const MAX_HEAVY = 8, running18 = new Set(), told = new Map();
+    /** holt oder gibt etwas frei: /nsfw und /ampel gruen */
+    const isHeavy = text => { const r = parseCommand(text); return !!r && (r[1].toLowerCase() === 'nsfw' || (r[1].toLowerCase() === 'ampel' && !!adult && !!adult.tgLight && adult.tgLight(r[3]) === 'gruen')); };
     async function heavy(m) {
         const who = String(m.from.id);
         const tell = t => {   // kurze Antwort, je Person höchstens alle 10 s
@@ -262,7 +272,7 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
             if (adult && m.chat && adult.tgChatOk(m.chat)) waits.push(protect(id, () => adultSeen(m)));
             const safe = eil && m.from && !m.from.is_bot && /^\/safeword(?:@|\s|$)/i.test(m.text.trim());
             if (safe) waits.push(safeword(m).catch(e => log('Telegram: Safeword:', e.message)));
-            else if (eil) waits.push((m.from && HEAVY.test(m.text.trim()) ? heavy(m) : onMessage(m)).catch(e => log('Telegram: Befehl:', e.message)));
+            else if (eil) waits.push((m.from && isHeavy(m.text) ? heavy(m) : onMessage(m)).catch(e => log('Telegram: Befehl:', e.message)));
             // Eil-Befehle laufen zusätzlich durch die normale Reihe (AutoMod, Flut) – sie sind keine Umgehung
             waits.push(queue(id, async () => {
                 await track(m).catch(e => log('Telegram: Verwaltung:', e.message));

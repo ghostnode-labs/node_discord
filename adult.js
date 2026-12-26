@@ -38,10 +38,17 @@ const COMMANDS = [
 ];
 const EPH = new Set(['verifizieren', 'safeword', 'grenzen', '18plus-ping', 'ampel']);
 
-const DEF = () => ({ on: false, role: '', board: '', board_msg: '', modch: '', care_role: '', safe_min: 60, pings: [], lights: {}, safe: {}, cards: {}, granted: {}, posts: [], audit: [], events: {}, checked: 0, strip_preview: false, pinged: {}, retry: {} });
+const DEF = () => ({ on: false, role: '', board: '', board_msg: '', modch: '', care_role: '', safe_min: 60, pings: [], lights: {}, safe: {}, cards: {}, granted: {}, posts: [], audit: [], events: {}, checked: 0, strip_preview: false, pinged: {}, retry: {}, grantedRoles: {}, pingsScanned: false });
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 /** Antwort/Nachricht mit Prüfung „direkt vor dem Senden“ (bot.js ruft still() vor jedem Versuch auf) */
 const gated = (o, still) => Object.defineProperty(o, 'still', { value: still, configurable: true });
+/** Ampel-Farbe aus freiem Text (Telegram): „rot“ als eigenes Wort irgendwo → rot; gelb, aus, gruen nur allein (Satzzeichen am Ende egal); sonst '' */
+function tgLight(arg) {
+    const s = String(arg || '').toLowerCase().replace(/grün/g, 'gruen').trim();
+    if (/(?<![\p{L}\p{N}])rot(?![\p{L}\p{N}])/u.test(s)) return 'rot';
+    const one = s.replace(/[\p{P}\p{S}\s]+$/u, '');
+    return ['gelb', 'aus', 'gruen'].includes(one) ? one : '';
+}
 
 function create(core) {
     const { rest, log, store } = core;
@@ -189,35 +196,88 @@ function create(core) {
         if (on) l.push(r);
         if (l.length) a.pinged[uid] = l; else delete a.pinged[uid];
     }
-    async function grant(gid, uid, why, w) {
+    /* Je Person nacheinander (Vergabe, Entzug, Ping-Rollen), damit ein Entzug nie eine gleichzeitige Vergabe „vergisst“. Die Sperrmarke (Not-Aus,
+     * Entzug, Safeword) wird sofort gesetzt, erst dann eingereiht. Hängt ein Aufruf, wartet die Reihe höchstens LINE_MS auf ihn.
+     * Die …0-Funktionen laufen schon in der Reihe und reihen sich nie erneut ein. */
+    const line = new Map(), LINE_MS = core.lineMs || 20000;
+    // zählt jede neue Vergabe: ein Entzug, der erst nach der Zeitgrenze zu Ende kommt, vergisst eine neuere Vergabe nicht
+    const given = new Map(), renewed = (gid, uid) => bump(given, gid + '|' + uid), gen = (gid, uid) => given.get(gid + '|' + uid) || 0;
+    function serial(gid, uid, fn) {
+        const k = gid + '|' + uid, before = line.get(k) || Promise.resolve();
+        let release;
+        const mine = new Promise(r => { release = r; });
+        line.set(k, mine);
+        return before.then(() => {
+            const limit = setTimeout(release, LINE_MS);
+            return Promise.resolve().then(fn).finally(() => { clearTimeout(limit); release(); if (line.get(k) === mine) line.delete(k); });
+        });
+    }
+    const grant = (gid, uid, why, w) => serial(gid, uid, () => (w && w.stopped() ? 'halt' : grant0(gid, uid, why, w)));
+    /** → true, wenn alles entfernt ist */
+    const revoke = (gid, uid, why) => { mark('d:' + uid, true); return serial(gid, uid, () => revoke0(gid, uid, why)); };
+    const dropPings = (gid, uid) => serial(gid, uid, () => dropPings0(gid, uid));
+    /** alle Rollen, die der Bot dieser Person als 18+-Rolle gegeben hat (alte Einträge ohne ID: die eingestellte) */
+    const rolesOf = (a, uid) => (Array.isArray(a.grantedRoles[uid]) && a.grantedRoles[uid].length ? a.grantedRoles[uid] : a.role ? [a.role] : []);
+    const noteRole = (a, uid) => { if (a.role) a.grantedRoles[uid] = [...new Set([...(Array.isArray(a.grantedRoles[uid]) ? a.grantedRoles[uid] : []), a.role])]; };
+    async function grant0(gid, uid, why, w) {
         const a = cfg(gid); if (!a.role) return false;
-        const no = await guard.canApply(gid, a.role, store);   // 9.4: auch beim Vergeben prüfen
+        const role = a.role;
+        const no = await guard.canApply(gid, role, store);   // 9.4: auch beim Vergeben prüfen
         if (w && w.stopped()) return 'halt';
         if (no) { audit(gid, 'Bot', '18+-Rolle NICHT vergeben an ' + uid + ': ' + no); return false; }
         const had = a.granted[uid];
-        a.granted[uid] = had || now(); wanted(a, uid); store.save(gid);
-        try { await rest('PUT', roleRoute(gid, uid, a.role), undefined, 0, { 'X-Audit-Log-Reason': encodeURIComponent('Verified 18+ (' + why + ')') }); }
-        catch (e) { if (had === undefined && refused(e)) { delete a.granted[uid]; store.save(gid); } throw e; }
+        renewed(gid, uid);
+        a.granted[uid] = had || now(); a.grantedRoles[uid] = [...new Set([...(had ? rolesOf(a, uid) : []), role])]; wanted(a, uid); store.save(gid);
+        try { await rest('PUT', roleRoute(gid, uid, role), undefined, 0, { 'X-Audit-Log-Reason': encodeURIComponent('Verified 18+ (' + why + ')') }); }
+        catch (e) { if (had === undefined && refused(e)) { delete a.granted[uid]; delete a.grantedRoles[uid]; store.save(gid); } throw e; }
         audit(gid, 'Bot', '18+-Rolle vergeben an ' + uid + ' (' + why + ')');
-        if (w && w.stopped()) { a.granted[uid] = a.granted[uid] || now(); await revoke(gid, uid, 'während der Vergabe angehalten'); return 'halt'; }
+        if (w && w.stopped()) {
+            a.granted[uid] = a.granted[uid] || now(); a.grantedRoles[uid] = [...new Set([...(a.grantedRoles[uid] || []), role])];
+            await revoke0(gid, uid, 'während der Vergabe angehalten'); return 'halt';
+        }
         return true;
     }
-    /** → true, wenn alles entfernt ist */
-    async function revoke(gid, uid, why) {
-        const a = cfg(gid);
-        mark('d:' + uid, true);
-        const roleOk = a.granted[uid] === undefined || !a.role || await unrole(gid, uid, a.role, { 'X-Audit-Log-Reason': encodeURIComponent('18+ entzogen (' + why + ')') });
+    async function revoke0(gid, uid, why) {
+        const a = cfg(gid), first = !a.retry[uid], mine = gen(gid, uid);
+        const left = [];
+        if (a.granted[uid] !== undefined) for (const r of rolesOf(a, uid)) if (!(await unrole(gid, uid, r, { 'X-Audit-Log-Reason': encodeURIComponent('18+ entzogen (' + why + ')') }))) left.push(r);
+        const roleOk = !left.length;
         const pingsOk = await removePings(gid, uid);
-        if (roleOk) delete a.granted[uid];
+        if (gen(gid, uid) !== mine) return false;   // inzwischen neu vergeben: gemerkt lassen
+        if (roleOk) { delete a.granted[uid]; delete a.grantedRoles[uid]; } else a.grantedRoles[uid] = left;
         settle(gid, uid, why, roleOk && pingsOk, !roleOk);
-        audit(gid, 'Bot', (roleOk && pingsOk ? '18+-Rolle entzogen bei ' : '18+-Rolle noch NICHT entzogen (neuer Versuch folgt) bei ') + uid + ' (' + why + ')');
+        // im Protokoll nur der erste Fehlversuch und der Erfolg
+        if (roleOk && pingsOk) audit(gid, 'Bot', '18+-Rolle entzogen bei ' + uid + ' (' + why + ')');
+        else if (first) audit(gid, 'Bot', '18+-Rolle noch NICHT entzogen (neuer Versuch folgt) bei ' + uid + ' (' + why + ')');
         return roleOk && pingsOk;
+    }
+    /** Einmal nach dem Update: wer eine eingestellte 18+-Ping-Rolle schon trägt, wird mit erfasst (sonst bliebe sie beim Not-Aus) */
+    async function scanPings(gid) {
+        const a = cfg(gid);
+        if (a.pingsScanned || !a.pings.length) return;
+        a.pingsScanned = true;   // nur ein Versuch
+        try {
+            let after = '0';
+            for (let page = 0; page < 50; page++) {
+                const l = await rest('GET', '/guilds/' + gid + '/members?limit=1000&after=' + after);
+                if (!Array.isArray(l)) throw new Error('keine Liste');
+                for (const m of l) {
+                    const uid = String((m && m.user && m.user.id) || '');
+                    if (uid) for (const r of (m.roles || []).map(String)) if (a.pings.includes(r)) pingNoted(a, uid, r, true);
+                }
+                if (l.length < 1000) break;
+                after = String(l[l.length - 1].user.id);
+            }
+        } catch (e) { audit(gid, 'Bot', 'Mitgliederliste nicht lesbar – schon vorhandene 18+-Ping-Rollen bitte von Hand prüfen'); log('18+-Ping-Rollen:', e.message); }
+        store.save(gid);
     }
     /** alle vom Bot vergebenen 18+-Rollen entfernen (Not-Aus / Server aus); mit t (Takt) nur, was fällig ist */
     async function stripAll(gid, why, t) {
         await stripRecall(m => m.gid === String(gid)).catch(() => {});   // 🔞 *** gezeigte Antworten zurücknehmen
+        await scanPings(gid);
         const a = cfg(gid);
         const ids = [...new Set([...Object.keys(a.granted), ...Object.keys(a.pinged)])].filter(u => t === undefined || !(a.retry[u] && a.retry[u].next > t));
+        ids.forEach(u => mark('d:' + u, true));   // wirkt sofort, auch für die, die erst später an der Reihe sind
         let n = 0;
         for (const uid of ids) if (await revoke(gid, uid, why)) n++;
         return n;
@@ -226,14 +286,14 @@ function create(core) {
         const a = cfg(gid);
         let ok = true;
         for (const r of [...new Set([...a.pings, ...(Array.isArray(a.pinged[uid]) ? a.pinged[uid] : [])])]) {
-            const gone = await unrole(gid, uid, r);
-            pingNoted(a, uid, r, !gone); ok = ok && gone;
+            const mine = gen(gid, uid), gone = await unrole(gid, uid, r);
+            if (gen(gid, uid) === mine) pingNoted(a, uid, r, !gone); ok = ok && gone;
         }
         store.save(gid);
         return ok;
     }
     /** Ampel rot / Safeword: Ping-Rollen weg; klappt es nicht, holt der Takt es nach */
-    async function dropPings(gid, uid) {
+    async function dropPings0(gid, uid) {
         const ok = await removePings(gid, uid), r = cfg(gid).retry[uid];
         if (!ok) settle(gid, uid, 'Pause', false, r && r.role); else if (r && !r.role) settle(gid, uid, '', true);
     }
@@ -271,7 +331,7 @@ function create(core) {
             const p = paused(a, uid); if (p) return eph('⏸ ' + p);
             const late = open(gid); if (late) return eph(late);
             if (w.stopped()) return eph('⏸ Inzwischen angehalten – keine Rolle vergeben.');
-            if (has) { if (!a.granted[uid]) a.granted[uid] = now(); wanted(a, uid); store.save(gid); return eph('✅ Du bist verifiziert und hast die 18+-Rolle schon.'); }
+            if (has && !line.has(gid + '|' + uid)) { if (!a.granted[uid]) a.granted[uid] = now(); noteRole(a, uid); wanted(a, uid); store.save(gid); return eph('✅ Du bist verifiziert und hast die 18+-Rolle schon.'); }
             const got = await grant(gid, uid, '/verifizieren', w);
             if (got === 'halt') return eph('⏸ Inzwischen angehalten – keine Rolle vergeben.');
             if (!got) return eph('⚠ Die 18+-Rolle kann der Bot gerade nicht vergeben (Rolle über der Bot-Rolle oder mit Verwaltungsrechten). Bitte das Team, sie im Dashboard neu einzustellen.');
@@ -281,7 +341,7 @@ function create(core) {
             const gid = it.guild_id, uid = uidOf(it), a = cfg(gid), f = String(o.farbe || '');
             if (f === 'rot' || f === 'aus') {   // rot/aus geht immer (Schutz), sobald 18+ auf dem Server an ist
                 mark('d:' + uid, true);
-                if (f === 'rot') { a.lights[uid] = 'rot'; await dropPings(gid, uid); await stripRecall(m => m.gid === String(gid) && m.uid === String(uid)).catch(() => {}); } else delete a.lights[uid];
+                if (f === 'rot') { a.lights[uid] = 'rot'; store.save(gid); await stripRecall(m => m.gid === String(gid) && m.uid === String(uid)).catch(() => {}); await dropPings(gid, uid); } else delete a.lights[uid];
                 store.save(gid); updateBoard(gid).catch(e => log('Ampel:', e.message));
                 return eph(f === 'rot' ? '🔴 Ampel auf rot – alle 18+-Funktionen des Bots sind für dich pausiert. Ping-Rollen wurden entfernt.' : 'Ampel ausgeblendet.');
             }
@@ -300,8 +360,8 @@ function create(core) {
             const gid = it.guild_id, uid = uidOf(it), a = cfg(gid);
             mark('d:' + uid, true);
             a.safe[uid] = now() + Math.max(5, Math.min(1440, a.safe_min || 60)) * 60000; store.save(gid);
-            await dropPings(gid, uid);
             await stripRecall(m => m.uid === String(uid)).catch(() => {});   // 🔞 *** gezeigte Antworten dieser Person zurücknehmen (alle Server)
+            await dropPings(gid, uid);
             audit(gid, uid, 'Safeword genutzt');
             if (a.modch) {
                 const note = String(o.hinweis || '').trim().slice(0, 300);
@@ -337,12 +397,16 @@ function create(core) {
             if (!a.pings.includes(r)) return eph('Diese Rolle ist keine 18+-Ping-Rolle. Erlaubt: ' + (a.pings.map(x => '<@&' + x + '>').join(' ') || 'keine eingestellt'));
             const has = (it.member.roles || []).includes(r);
             if (!has) { const no = await guard.canApply(gid, r, store); if (no) return eph('⛔ Diese Ping-Rolle vergibt der Bot nicht (mehr): ' + no); }
+            const no2 = await serial(gid, uid, async () => {
             if (!has && w.stopped()) return halted();
-            if (!has) { pingNoted(a, uid, r, true); store.save(gid); }
+            if (!has) { renewed(gid, uid); pingNoted(a, uid, r, true); store.save(gid); }
             try { await rest(has ? 'DELETE' : 'PUT', roleRoute(gid, uid, r), undefined, 0, { 'X-Audit-Log-Reason': encodeURIComponent('18+-Ping-Rolle (selbst)') }); }
             catch (e) { if (!has && refused(e)) { pingNoted(a, uid, r, false); store.save(gid); } throw e; }
             if (has) { pingNoted(a, uid, r, false); store.save(gid); }
-            else if (w.stopped()) { pingNoted(a, uid, r, true); await dropPings(gid, uid); return halted(); }
+            else if (w.stopped()) { pingNoted(a, uid, r, true); await dropPings0(gid, uid); return halted(); }
+            else if (a.retry[uid] && !a.retry[uid].role) { delete a.retry[uid]; store.save(gid); }   // neu genommen: kein alter Ping-Entzug mehr
+            });
+            if (no2) return no2;
             return eph(has ? '🔕 Ping-Rolle <@&' + r + '> entfernt.' : '🔔 Ping-Rolle <@&' + r + '> an.');
         },
     };
@@ -415,8 +479,15 @@ function create(core) {
         const still = sendGate(gid, uid);
         const why = await check(gid, { channel: it.channel_id, chHint: it.channel, user: uid });
         if (why) return { type: 4, data: eph(why) };
+        const before = e.rsvp[uid];
         e.rsvp[uid] = m[2]; store.save(gid);
-        return gated({ type: 7, data: eventPayload(gid, m[1]) }, still);
+        const out = gated({ type: 7, data: eventPayload(gid, m[1]) }, still);
+        // kam das Safeword (o. Ä.) dazwischen: Zusage zurücknehmen und kurz antworten
+        return Object.defineProperty(out, 'undo', { value: () => {
+            if (before === undefined) delete e.rsvp[uid]; else e.rsvp[uid] = before;
+            store.save(gid);
+            return { type: 4, data: eph('⏸ Inzwischen angehalten – deine Antwort wurde nicht gespeichert.') };
+        } });
     }
 
     // ---------- Zeitsteuerung: Neu-Prüfung, Safeword-Ende, Not-Aus ----------
@@ -434,10 +505,20 @@ function create(core) {
         for (const [u, until] of Object.entries(a.safe)) if (until < t) delete a.safe[u];
         for (const [k, e] of Object.entries(a.events)) if (!e || (e.start || e.at) < t - 7 * 86400000) delete a.events[k];
         if (!st.on || !a.on) {
-            if (Object.keys(a.granted).length || Object.keys(a.pinged).length) await stripAll(gid, !st.on ? 'Not-Aus der Webseite' : '18+ auf dem Server aus', t); else await stripRecall(m => m.gid === String(gid)).catch(() => {});
+            if (Object.keys(a.granted).length || Object.keys(a.pinged).length || (a.pings.length && !a.pingsScanned)) await stripAll(gid, !st.on ? 'Not-Aus der Webseite' : '18+ auf dem Server aus', t); else await stripRecall(m => m.gid === String(gid)).catch(() => {});
             return;
         }
-        for (const [uid, r] of Object.entries(a.retry)) if (!r || !(r.next > t)) { if (r && r.role) await revoke(gid, uid, r.why); else await dropPings(gid, uid); }
+        // übrig gebliebene Merker ohne Rolle wegräumen
+        for (const uid of Object.keys(a.grantedRoles)) if (a.granted[uid] === undefined) delete a.grantedRoles[uid];
+        for (const uid of Object.keys(a.retry)) if (a.granted[uid] === undefined && !a.pinged[uid]) delete a.retry[uid];
+        for (const [uid, r] of Object.entries(a.retry)) {
+            if (r && r.next > t) continue;
+            if (!r || !r.role) { await dropPings(gid, uid); continue; }
+            // später Entzug: ist 18+ wieder an und die Person (sicher) verifiziert, bleibt die Rolle; bei unklarer Antwort wird entzogen
+            const still = watch(gid, 'd:' + uid), ok = await verified(uid, true);
+            if (ok && !still.stopped() && !open(gid)) { delete a.retry[uid]; store.save(gid); if (paused(a, uid)) await dropPings(gid, uid); }
+            else await revoke(gid, uid, r.why);
+        }
         if (t - a.checked < RECHECK_MS) return;
         a.checked = t; store.save(gid);
         for (const uid of new Set([...Object.keys(a.granted), ...Object.keys(a.pinged)])) if (!(await verified(uid, true))) await revoke(gid, uid, 'Verifizierung abgelaufen oder widerrufen');
@@ -471,7 +552,10 @@ function create(core) {
                 if (!(await mayConfigure(s))) refuse();
                 const a = cfg(w.gid), ch = [];
                 if (b.on && !(await siteState(true)).on) bad('🔞 Die GhostNode-Webseite hat 18+ abgeschaltet – Einschalten geht erst wieder, wenn der Not-Aus dort aufgehoben ist.');
-                if (b.role !== undefined) { if (b.role) { need(w, P.ROLES); await assignable(w, b.role); } if (a.role !== String(b.role || '')) ch.push('18+-Rolle'); a.role = idOk(b.role) ? String(b.role) : ''; }
+                if (b.role !== undefined) { if (b.role) { need(w, P.ROLES); await assignable(w, b.role); } if (a.role !== String(b.role || '')) ch.push('18+-Rolle');
+                    // alte Einträge ohne Rollen-ID gehören zur bisherigen Rolle – festhalten, bevor sie überschrieben (oder geleert) wird
+                    if (a.role && a.role !== String(b.role || '')) for (const uid of Object.keys(a.granted)) if (!a.grantedRoles[uid]) a.grantedRoles[uid] = [a.role];
+                    a.role = idOk(b.role) ? String(b.role) : ''; }
                 if (b.care_role !== undefined) { a.care_role = idOk(b.care_role) ? String(b.care_role) : ''; ch.push('Betreuungs-Rolle'); }
                 if (b.pings !== undefined) { const l = [...new Set((Array.isArray(b.pings) ? b.pings : []).map(String).filter(idOk))].slice(0, 10); if (l.length) need(w, P.ROLES); for (const r of l) await assignable(w, r); a.pings = l; ch.push('Ping-Rollen'); }
                 if (b.board !== undefined) { if (b.board) { await needCh(w, b.board, P.SEND | P.EMBED); if (!(await channelNsfw(String(b.board)))) bad('Die Ampel-Tafel muss in einem altersbeschränkten Kanal stehen.'); } if (a.board !== String(b.board || '')) { a.board_msg = ''; ch.push('Ampel-Kanal'); } a.board = idOk(b.board) ? String(b.board) : ''; }
@@ -770,8 +854,7 @@ function create(core) {
         }
         if (name === 'ampel') {
             if (!TG_ID.test(tid) || (!priv && !tgChatOk(chat))) return null;
-            // rot, gelb, aus: das erste Wort genügt („/ampel rot bitte“); gruen nur genau so
-            const all = arg.toLowerCase().replace('grün', 'gruen'), first = all.split(/\s+/)[0], f = ['rot', 'gelb', 'aus'].includes(first) ? first : all;
+            const f = tgLight(arg);
             if (f === 'rot' || f === 'aus') { mark('t:' + tid, true); if (f === 'rot') tgs.lights[tid] = 'rot'; else delete tgs.lights[tid]; tgAudit('Ampel ' + f + ' (Telegram)'); tgSave(); return { content: f === 'rot' ? '🔴 Ampel auf rot – alle 18+-Funktionen des Bots sind für dich pausiert.' : 'Ampel ausgeblendet.' }; }
             if (!LIGHTS[f]) return { content: 'So geht es: `/ampel gruen|gelb|rot|aus`' };
             if ((tgs.safe[tid] || 0) > now()) return { content: '⏸ ' + tgPaused(tid, '') };
@@ -810,7 +893,7 @@ function create(core) {
         return null;
     }
 
-    return { boardChanged: updateBoard, COMMANDS, H, EPH, strip, stripRecall, tgKnows, tgRun, tgCheck, tgChatOk, tgBind, tgJoinRequest, tgSeen, tgMemberUpdate, tgReconcile, tgRemoveAll, TG_COMMANDS, tgChats: () => tgList.slice(), onComponent, tick, check, verified, siteState, sitePanic, sendGate, watch, open, channelNsfw, mayConfigure, actions, audit, remember, stripAll, cfg, _test: { vcache, chcache, stripShown, tgvcache, tgs: () => tgs, reset: () => { state = { at: 0, on: false, why: '' }; vcache.clear(); chcache.clear(); tgvcache.clear(); } } };
+    return { tgLight, boardChanged: updateBoard, COMMANDS, H, EPH, strip, stripRecall, tgKnows, tgRun, tgCheck, tgChatOk, tgBind, tgJoinRequest, tgSeen, tgMemberUpdate, tgReconcile, tgRemoveAll, TG_COMMANDS, tgChats: () => tgList.slice(), onComponent, tick, check, verified, siteState, sitePanic, sendGate, watch, open, channelNsfw, mayConfigure, actions, audit, remember, stripAll, cfg, _test: { vcache, chcache, stripShown, tgvcache, tgs: () => tgs, reset: () => { state = { at: 0, on: false, why: '' }; vcache.clear(); chcache.clear(); tgvcache.clear(); } } };
 }
 
 module.exports = { create, COMMANDS, LIGHTS };

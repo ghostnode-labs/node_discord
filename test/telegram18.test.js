@@ -265,20 +265,30 @@ test('Telegram 🔞 S5: höchstens 8 gleichzeitig, je Person eines; safeword, ro
 });
 
 // ---------------- 2.25.1 ----------------
-test('Telegram 🔞 B2: bei rot, gelb, aus genügt das erste Wort; gruen nur genau', async () => {
-    const w = world();
-    await w.say('/ampel rot bitte sofort'); assert.strictEqual(w.A._test.tgs().lights[V18], 'rot');
-    await w.say('/ampel gruen bitte'); assert.strictEqual(w.A._test.tgs().lights[V18], 'rot');
-    await w.say('/ampel aus jetzt'); assert.strictEqual(w.A._test.tgs().lights[V18], undefined);
+test('Telegram 🔞 M1: „rot“ irgendwo als Wort → Rot; gelb, aus, gruen nur allein (Satzzeichen am Ende egal)', async () => {
+    for (const t of ['/ampel rot!', '/ampel ROT.', '/ampel, rot', '/ampel aus rot', '/ampel gelb nein rot', '/ampel rot bitte sofort']) {
+        for (const before of ['gelb', undefined]) {
+            const w = world(); if (before) w.A._test.tgs().lights[V18] = before;
+            await w.bot._t.handle([upd(t)]);
+            assert.strictEqual(w.A._test.tgs().lights[V18], 'rot', t);
+        }
+    }
+    for (const t of ['/ampel aus Versehen', '/ampel gelb danke', '/ampel gruen bitte', '/ampel aus jetzt', '/ampel rotwein', '/ampel Brot']) {
+        const w = world(); await w.say('/ampel rot'); await w.say(t);
+        assert.strictEqual(w.A._test.tgs().lights[V18], 'rot', t);
+    }
+    const w = world(); await w.say('/ampel rot'); await w.say('/ampel GRÜN!'); assert.strictEqual(w.A._test.tgs().lights[V18], 'gruen');
+    await w.say('/ampel gelb.'); assert.strictEqual(w.A._test.tgs().lights[V18], 'gelb');
+    await w.say('/ampel Aus !'); assert.strictEqual(w.A._test.tgs().lights[V18], undefined);
 });
 
-test('Telegram 🔞 B3: verspätetes rot/aus wirkt wie Safeword, verspätetes grün nie', async () => {
+test('Telegram 🔞 B3: verspätetes rot setzt Rot; verspätetes aus hebt nie auf; verspätetes grün nie', async () => {
     const old = text => ({ message_id: 9, date: 1e9 - 11 * 60, from: { id: V18, first_name: 'X' }, chat: { id: GRP, type: 'supergroup' }, text });
-    for (const t of ['/ampel rot', '/ampel aus']) {
-        const w = world(); await w.bot._t.onMessage(old(t));
-        assert.ok(w.A._test.tgs().safe[V18] > Date.now(), t);
-    }
-    const w = world(); await w.say('/ampel rot'); await w.bot._t.onMessage(old('/ampel gruen')); await w.bot._t.onMessage(old('/ampel gelb'));
+    let w = world(); await w.bot._t.onMessage(old('/ampel rot'));
+    assert.strictEqual(w.A._test.tgs().lights[V18], 'rot');
+    await w.bot._t.onMessage(old('/ampel aus'));
+    assert.strictEqual(w.A._test.tgs().lights[V18], 'rot'); assert.ok(w.A._test.tgs().safe[V18] > Date.now());
+    w = world(); await w.say('/ampel rot'); await w.bot._t.onMessage(old('/ampel gruen')); await w.bot._t.onMessage(old('/ampel gelb'));
     assert.strictEqual(w.A._test.tgs().lights[V18], 'rot'); assert.ok(!w.A._test.tgs().safe[V18]);
 });
 
