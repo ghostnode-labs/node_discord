@@ -55,8 +55,8 @@ test('Dashboard – Discord-Login (state), nur verwaltbare Server mit Bot, CSRF,
         // nur verwaltbare Server; Bot-Status
         const me = await (await go('/api/me', { headers: { cookie } })).json();
         assert.deepStrictEqual(me.guilds.map(g => [g.id, g.bot]), [[G, true], [NOBOT, false]]);
-        assert.strictEqual((await go('/api/platforms')).status, 401, 'Plattform-Stand nur angemeldet');
-        assert.deepStrictEqual(Object.keys(await (await go('/api/platforms', { headers: { cookie } })).json()), ['discord', 'matrix', 'telegram']);
+        assert.strictEqual((await go('/api/platforms', { headers: { cookie } })).status, 404, 'kein allgemeiner Plattform-Stand mehr');
+        assert.strictEqual((await go('/plattform-ui.js', { headers: { cookie } })).status, 403);
         assert.strictEqual((await go('/api/guild/' + OTHER, { headers: { cookie } })).status, 403, 'ohne Verwalten-Recht');
         assert.strictEqual((await go('/api/guild/' + NOBOT, { headers: { cookie } })).status, 403, 'ohne Bot');
         // Übersicht: nur Textkanäle, keine @everyone/verwalteten Rollen

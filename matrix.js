@@ -18,7 +18,7 @@ const ADULT_EVENT = 'dev.ghostnode-labs.adult';
 const ENC = 'm.room.encryption';
 const FILTER = JSON.stringify({
     presence: { not_types: ['*'] }, account_data: { not_types: ['*'] },
-    room: { ephemeral: { not_types: ['*'] }, account_data: { not_types: ['*'] }, timeline: { limit: 30, types: ['m.room.message', ENC, ADULT_EVENT] }, state: { types: [ENC, ADULT_EVENT] } },
+    room: { ephemeral: { not_types: ['*'] }, account_data: { not_types: ['*'] }, timeline: { limit: 30, types: ['m.room.message', 'm.room.member', ENC, ADULT_EVENT] }, state: { types: [ENC, ADULT_EVENT] } },
 });
 
 function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now }) {
@@ -38,6 +38,8 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
 
     let me = '', since = '', stopped = false, backoff = 1000, running = null, active = 0;
     const joined = new Set(), cache = new Map(), pending = new Map();
+    let hooks = {};   // Verwaltung (rooms.js): Beitritte und verlassene Räume
+    const hook = (name, ...a) => { try { if (hooks[name]) hooks[name](...a); } catch (e) { log('GhostChat: Verwaltung:', e.message); } };
 
     async function hs(method, path, body, o = {}) {
         const r = await f(base + '/_matrix/client/v3' + path, { method, headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', 'User-Agent': 'ghostnode-bot' },
@@ -55,7 +57,7 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
         catch (e) { if (e.status === 404 && e.errcode === 'M_NOT_FOUND') return null; throw e; }
     }
     async function leave(roomId, why) {
-        joined.delete(roomId); st.rooms = joined.size; cache.set(roomId, { ok: false, definitive: true, until: clock() + TTL.no, reason: why });
+        joined.delete(roomId); st.rooms = joined.size; hook('gone', roomId); cache.set(roomId, { ok: false, definitive: true, until: clock() + TTL.no, reason: why });
         try { await hs('POST', '/rooms/' + rid(roomId) + '/leave', {}); log('GhostChat: Raum verlassen/abgelehnt (' + why + ')'); await hs('POST', '/rooms/' + rid(roomId) + '/forget', {}).catch(() => {}); }
         catch (e) { log('GhostChat: Verlassen fehlgeschlagen:', e.message); }
     }
@@ -164,7 +166,7 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
     // ---- /sync ----
     async function handleSync(j, initial) {
         const rooms = j.rooms || {};
-        for (const id of Object.keys(rooms.leave || {})) { joined.delete(id); cache.delete(id); }
+        for (const id of Object.keys(rooms.leave || {})) { joined.delete(id); cache.delete(id); hook('gone', id); }
         for (const [id, inv] of Object.entries(rooms.invite || {})) await handleInvite(id, inv).catch(e => log('GhostChat: Einladung:', e.message));
         await retryPending();
         for (const [id, r] of Object.entries(rooms.join || {})) {
@@ -174,7 +176,14 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
             if (evs.some(e => e.type === ENC)) { await leave(id, 'verschlüsselter Raum'); continue; }
             if (initial) continue;   // alte Nachrichten nicht nachträglich beantworten
             for (const e of (r.timeline && r.timeline.events) || []) {
+                if (e.type === 'm.room.member') {   // neu beigetreten (nicht: Name/Bild geändert)
+                    const c = e.content || {}, prev = (e.unsigned && e.unsigned.prev_content) || {};
+                    if (c.membership === 'join' && prev.membership !== 'join' && e.state_key && e.state_key !== me && !(e.origin_server_ts && clock() - e.origin_server_ts > MAX_AGE))
+                        hook('joined', id, [{ id: e.state_key, name: String(c.displayname || e.state_key.replace(/^@/, '').split(':')[0]).slice(0, 60) }]);
+                    continue;
+                }
                 if (e.type !== 'm.room.message') continue;
+                hook('seen', id);
                 if (active >= 8) { log('GhostChat: zu viele Befehle gleichzeitig – übersprungen'); continue; }
                 active++; onMessage(id, e).catch(er => log('GhostChat: Befehl:', er.message)).finally(() => { active--; });
             }
@@ -216,7 +225,51 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
         })().catch(e => log('GhostChat: beendet:', e.message));
         return running;
     }
-    return { enabled: true, start, stop() { stopped = true; }, status: () => Object.assign({}, st), _t: { vet, send, handleInvite, handleSync, onMessage, state, cache, joined, setMe(x) { me = x; }, hs } };
+    // ---- Verwaltung aus dem Dashboard: vor JEDER Aktion frisch prüfen (vet); 🔞-/verschlüsselte/nicht freigegebene Räume gibt es hier nicht ----
+    async function guarded(roomId, fn) {
+        if (!joined.has(roomId)) return { ok: false, error: 'Unbekannter Raum' };
+        const v = await vet(roomId, { fresh: true, leave: true });
+        if (!v.ok) return { ok: false, error: v.reason === '🔞-Raum' ? 'Unbekannter Raum' : 'Nicht freigegeben (' + v.reason + ')' };
+        try { await fn(); return { ok: true }; } catch (e) { return { ok: false, error: e.message }; }
+    }
+    const put = (roomId, type, content) => hs('PUT', '/rooms/' + rid(roomId) + '/send/' + type + '/' + crypto.randomUUID(), content);
+    const admin = {
+        bind(h) { hooks = h || {}; },
+        /** nur geprüfte Räume (vet, kurz gemerkt) */
+        async list() {
+            const out = [];
+            for (const id of [...joined]) if ((await vet(id, { leave: true })).ok) out.push(id);
+            return out;
+        },
+        async info(roomId) {
+            if (!joined.has(roomId) || !(await vet(roomId, { leave: true })).ok) return null;
+            const i = await roomInfo(roomId), out = { title: i.name || i.alias || roomId, alias: i.alias || '', space: false, members: null, admin: false, level: 0, rights: {} };
+            try { const c = await state(roomId, 'm.room.create'); out.space = !!c && c.type === 'm.space'; } catch (e) { /* nur Zusatz */ }
+            try { const m = await hs('GET', '/rooms/' + rid(roomId) + '/joined_members'); out.members = Object.keys((m && m.joined) || {}).length; } catch (e) { /* nur Zusatz */ }
+            try {
+                const p = (await state(roomId, 'm.room.power_levels')) || {};
+                out.level = p.users && Object.prototype.hasOwnProperty.call(p.users, me) ? Number(p.users[me]) : Number(p.users_default || 0);
+                if (await isAdmin(roomId, me)) { out.admin = true; out.level = Math.max(out.level, 50); }
+                const need = (k, d) => (p[k] === undefined ? d : Number(p[k]));
+                out.rights = { send: out.level >= need('events_default', 0), delete: out.level >= need('redact', 50), restrict: out.level >= need('kick', 50) && out.level >= need('ban', 50) };
+            } catch (e) { /* nur Zusatz */ }
+            return out;
+        },
+        /** msg = { text, html }; opts.mention = Benutzer-ID, die (als einzige) angepingt wird */
+        send: (roomId, msg, opts = {}) => guarded(roomId, () => put(roomId, 'm.room.message', { msgtype: 'm.notice', 'm.mentions': opts.mention ? { user_ids: [opts.mention] } : {}, body: msg.text.slice(0, 8000),
+            format: 'org.matrix.custom.html', formatted_body: msg.html.slice(0, 12000).replace(/\n/g, '<br>') })),
+        /** Umfrage nach MSC3381 (noch nicht in der Spezifikation; Element zeigt die „unstable“-Form) – mit Textrückfall für andere Clients */
+        poll: (roomId, q) => guarded(roomId, () => put(roomId, 'org.matrix.msc3381.poll.start', {
+            'm.mentions': {},
+            'org.matrix.msc1767.text': q.question + '\n' + q.options.map((o, i) => (i + 1) + '. ' + o).join('\n'),
+            'org.matrix.msc3381.poll.start': { kind: 'org.matrix.msc3381.poll.' + (q.anonymous ? 'undisclosed' : 'disclosed'), max_selections: q.multi ? q.options.length : 1,
+                question: { 'org.matrix.msc1767.text': q.question }, answers: q.options.map((o, i) => ({ id: 'a' + (i + 1), 'org.matrix.msc1767.text': o })) },
+        })),
+        leave: roomId => guarded(roomId, async () => { await leave(roomId, 'über das Dashboard'); }),
+        /** Zustellung einer Erinnerung in den Raum, in dem sie gestellt wurde */
+        deliver: async (ref, msg, mention) => (await admin.send(ref.id, msg, { mention })).ok,
+    };
+    return { enabled: true, start, stop() { stopped = true; }, status: () => Object.assign({}, st), admin, _t: { vet, send, handleInvite, handleSync, onMessage, state, cache, joined, setMe(x) { me = x; }, hs } };
 }
 
 module.exports = { create, ADULT_EVENT };

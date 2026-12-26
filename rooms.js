@@ -1,0 +1,380 @@
+'use strict';
+/*
+ * Verwaltung der GhostChat-Räume und Telegram-Gruppen aus dem Dashboard – nur im Server der Besitzerin (Heim-Server) und nur für sie
+ * (OWNER_ID). Hier liegen: gemerkte Telegram-Gruppen, Einstellungen je Raum (Begrüßung, automatische Posts), geplante Nachrichten,
+ * Erinnerungen (/erinnere auf beiden Plattformen) und ein Protokoll ohne Nachrichtentexte. Datei data/rooms.json, atomar geschrieben.
+ * Gesendet wird ausschließlich über die Verwaltungs-Schnittstellen von telegram.js und matrix.js; dort stehen die Prüfungen
+ * (Freigabe der Webseite, 🔞, verschlüsselt – im Zweifel nein). Hier wird nichts daran vorbei gesendet.
+ */
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { render } = require('./platform');
+const { parseIn } = require('./extras');
+const { parseWhen } = require('./website');
+const { statusStep } = require('./devfeed');
+const netsafe = require('./netsafe');
+
+const SNOWFLAKE = /^\d{17,20}$/;
+const LIMIT = { telegram: 4000, matrix: 8000 };
+const MAX_CHATS = 200, MAX_SCHED = 100, MAX_TARGETS = 30, MAX_REM = 25, MAX_REM_ALL = 2000, AUDIT_DAYS = 90, DAY = 86400000;
+const REPEAT = { daily: DAY, weekly: 7 * DAY, monthly: 30 * DAY };
+const AUTO = ['release', 'events', 'status'];
+const bad = m => { throw new Error(m); };
+const str = (v, max) => String(v === undefined || v === null ? '' : v).trim().slice(0, max);
+/** Namen neuer Mitglieder: keine Erwähnungen, keine Formatierung */
+const cleanName = n => String(n || '').replace(/\p{C}/gu, '').replace(/[@<>*`]/g, '').trim().slice(0, 40) || 'neu';
+const when = at => new Date(at).toLocaleString('de-DE', { timeZone: 'Europe/Berlin', dateStyle: 'medium', timeStyle: 'short' });
+
+function create(core) {
+    const { platform, log = () => {}, file } = core;
+    const tg = () => core.tg && core.tg.admin, mx = () => core.mx && core.mx.admin;
+    const now = core.now || (() => Date.now());
+    const env = core.env || (() => process.env);
+
+    let data = { chats: {}, rooms: {}, seen: {}, sched: [], reminders: [], audit: [] };
+    try { if (file) data = Object.assign(data, JSON.parse(fs.readFileSync(file, 'utf8'))); }
+    catch (e) { if (e.code !== 'ENOENT') { log('Raumdaten unlesbar, Kopie wird behalten:', e.message); try { fs.copyFileSync(file, file + '.defekt-' + now()); } catch (x) { /* nichts zu kopieren */ } } }
+    let timer = null;
+    const flush = () => { clearTimeout(timer); timer = null; if (!file) return; try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file + '.tmp', JSON.stringify(data)); fs.renameSync(file + '.tmp', file); } catch (e) { log('Raumdaten nicht speicherbar:', e.message); } };
+    const save = () => { if (timer) return; timer = setTimeout(flush, 1000); if (timer.unref) timer.unref(); };
+
+    // ---------------- Wer und wo ----------------
+    /** Heim-Server: HOME_GUILD_ID, sonst DISCORD_GUILD_ID, sonst der Standard-Server der Webseite. Ungültig/leer → nirgends */
+    function homeId() {
+        const e = env(), set = str(e.HOME_GUILD_ID, 40) || str(e.DISCORD_GUILD_ID, 40);
+        const id = set || (core.siteDefault ? String(core.siteDefault() || '') : '');
+        return SNOWFLAKE.test(id) ? id : '';
+    }
+    function allowed(userId, gid) {
+        const owner = str(env().OWNER_ID, 40);
+        return SNOWFLAKE.test(owner) && !!homeId() && String(gid) === homeId() && String(userId) === owner;
+    }
+    /** automatische Posts, Begrüßung und Geplantes laufen nur, solange der Bot auf dem Heim-Server ist */
+    const active = () => !!homeId() && core.botGuilds().includes(homeId());
+
+    function audit(who, what) {
+        data.audit.unshift({ at: now(), who: str(who, 40), what: str(what, 200) });
+        data.audit = data.audit.filter(a => a.at > now() - AUDIT_DAYS * DAY).slice(0, 200);
+        log('Dashboard', who, 'Plattformen:', what); save();
+    }
+    const roomCfg = key => data.rooms[key] || { welcome: { on: false, text: '' }, auto: { release: false, events: false, status: false, rss: [] } };
+    const roomW = key => (data.rooms[key] = data.rooms[key] || { welcome: { on: false, text: '' }, auto: { release: false, events: false, status: false, rss: [] } });
+
+    // ---------------- Meldungen der Plattformen ----------------
+    function dropTargets(key) {
+        delete data.rooms[key]; delete data.seen[key];
+        for (const s of data.sched) s.targets = s.targets.filter(t => t !== key);
+        data.sched = data.sched.filter(s => s.targets.length);
+        save();
+    }
+    const hooks = plat => ({
+        seen(c) {
+            if (!homeId()) return;   // ohne Heim-Server wird nichts gemerkt
+            const id = String(plat === 'telegram' ? c.id : c);
+            if (plat === 'telegram') {
+                if (!data.chats[id] && Object.keys(data.chats).length >= MAX_CHATS) return;
+                data.chats[id] = { id, type: c.type, title: str(c.title, 128), username: str(c.username, 64) };
+            }
+            data.seen[plat + ':' + id] = now(); save();
+        },
+        /** aus der Oberfläche nehmen (18+-Liste) – Befehle und Erinnerungen der Gruppe bleiben */
+        hide(id) { if (plat === 'telegram') delete data.chats[id]; dropTargets(plat + ':' + id); },
+        /** Bot ist nicht mehr drin: alles zu diesem Raum löschen */
+        gone(id) {
+            const key = plat + ':' + id;
+            if (plat === 'telegram') delete data.chats[id];
+            data.reminders = data.reminders.filter(r => r.key !== key);
+            platform.admin.forget(key);
+            dropTargets(key);
+        },
+        joined(id, users) {
+            const key = plat + ':' + id;
+            if (!active() || !roomCfg(key).welcome.on) return;
+            const w = welcomes.get(key) || { names: [], last: 0 };
+            for (const u of users) if (w.names.length < 200) w.names.push(cleanName(u.name));
+            welcomes.set(key, w);
+        },
+    });
+    const welcomes = new Map();
+    if (tg()) tg().bind(hooks('telegram'));
+    if (mx()) mx().bind(hooks('matrix'));
+
+    // ---------------- Räume ----------------
+    const split = key => { const m = /^(telegram|matrix):(.{1,255})$/.exec(String(key || '')); return m ? { plat: m[1], id: m[2], key: m[0] } : bad('Unbekannter Raum.'); };
+    const cache = new Map();
+    /** frischer Stand eines Raums oder null (nicht sichtbar: unbekannt, nicht freigegeben, 🔞, verschlüsselt) */
+    async function info(key, fresh) {
+        const t = split(key), c = cache.get(key);
+        if (!fresh && c && c.until > now()) return c.v;
+        let v = null;
+        const a = t.plat === 'telegram' ? tg() : mx();
+        if (a && (t.plat !== 'telegram' || data.chats[t.id])) v = await a.info(t.plat === 'telegram' ? data.chats[t.id] : t.id);
+        if (v && t.plat === 'telegram' && data.chats[t.id]) { Object.assign(data.chats[t.id], { title: str(v.title, 128), username: str(v.username, 64), type: v.type }); save(); }
+        if (v) {
+            const warn = [];
+            if (!v.admin) warn.push(t.plat === 'telegram' ? 'Bot ist kein Admin der Gruppe' : 'Bot ist kein Moderator des Raums (Machtstufe unter 50)');
+            if (t.plat === 'telegram' && v.admin && !v.rights.delete) warn.push('Recht „Nachrichten löschen“ fehlt');
+            if (t.plat === 'telegram' && v.admin && !v.rights.restrict) warn.push('Recht „Mitglieder sperren“ fehlt');
+            if (t.plat === 'matrix' && v.rights.send === false) warn.push('Bot darf in diesem Raum nicht schreiben');
+            v = { key, platform: t.plat, title: v.title, kind: t.plat === 'telegram' ? (v.forum ? 'Forum-Gruppe' : v.type === 'supergroup' ? 'Supergruppe' : 'Gruppe') : v.space ? 'Space' : 'Raum', members: v.members, admin: !!v.admin, warnings: warn, last: data.seen[key] || 0 };
+        }
+        cache.set(key, { v, until: now() + (v ? 60000 : 15000) });
+        return v;
+    }
+    const need = async key => (await info(key, true)) || bad('Unbekannter Raum.');
+    async function rooms() {
+        const out = { telegram: [], matrix: [] };
+        for (const id of Object.keys(data.chats)) { const v = await info('telegram:' + id); if (v) out.telegram.push(v); }
+        for (const id of mx() ? await mx().list() : []) { const v = await info('matrix:' + id); if (v) out.matrix.push(v); }
+        for (const l of Object.values(out)) l.sort((a, b) => a.title.localeCompare(b.title, 'de'));
+        return out;
+    }
+
+    // ---------------- Senden ----------------
+    function content(b) {
+        if (b.kind === 'poll') {
+            const question = str(b.question, 301), options = (Array.isArray(b.options) ? b.options : []).map(o => str(o, 101)).filter(Boolean);
+            if (!question || question.length > 300) bad('Die Frage braucht 1 bis 300 Zeichen.');
+            if (options.length < 2 || options.length > 10 || options.some(o => o.length > 100)) bad('2 bis 10 Antworten mit je höchstens 100 Zeichen.');
+            return { kind: 'poll', question, options, multi: !!b.multi, anonymous: !!b.anonymous };
+        }
+        const text = String(b.text || '').trim();
+        if (!text) bad('Die Nachricht ist leer.');
+        return { kind: 'msg', text };
+    }
+    const fits = (plat, c) => (c.kind === 'msg' && c.text.length > LIMIT[plat] ? bad('Zu lang: höchstens ' + LIMIT[plat] + ' Zeichen für ' + (plat === 'telegram' ? 'Telegram' : 'GhostChat') + '.') : true);
+    /** an einen Raum; Ergebnis { ok, error } – alle Prüfungen stecken in der Schnittstelle der Plattform */
+    async function deliver(key, c) {
+        try {
+            const t = split(key), a = t.plat === 'telegram' ? tg() : mx(), ref = t.plat === 'telegram' ? data.chats[t.id] : t.id;
+            if (!a || !ref) return { ok: false, error: 'Unbekannter Raum' };
+            fits(t.plat, c);
+            return c.kind === 'poll' ? await a.poll(ref, c) : await a.send(ref, render({ content: c.text }, LIMIT[t.plat]));
+        } catch (e) { return { ok: false, error: e.message }; }
+    }
+    /** Nachricht/Umfrage an ausgewählte Ziele, jetzt oder geplant; discord = Funktion für Discord-Kanäle (mit den Discord-Rechten der Person) */
+    async function post(b, who, discord) {
+        const targets = [...new Set((Array.isArray(b.targets) ? b.targets : []).map(String))];
+        if (!targets.length) bad('Kein Ziel gewählt.');
+        if (targets.length > MAX_TARGETS) bad('Höchstens ' + MAX_TARGETS + ' Ziele auf einmal.');
+        if (targets.length > 1 && b.confirm !== true) bad('Bitte die Liste der Ziele bestätigen.');
+        const c = content(b), at = b.at ? Number(b.at) || Date.parse(b.at) || 0 : 0;
+        if (b.at && at < now() - 60000) bad('Bitte einen Zeitpunkt in der Zukunft wählen.');
+        const repeat = REPEAT[b.repeat] ? b.repeat : 'none';
+        const results = [], later = [], titles = {};
+        for (const key of targets) {
+            if (key.startsWith('discord:')) {
+                if (!discord) { results.push({ key, ok: false, error: 'Nicht verfügbar' }); continue; }
+                try { await discord(key.slice(8), c, at, repeat); results.push({ key, ok: true, planned: !!at }); } catch (e) { results.push({ key, ok: false, error: e.message.replace(/^Discord \S+ \S+: /, '') }); }
+                continue;
+            }
+            const v = await info(key, true).catch(() => null);
+            if (!v) { results.push({ key, ok: false, error: 'Unbekannter Raum' }); continue; }
+            titles[key] = v.title;
+            try { fits(v.platform, c); } catch (e) { results.push({ key, ok: false, error: e.message }); continue; }
+            if (at) { later.push(key); results.push({ key, ok: true, planned: true }); continue; }
+            results.push(Object.assign({ key }, await deliver(key, c)));
+        }
+        if (later.length) {
+            if (data.sched.length >= MAX_SCHED) bad('Maximal ' + MAX_SCHED + ' geplante Nachrichten.');
+            data.sched.push({ id: crypto.randomBytes(6).toString('hex'), targets: later, titles, content: c, at, repeat, paused: false, error: '' });
+            data.sched.sort((x, y) => x.at - y.at);
+        }
+        const good = results.filter(r => r.ok).length;
+        audit(who, (c.kind === 'poll' ? 'Umfrage' : 'Nachricht') + (at ? ' geplant' : ' gesendet') + ': ' + good + ' von ' + results.length + ' Zielen');
+        return { results: results.map(r => Object.assign({ title: titles[r.key] || '' }, r)) };
+    }
+    async function runSched(x) {
+        const errors = [];
+        for (const key of x.targets) { const r = await deliver(key, x.content); if (!r.ok) errors.push((x.titles[key] || 'Raum') + ': ' + r.error); }
+        x.error = errors.join(' · ').slice(0, 300);
+    }
+
+    // ---------------- Erinnerungen (/erinnere) ----------------
+    const mine = ctx => data.reminders.filter(r => r.key === ctx.room && r.user === ctx.user.id).sort((a, b) => a.at - b.at);
+    function parseTime(words) {
+        for (const n of [2, 1]) {
+            if (words.length <= n) continue;
+            const t = words.slice(0, n).join(' ');
+            let ms = n === 1 ? parseIn(t) : -1;
+            if (ms < 0) { const at = parseWhen(t, now()); if (at > 0) ms = at - now(); }
+            if (ms >= 0) return { ms, rest: words.slice(n).join(' ') };
+        }
+        return null;
+    }
+    function remind(text, ctx) {
+        const p = ctx.prefix, words = String(text || '').split(/\s+/).filter(Boolean), sub = String(words[0] || 'liste').toLowerCase(), list = mine(ctx);
+        if (sub === 'liste') return { content: list.length ? '⏰ Deine Erinnerungen hier:\n' + list.map((r, i) => (i + 1) + '. ' + when(r.at) + ' – ' + r.text.slice(0, 60)).join('\n') : 'Keine offenen Erinnerungen. Neu: `' + p + 'erinnere 2h Text` · löschen: `' + p + 'erinnere loeschen 1`' };
+        if (sub === 'loeschen' || sub === 'löschen') {
+            const r = list[Number(words[1]) - 1];
+            if (!r) return { content: 'Diese Nummer gibt es nicht.' };
+            data.reminders.splice(data.reminders.indexOf(r), 1); save(); return { content: '⏰ Gelöscht.' };
+        }
+        const t = parseTime(words);
+        if (!t) return { content: '⚠ Zeit nicht verstanden – z. B. 10m, 2h, 1d12h, 18:30, morgen 9:00 oder 24.12. 18:00, danach der Text.' };
+        if (t.ms < 30000 || t.ms > 366 * DAY) return { content: '⚠ Zwischen 30 Sekunden und einem Jahr, bitte.' };
+        if (list.length >= MAX_REM || data.reminders.length >= MAX_REM_ALL) return { content: '⚠ Höchstens ' + MAX_REM + ' offene Erinnerungen.' };
+        data.reminders.push({ key: ctx.room, user: ctx.user.id, type: ctx.private ? 'private' : 'supergroup', title: str(ctx.roomName, 128), at: now() + t.ms, text: t.rest.slice(0, 400) });
+        save();
+        return { content: '⏰ Ich erinnere dich hier am ' + when(now() + t.ms) + '.' };
+    }
+    platform.register('erinnere', { desc: 'Erinnerung in diesem Raum: 2h Text · liste · loeschen Nr.', usage: 'Zeit Text', run: (t, c) => remind(t, c) });
+    platform.register('meinedaten', { desc: 'Was der Bot über dich gespeichert hat (hier) – „loeschen“ entfernt es', usage: '[loeschen]', run: (t, c) => {
+        const list = mine(c);
+        if (/^(loeschen|löschen)$/i.test(t)) { data.reminders = data.reminders.filter(r => !list.includes(r)); save(); return { content: 'Gelöscht: ' + list.length + ' Erinnerungen in diesem Raum.' }; }
+        return { content: 'In diesem Raum gespeichert: ' + list.length + ' offene Erinnerungen (`' + c.prefix + 'erinnere liste`). Nachrichteninhalte speichert der Bot nicht.' };
+    } });
+    async function runReminders() {
+        for (const r of data.reminders.filter(x => x.at <= now())) {
+            const t = split(r.key), a = t.plat === 'telegram' ? tg() : mx();
+            let ok = false;
+            try { ok = !!a && await a.deliver({ id: t.id, type: r.type, title: r.title }, render({ content: '⏰ Erinnerung: ' + r.text }), r.user); } catch (e) { log('Erinnerung nicht zustellbar:', e.message); }
+            if (ok || now() - r.at > 3600000) { const i = data.reminders.indexOf(r); if (i >= 0) data.reminders.splice(i, 1); save(); }   // nach einer Stunde aufgeben
+        }
+    }
+
+    // ---------------- Automatische Posts ----------------
+    // Stände nur im Speicher: der erste Abruf nach dem Start (oder nach dem Einschalten) merkt sich nur, gemeldet wird erst, was danach neu ist.
+    let cursor = { release: null, events: null, status: {}, rss: new Map() }, lastAuto = 0;
+    const wants = f => Object.keys(data.rooms).filter(k => f(data.rooms[k].auto));
+    async function broadcast(keys, text) { for (const key of keys) { const r = await deliver(key, { kind: 'msg', text }); if (!r.ok) log('Automatischer Post nicht zugestellt:', r.error); } }
+    async function auto() {
+        const src = core.sources || {};
+        for (const what of AUTO) {
+            const keys = wants(a => a[what]);
+            if (!keys.length) { cursor[what] = what === 'status' ? {} : null; continue; }
+            try {
+                if (what === 'release') {
+                    const r = await src.release();
+                    if (r && r.tag && cursor.release !== null && cursor.release !== r.tag) await broadcast(keys, '🎉 Neue VRC-Nexus-Version ' + r.version + '\n' + r.url);
+                    if (r && r.tag) cursor.release = r.tag;
+                } else if (what === 'events') {
+                    const items = (await src.events()) || [], id = x => x.title + '|' + x.start;
+                    if (cursor.events) for (const x of items.filter(y => !cursor.events.has(id(y))).slice(0, 3)) await broadcast(keys, '📅 Neuer Termin: **' + x.title + '** – ' + when(x.start * 1000) + (x.location ? ' · ' + x.location : ''));
+                    cursor.events = new Set([...(cursor.events || []), ...items.map(id)].slice(-200));
+                } else {
+                    for (const { svc, state } of statusStep(cursor.status, (await src.status()) || [])) await broadcast(keys, (state === 'up' ? '🟢 Wieder erreichbar: ' : state === 'degraded' ? '🟡 Eingeschränkt: ' : '🔴 Ausgefallen: ') + svc.name);
+                }
+            } catch (e) { log('Automatische Posts (' + what + '):', e.message); }
+        }
+        const urls = new Map();
+        for (const key of Object.keys(data.rooms)) for (const u of data.rooms[key].auto.rss || []) urls.set(u, (urls.get(u) || []).concat(key));
+        for (const u of cursor.rss.keys()) if (!urls.has(u)) cursor.rss.delete(u);
+        for (const [u, keys] of urls) {
+            try {
+                const items = (await src.rss(u)) || [], seen = cursor.rss.get(u);
+                if (seen) for (const x of items.filter(y => !seen.has(y.id)).slice(0, 3).reverse()) await broadcast(keys, '📡 **' + str(x.title, 200) + '**\n' + x.link);
+                cursor.rss.set(u, new Set([...items.map(x => x.id), ...(seen || [])].slice(0, 300)));
+            } catch (e) { log('Automatische Posts (RSS):', e.message); }
+        }
+    }
+    async function runWelcomes() {
+        for (const [key, w] of welcomes) {
+            const cfg = roomCfg(key).welcome;
+            if (!cfg.on) { welcomes.delete(key); continue; }
+            if (!w.names.length || now() - w.last < 60000) continue;
+            const names = w.names.splice(0), list = names.slice(0, 20).join(', ') + (names.length > 20 ? ' und ' + (names.length - 20) + ' weitere' : '');
+            w.last = now();
+            const v = await info(key, true).catch(() => null);
+            if (!v) continue;
+            const text = (cfg.text || 'Willkommen {user} in **{room}**! 👋').replace(/\{random:([^}]+)\}/g, (m, l) => { const o = l.split('|'); return o[Math.floor(Math.random() * o.length)].trim(); })
+                .replace(/\{(user|name|room|server|count)\}/g, (m, k) => ({ user: list, name: list, room: v.title, server: v.title, count: String(v.members || '') })[k]);
+            const r = await deliver(key, { kind: 'msg', text: text.slice(0, 2000) });
+            if (!r.ok) log('Begrüßung nicht zugestellt:', r.error);
+        }
+    }
+    let busy = false;
+    async function tick() {
+        if (busy) return;
+        busy = true;
+        try {
+            await runReminders();
+            if (!active()) { cursor = { release: null, events: null, status: {}, rss: new Map() }; welcomes.clear(); return; }
+            for (const x of data.sched.filter(s => !s.paused && s.at <= now())) {
+                const late = now() - x.at;
+                if (late > 3600000) x.error = 'Zeitpunkt verpasst (Bot war nicht erreichbar) – nicht nachgeholt.'; else await runSched(x);
+                if (x.repeat !== 'none') { while (x.at <= now()) x.at += REPEAT[x.repeat]; }
+                else if (late > 3600000) x.paused = true; else if (x.error) x.paused = true; else data.sched.splice(data.sched.indexOf(x), 1);
+                save();
+            }
+            await runWelcomes();
+            if (now() - lastAuto >= 5 * 60000) { lastAuto = now(); await auto(); }
+        } finally { busy = false; }
+    }
+
+    // ---------------- Aktionen des Dashboards (Rechte prüft dashboard.js über allowed()) ----------------
+    const OPS = {
+        async home() {
+            const l = await rooms(), st = core.status ? core.status() : {};
+            const warnings = [];
+            for (const [k, name] of [['discord', 'Discord'], ['matrix', 'GhostChat'], ['telegram', 'Telegram']]) if (st[k] && st[k].state !== 'verbunden') warnings.push(name + ': ' + (st[k].state === 'aus' ? 'ausgeschaltet' : 'getrennt') + (st[k].detail && k !== 'discord' ? ' – ' + st[k].detail : ''));
+            for (const r of l.matrix.concat(l.telegram)) for (const w of r.warnings) warnings.push(r.title + ': ' + w);
+            const state = k => (st[k] ? { state: st[k].state, detail: k === 'matrix' ? String(st[k].detail || '').split(' · ')[0] : st[k].detail || '', error: st[k].error || '' } : { state: 'aus', detail: '' });
+            return { platforms: { discord: state('discord'), matrix: state('matrix'), telegram: state('telegram') }, rooms: l, warnings, audit: data.audit.slice(0, 15), adminUrl: core.adminUrl || '' };
+        },
+        async room(b) {
+            const v = await need(b.key), c = roomCfg(v.key);
+            return Object.assign({ room: v, welcome: c.welcome, auto: c.auto, info: platform.admin.info() }, platform.admin.get(v.key));
+        },
+        send: (b, who, discord) => post(Object.assign({}, b, { kind: 'msg' }), who, discord),
+        poll: (b, who, discord) => post(Object.assign({}, b, { kind: 'poll' }), who, discord),
+        async sched() { return { sched: data.sched.map(x => ({ id: x.id, at: x.at, repeat: x.repeat, paused: x.paused, error: x.error, targets: x.targets.map(k => ({ key: k, title: x.titles[k] || '' })), kind: x.content.kind, text: (x.content.text || x.content.question).slice(0, 200) })) }; },
+        async sched_do(b, who) {
+            const x = data.sched.find(y => y.id === String(b.id)) || bad('Nicht gefunden.');
+            if (b.op === 'delete') data.sched.splice(data.sched.indexOf(x), 1);
+            else if (b.op === 'toggle') { x.paused = !x.paused; if (!x.paused) { x.error = ''; if (x.at < now()) x.at = now() + 60000; } }
+            else if (b.op === 'now') { await runSched(x); if (x.error) bad(x.error); if (x.repeat === 'none') data.sched.splice(data.sched.indexOf(x), 1); }
+            else bad('Unbekannte Aktion.');
+            audit(who, 'Geplante Nachricht: ' + b.op);
+            return {};
+        },
+        async cmd_set(b, who) {
+            const v = await need(b.key), name = str(b.name, 40).toLowerCase().replace(/^[!/]/, '');
+            const err = b.remove ? platform.admin.delCmd(v.key, name) : platform.admin.setCmd(v.key, name, b.text);
+            if (err) bad(err.replace(/^⚠ /, ''));
+            audit(who, 'Befehl ' + name + (b.remove ? ' gelöscht' : ' gespeichert') + ' (' + v.title + ')');
+            return platform.admin.get(v.key);
+        },
+        async info_set(b, who) {
+            const v = await need(b.key);
+            if (!platform.admin.setOff(v.key, String(b.name || ''), !!b.off)) bad('Unbekannter Befehl.');
+            audit(who, 'Info-Befehl ' + str(b.name, 30) + (b.off ? ' aus' : ' an') + ' (' + v.title + ')');
+            return platform.admin.get(v.key);
+        },
+        async welcome_set(b, who) {
+            const v = await need(b.key), rules = String(b.rules || ''), text = String(b.text || '');
+            if (text.length > 1000 || rules.length > 2000) bad('Begrüßung höchstens 1000, Regeln höchstens 2000 Zeichen.');
+            roomW(v.key).welcome = { on: !!b.on, text: text.trim() };
+            if (!platform.admin.setRules(v.key, rules)) bad('Gerade können keine weiteren Räume Regeln speichern.');
+            save(); audit(who, 'Begrüßung/Regeln (' + v.title + ')');
+            return { welcome: roomCfg(v.key).welcome, rules: platform.admin.get(v.key).rules };
+        },
+        async auto_set(b, who) {
+            const v = await need(b.key);
+            const rss = (Array.isArray(b.rss) ? b.rss : []).map(u => str(u, 500)).filter(Boolean);
+            if (rss.length > 3) bad('Höchstens 3 Feeds je Raum.');
+            for (const u of rss) { try { netsafe.checkUrl(u); } catch (e) { bad('Feed-Adresse nicht erlaubt: ' + e.message); } }
+            roomW(v.key).auto = { release: !!b.release, events: !!b.events, status: !!b.status, rss };
+            save(); audit(who, 'Automatische Posts (' + v.title + ')');
+            return { auto: roomCfg(v.key).auto };
+        },
+        async leave(b, who) {
+            const v = await need(b.key), t = split(v.key);
+            if (b.confirm !== true) bad('Bitte bestätigen.');
+            const r = await (t.plat === 'telegram' ? tg().leave(data.chats[t.id]) : mx().leave(t.id));
+            if (!r.ok) bad(r.error);
+            cache.delete(v.key); audit(who, 'Raum verlassen: ' + v.title);
+            return {};
+        },
+    };
+    async function handle(b, who, discord) {
+        const op = String((b && b.op) || '');
+        if (!Object.prototype.hasOwnProperty.call(OPS, op)) bad('Unbekannte Aktion.');
+        return OPS[op](b, who, discord);
+    }
+
+    return { handle, allowed, homeId, active, tick, flush, hooks, _data: () => data };
+}
+
+module.exports = { create, LIMIT };

@@ -44,7 +44,7 @@ input[type=text],input[type=number],input[type=search],select,textarea{width:100
 input:focus,select:focus,textarea:focus{border-color:var(--cyan);box-shadow:0 0 10px var(--glow)}
 textarea{min-height:80px;resize:vertical}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.row>*{flex:1 1 180px}
-.sw{display:flex;align-items:center;gap:10px;margin:8px 0;cursor:pointer}.sw input{width:18px;height:18px;accent-color:var(--cyan)}
+.sw{display:flex;align-items:center;gap:10px;margin:8px 0;min-height:28px;cursor:pointer}.sw input{width:18px;height:18px;accent-color:var(--cyan)}
 .chips{display:flex;flex-wrap:wrap;gap:6px;max-height:220px;overflow:auto;padding:6px;border:1px solid var(--line);background:rgba(var(--bg-rgb),.9)}
 .chip{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border:1px solid var(--line);font-size:.82rem;cursor:pointer;user-select:none;clip-path:var(--cut-sm)}
 .chip.on{border-color:var(--cyan);background:rgba(var(--acc-rgb),.15);color:var(--cyan)}.dot{width:9px;height:9px;border-radius:50%}
@@ -213,7 +213,17 @@ function emptyHelp() {
 async function openGuild(id, t) {
     gid = id; tab = t || 'overview'; app.innerHTML = '<p class="muted">Lade Server …</p>';
     try { G = await api('/guild/' + id); } catch (e) { toast(e.message, true); return pick(); }
+    if (G.home) await platUi();
+    if (PL_()) PL_().reset();
     render(); musicPoll();
+}
+/* GhostChat/Telegram: nur der Heim-Server meldet home (nur für die Besitzerin); erst dann wird die Oberfläche geladen */
+const PL_ = () => (G && G.home && window.PLAT) || null;
+let platLoad = null;
+function platUi() {
+    if (window.PLAT) return Promise.resolve();
+    window.GNCTX = { api, esc, toast, card, fill, errHtml, loadingP, dtl, writable, navList, loadCh, render, $, get G() { return G; }, get gid() { return gid; }, get tab() { return tab; }, set tab(v) { tab = v; }, get SC() { return SC; } };
+    return platLoad || (platLoad = new Promise(ok => { const s = document.createElement('script'); s.src = '/plattform-ui.js'; s.onload = ok; s.onerror = () => { platLoad = null; s.remove(); ok(); }; document.head.appendChild(s); }));
 }
 /* Reiter in Gruppen: Server (Verwaltung über den Bot), Schutz, Community (Funktionen des Bots) */
 const NAV = [['Server', [['overview', '📊 Übersicht'], ['msgs', '💬 Nachrichten'], ['sched', '⏰ Geplant'], ['members', '👥 Mitglieder'], ['chans', '🗂 Kanäle & Rollen'], ['sevents', '📅 Events & Kalender'], ['emojis', '😀 Emojis'], ['layout', '🧱 Layout'], ['devfeed', '🤖 Automatik']]],
@@ -231,8 +241,9 @@ function render() {
     location.hash = gid + '/' + tab; dirty = {};
     const g = me.guilds.find(x => x.id === gid);
     app.innerHTML = '<div class="row" style="margin-bottom:14px;flex-wrap:nowrap"><button class="btn sm" data-back style="flex:none">← Server</button><div class="gicon" style="width:36px;height:36px;flex:none">' + icon(g) + '</div><h2 style="margin:0;flex:1">' + esc(G.name || g.name) + '</h2></div>'
-        + '<div class="layout"><nav class="side" aria-label="Bereiche">' + navList().map(([h, l]) => '<span class="navh" aria-hidden="true">' + h + '</span>' + l.map(([k, t]) => '<button data-tab="' + k + '" title="' + esc(t) + '"' + (k === tab ? ' class="on" aria-current="page"' : '') + '>' + navLabel(t, k) + '</button>').join('')).join('') + '</nav><div id="pane">' + pane() + '</div></div>';
-    if (SV[tab]) SV[tab]();
+        + (PL_() ? PL_().switcher() : '')
+        + '<div class="layout"><nav class="side" aria-label="Bereiche">' + navList().map(([h, l]) => '<span class="navh" aria-hidden="true">' + h + '</span>' + l.map(([k, t]) => '<button data-tab="' + k + '" title="' + esc(t) + '"' + (k === tab ? ' class="on" aria-current="page"' : '') + '>' + navLabel(t, k) + '</button>').join('')).join('') + '</nav><div id="pane">' + (PL_() && PL_().active() ? PL_().pane() : pane()) + '</div></div>';
+    if (PL_() && PL_().active()) PL_().load(); else if (SV[tab]) SV[tab]();
 }
 function pane() {
     const c = G.cfg, a = c.automod, s = G.stats;
@@ -409,7 +420,7 @@ const act = (a, data, okFn) => sapi(a, data).then(r => { if (r.msg) toast('✅ '
 /* ---- Pane-Gerüste (Inhalte lädt SV[tab]) ---- */
 function svOverview() {
     const sp = me.site && me.site.perms || [];
-    return '<div class="card sz-xl" id="svPlat"><h2>🌐 Plattformen</h2>' + loadingP + '</div>'
+    return (PL_() ? '<div class="card sz-xl" data-slot="start"><h2>🌐 Plattformen</h2>' + loadingP + '</div>' : '')
         + '<div class="card sz-xl" id="svInfo"><h2>Server</h2>' + loadingP + '</div>'
         + '<div class="card sz-s"><h2>Bot einladen</h2><p class="muted">Den Bot auf einem weiteren Server hinzufügen.</p><p><a class="btn" href="' + esc(me.invite) + '" target="_blank" rel="noopener">➕ Auf weiterem Server einladen</a></p></div>'
         + (me.site ? '<div class="card sz-s"><h2>Webseite</h2><p class="muted">Kalender und Countdowns bleiben auf der GhostNode-Webseite.</p><p><a class="btn sm" href="' + esc(me.site.url) + '/calendar.php" target="_blank" rel="noopener">📅 Kalender ↗</a></p>'
@@ -496,20 +507,10 @@ function cReset() {
     cPreview();
 }
 
-/* ---- Plattformen (Discord · GhostChat/Matrix · Telegram) ---- */
-function platCard() {
-    api('/platforms').then(p => {
-        const names = { discord: 'Discord', matrix: 'GhostChat (Matrix)', telegram: 'Telegram' }, ico = { verbunden: '🟢', getrennt: '🟡', aus: '⚪' };
-        fill('#svPlat', '<h2>🌐 Plattformen</h2><table>' + Object.keys(names).filter(k => p[k]).map(k => '<tr><td>' + names[k] + '</td><td>' + (ico[p[k].state] || '') + ' <b>' + esc(p[k].state) + '</b>'
-            + (p[k].detail ? '<div class="hint">' + esc(p[k].detail) + '</div>' : '') + (p[k].error && p[k].state === 'getrennt' ? '<div class="hint">⚠ ' + esc(p[k].error) + '</div>' : '') + '</td></tr>').join('') + '</table>'
-            + '<p class="hint">Derselbe Bot auf drei Plattformen. GhostChat und Telegram schaltet der Server-Betreiber über Umgebungsvariablen ein.</p>');
-    }).catch(() => fill('#svPlat', '<h2>🌐 Plattformen</h2><p class="muted">Stand nicht abrufbar.</p>'));
-}
-
 /* ---- Lader je Reiter ---- */
 const SV = {
     overview() {
-        platCard();
+        if (PL_()) PL_().overview();
         sapi('info').then(r => {
             const g = r.guild, s = r.stats || {};
             fill('#svInfo', '<h2>Server</h2>' + (g.description ? '<p class="muted">' + esc(g.description) + '</p>' : '') + '<div class="kpis">'

@@ -220,6 +220,15 @@ async function firstHeartRate(id, ms) {
 const PL = require('./platform').create({ H: HANDLERS, WH: W.H, file: path.join(CFG.data, 'platforms.json'), log: (...a) => log(...a) });
 const MX = require('./matrix').create({ cfg: { homeserver: env('MATRIX_HOMESERVER'), token: env('MATRIX_TOKEN'), allowedRooms: env('MATRIX_ALLOWED_ROOMS') }, site: SITE, platform: PL, log: (...a) => log(...a) });
 const TG = require('./telegram').create({ cfg: { token: env('TELEGRAM_BOT_TOKEN'), allowedChats: env('TELEGRAM_ALLOWED_CHATS'), api: env('TELEGRAM_API') }, site: SITE, platform: PL, adult: A, log: (...a) => log(...a) });
+// Verwaltung von GhostChat-Räumen und Telegram-Gruppen: nur im Dashboard des Heim-Servers, nur für die Besitzerin (rooms.js)
+const R = require('./rooms').create({ platform: PL, tg: TG, mx: MX, log: (...a) => log(...a), file: path.join(CFG.data, 'rooms.json'), botGuilds,
+    siteDefault: () => botGuilds().find(g => store.get(g).meta.site_default), status: () => platformStatus(), adminUrl: CFG.nexus + '/admin.php?tab=ghostchat',
+    sources: {
+        release: () => latestRelease(),
+        events: async () => (SITE ? (await SITE.call('svc_calendar', { count: 10 })).items || [] : []),
+        status: async () => { const r = await fetch(CFG.nexus + '/status.php?format=json', { signal: AbortSignal.timeout(10000), headers: { 'User-Agent': 'ghostnode-bot' } }); const j = r.ok ? await r.json() : null; return j && !j.stale ? j.services || [] : []; },
+        rss: async u => { const r = await require('./netsafe').safeFetch(u, { timeout: 15000, headers: { 'User-Agent': 'ghostnode-bot (RSS)' } }); if (!r.ok) throw new Error('Feed nicht erreichbar (HTTP ' + r.status + ').'); return require('./website').rssParse(await r.text()); },
+    } });
 /** Stand der Plattformen für Dashboard und /health: jede Plattform getrennt, ein Fehler dort betrifft die anderen nicht */
 const platformStatus = () => {
     const mx = MX.status(), tg = TG.status(), dc = GW;
@@ -422,6 +431,7 @@ async function start() {
     const privacy = () => PV.tick().catch(e => log('Datenschutz-Fristen:', e.message));
     setTimeout(privacy, 60000); setInterval(privacy, 10 * 60000);
     setInterval(() => NL.tick().catch(e => log('Nexus-Abgleich:', e.message)), 60000);
+    setInterval(() => R.tick().catch(e => log('Plattformen:', e.message)), 15000);
     const syncRules = () => RULES.tick().catch(() => log('Regelabgleich fehlgeschlagen.'));
     setTimeout(syncRules, 30000); setInterval(syncRules, 5 * 60000);
     setTimeout(() => DF.tick().catch(e => log('Automatik-Kanäle:', e.message)), 45000); setInterval(() => DF.tick().catch(e => log('Automatik-Kanäle:', e.message)), 60000);
@@ -434,17 +444,17 @@ async function start() {
     // Web-Dashboard + /health (Plesk/Passenger erwartet ohnehin einen HTTP-Dienst – dort immer lauschen)
     const port = CFG.port || (process.env.IN_PASSENGER === '1' || typeof PhusionPassenger !== 'undefined' ? 3000 : 0);
     if (port) {
-        const dash = require('./dashboard').createDashboard({ CFG, rest, store, log, botGuilds, music: M, tts: T, extras: X, server: S, siteListener: SITE_IN, roleGuard: RG, platforms: platformStatus, privacy: PV });
+        const dash = require('./dashboard').createDashboard({ CFG, rest, store, log, botGuilds, music: M, tts: T, extras: X, server: S, siteListener: SITE_IN, roleGuard: RG, rooms: R, privacy: PV });
         http.createServer((q, s) => { if (q.url === '/health' || q.url.startsWith('/health?')) { s.writeHead(200, { 'Content-Type': 'application/json' }); return s.end(JSON.stringify({ ok: gw.ready, service: 'ghostnode-discord-bot', version: require('./package.json').version, uptime_s: Math.round((Date.now() - gw.started) / 1000), connected_s: gw.ready ? Math.round((Date.now() - gw.readyAt) / 1000) : 0, reconnects: gw.closes, last_close: gw.lastClose, privileged_intents: !!(INTENTS & I.CONTENT), music: M.health(), servers: botGuilds().length, platforms: Object.fromEntries(Object.entries(platformStatus()).map(([k, v]) => [k, v.state])) })); }
             dash.handle(q, s).catch(e => { log('Dashboard:', e.message); try { s.writeHead(500); s.end(); } catch (x) { /* schon gesendet */ } }); }).listen(...listenArgs(port), () => log('Web-Dashboard und /health auf Port', port));
     }
-    const bye = () => { gw.stop(); T.stop(); M.stop(); AUDIO.close(); MX.stop(); TG.stop(); PL.flush(); store.flushAll(); process.exit(0); };
+    const bye = () => { gw.stop(); T.stop(); M.stop(); AUDIO.close(); MX.stop(); TG.stop(); PL.flush(); R.flush(); store.flushAll(); process.exit(0); };
     process.on('SIGTERM', bye); process.on('SIGINT', bye);
     return gw;
 }
 
 if (process.env.BOT_NO_AUTOSTART !== '1') start();
-module.exports = { CFG, COMMANDS, HANDLERS, PL, MX, TG, platformStatus, F, C, M, T, X, S, A, W, CK, SO, LY, NL, PV, SITE_IN, registerGuild, store, botGuilds, Gateway, onInteraction, checkRelease, registerCommands, firstHeartRate, start };
+module.exports = { CFG, COMMANDS, HANDLERS, PL, R, MX, TG, platformStatus, F, C, M, T, X, S, A, W, CK, SO, LY, NL, PV, SITE_IN, registerGuild, store, botGuilds, Gateway, onInteraction, checkRelease, registerCommands, firstHeartRate, start };
 
 /** HOST (optional): z. B. 127.0.0.1 hinter einem Reverse-Proxy (ghostnode-root.sh); ohne HOST wie bisher auf allen Adressen (Plesk/Passenger) */
 function listenArgs(port) { return process.env.HOST ? [port, process.env.HOST] : [port]; }

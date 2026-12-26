@@ -29,6 +29,21 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
 
     let stopped = false, running = null, offset = 0, backoff = 1000, botName = '', active = 0;
     const cache = new Map(), chats = new Set();
+    // Verwaltung (rooms.js): gesehene Gruppen merken, Beitritte melden. Gruppen der 18+-Liste werden nie weitergegeben.
+    let hooks = {}, botId = 0;
+    const adultChat = chat => !!(adult && adult.tgChatOk && adult.tgChatOk(chat));
+    const group = chat => !!chat && (chat.type === 'group' || chat.type === 'supergroup');
+    const hook = (name, ...a) => { try { if (hooks[name]) hooks[name](...a); } catch (e) { log('Telegram: Verwaltung:', e.message); } };
+    function track(m) {
+        const chat = m && m.chat;
+        if (!group(chat)) return;
+        if (m.migrate_to_chat_id) return hook('gone', String(chat.id));
+        if (adultChat(chat)) return hook('hide', String(chat.id));
+        if (m.left_chat_member && botId && m.left_chat_member.id === botId) return hook('gone', String(chat.id));
+        hook('seen', chat);
+        const neu = (Array.isArray(m.new_chat_members) ? m.new_chat_members : []).filter(u => u && !u.is_bot);
+        if (neu.length && !(m.date && clock() - m.date * 1000 > MAX_AGE)) hook('joined', String(chat.id), neu.map(u => ({ id: String(u.id), name: u.first_name || u.username || 'neu' })));
+    }
 
     async function call(method, params, o = {}) {
         let r;
@@ -107,7 +122,13 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
             // 🔞 *** Beitrittsanfragen und Mitglieder der 18+-Gruppen: entschieden wird nur in adult.js (Webseite fragen), hier nur ausgeführt
             if (adult && u.chat_join_request) { await adult.tgJoinRequest(u.chat_join_request).catch(e => log('Telegram: Beitrittsanfrage:', e.message)); continue; }
             if (adult && u.chat_member) { await adult.tgMemberUpdate(u.chat_member).catch(e => log('Telegram: Mitglied:', e.message)); continue; }
+            if (u.my_chat_member) {   // Bot hinzugefügt oder entfernt
+                const c = u.my_chat_member.chat, now2 = u.my_chat_member.new_chat_member;
+                if (group(c)) hook(!now2 || now2.status === 'left' || now2.status === 'kicked' ? 'gone' : adultChat(c) ? 'hide' : 'seen', adultChat(c) || !now2 || now2.status === 'left' || now2.status === 'kicked' ? String(c.id) : c);
+                continue;
+            }
             if (!u.message) continue;
+            track(u.message);
             if (adult && u.message.chat && adult.tgChatOk(u.message.chat)) {
                 const who = [u.message.from].concat(Array.isArray(u.message.new_chat_members) ? u.message.new_chat_members : []).filter(Boolean);
                 for (const p of who) await adult.tgSeen(u.message.chat, p).catch(e => log('Telegram: Mitglied:', e.message));
@@ -119,7 +140,7 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
     async function loop() {
         while (!stopped) {
             try {
-                const ups = await call('getUpdates', { offset: offset || undefined, timeout: 30, allowed_updates: ['message', 'chat_join_request', 'chat_member'] }, { timeout: 45000 });
+                const ups = await call('getUpdates', { offset: offset || undefined, timeout: 30, allowed_updates: ['message', 'chat_join_request', 'chat_member', 'my_chat_member'] }, { timeout: 45000 });
                 st.connected = true; st.lastError = ''; st.lastPoll = clock(); backoff = 1000;
                 await handle(ups || []);
             } catch (e) {
@@ -135,7 +156,7 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
         running = (async () => {
             for (;;) {
                 if (stopped) return;
-                try { const me = await call('getMe'); botName = String(me.username || ''); st.user = botName ? '@' + botName : ''; break; }
+                try { const me = await call('getMe'); botName = String(me.username || ''); botId = Number(me.id) || 0; st.user = botName ? '@' + botName : ''; break; }
                 catch (e) {
                     st.lastError = e.message;
                     if (e.status === 401 || e.status === 404) { log('Telegram: Token ungültig – Telegram bleibt aus.'); st.enabled = false; st.reason = 'Token ungültig'; return; }
@@ -164,7 +185,47 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
         dm: (chatId, text) => call('sendMessage', { chat_id: cid(chatId), text: String(text).slice(0, 1000), link_preview_options: { is_disabled: true } }),
         async isAdmin(c, u) { const m = await call('getChatMember', { chat_id: cid(c), user_id: Number(u) }); return !!m && (m.status === 'creator' || m.status === 'administrator'); },
     });
-    return { enabled: true, start, stop() { stopped = true; }, status: () => Object.assign({}, st), _t: { onMessage, chatOk, handle, call, cache, setName(n) { botName = n; } } };
+    /**
+     * Verwaltung aus dem Dashboard. Vor JEDER Aktion frisch: getChat, 18+-Liste, Freigabe der Webseite (chatOk) – im Zweifel nein.
+     * ref = gemerkte Gruppe { id, type, title, username }
+     */
+    async function lookup(ref) {
+        let c;
+        try { c = await call('getChat', { chat_id: cid(ref.id) }); }
+        catch (e) {
+            if (/chat not found|kicked|not a member|upgraded to a supergroup/i.test(e.message) || e.status === 403) hook('gone', String(ref.id));
+            return { ok: false, error: e.message };
+        }
+        if (adultChat(c) || adultChat(ref)) { hook('hide', String(ref.id)); return { ok: false, hidden: true, error: 'Unbekannte Gruppe' }; }
+        if (!group(c)) return { ok: false, error: 'Keine Gruppe' };
+        const v = await chatOk(c);
+        if (!v.ok) { if (v.definitive) hook('gone', String(ref.id)); return { ok: false, error: 'Nicht freigegeben (' + v.reason + ')' }; }
+        return { ok: true, chat: c };
+    }
+    async function guarded(ref, fn) {
+        const l = await lookup(ref);
+        if (!l.ok) return { ok: false, error: l.error };
+        try { await fn(l.chat); return { ok: true }; } catch (e) { return { ok: false, error: e.message }; }
+    }
+    const admin = {
+        bind(h) { hooks = h || {}; },
+        /** frischer Stand einer Gruppe oder null (dann nicht anzeigen) */
+        async info(ref) {
+            const l = await lookup(ref);
+            if (!l.ok) return null;
+            const id = cid(ref.id), out = { title: String(l.chat.title || ''), username: String(l.chat.username || ''), type: l.chat.type, forum: !!l.chat.is_forum, members: null, admin: false, rights: {} };
+            try { out.members = await call('getChatMemberCount', { chat_id: id }); } catch (e) { /* nur Zusatz */ }
+            try { const m = await call('getChatMember', { chat_id: id, user_id: botId }); out.admin = !!m && m.status === 'administrator'; if (out.admin) out.rights = { delete: !!m.can_delete_messages, restrict: !!m.can_restrict_members, pin: !!m.can_pin_messages }; } catch (e) { /* nur Zusatz */ }
+            return out;
+        },
+        /** msg = { text, html } (platform.render) */
+        send: (ref, msg) => guarded(ref, async chat => { if (!(await send(chat, msg.text, msg.html))) throw new Error('Senden fehlgeschlagen.'); }),
+        poll: (ref, q) => guarded(ref, chat => call('sendPoll', { chat_id: chat.id, question: q.question, options: q.options.map(t => ({ text: t })), is_anonymous: !!q.anonymous, allows_multiple_answers: !!q.multi })),
+        leave: ref => guarded(ref, async chat => { await call('leaveChat', { chat_id: chat.id }); hook('gone', String(ref.id)); }),
+        /** Zustellung einer Erinnerung in den Chat, in dem sie gestellt wurde (auch Direktnachricht); gleiche Freigabe-Prüfung wie jede Antwort */
+        deliver: (ref, msg, mention) => send({ id: cid(ref.id), type: ref.type, title: ref.title }, msg.text, (mention ? '<a href="tg://user?id=' + Number(mention) + '">Du</a>: ' : '') + msg.html),
+    };
+    return { enabled: true, start, stop() { stopped = true; }, status: () => Object.assign({}, st), admin, _t: { onMessage, chatOk, handle, call, cache, setName(n) { botName = n; }, setId(n) { botId = n; } } };
 }
 
 module.exports = { create };

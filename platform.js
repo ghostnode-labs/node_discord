@@ -91,7 +91,7 @@ const ALIAS = { hilfe: 'hilfe', help: 'hilfe', start: 'hilfe', wechselkurs: 'wae
 
 function create({ H, WH, file, log = () => {}, now = () => Date.now() }) {
     const T = table(H, WH);
-    const names = Object.keys(T);
+    const names = () => Object.keys(T);
     // ---- eigene Befehle je Raum/Chat (Datei, atomar geschrieben; nie 18+, nie Geheimnisse) ----
     let data = { rooms: {} };
     try { if (file) data = Object.assign({ rooms: {} }, JSON.parse(fs.readFileSync(file, 'utf8'))); } catch (e) { /* neu */ }
@@ -109,14 +109,25 @@ function create({ H, WH, file, log = () => {}, now = () => Date.now() }) {
     const seen = new Map();   // Abklingzeit je Person/Raum (2 s)
     let win = 0, used = 0;    // gemeinsames Minuten-Kontingent
 
+    const roomOf = room => (Object.prototype.hasOwnProperty.call(data.rooms, room) ? data.rooms[room] : EMPTY);
+    const roomW = room => (cmdsW(room) ? data.rooms[room] : null);
+    const isOff = (room, name) => Array.isArray(roomOf(room).off) && roomOf(room).off.includes(name);
+    const builtin = n => Object.prototype.hasOwnProperty.call(T, n);
     const canon = n => { n = String(n || '').toLowerCase(); return Object.prototype.hasOwnProperty.call(ALIAS, n) ? ALIAS[n] : n; };
     /** kennt der Bot den Befehl (eingebaut oder eigener des Raums)? – steuert, ob überhaupt geantwortet/geprüft wird */
-    function knows(room, name) { name = canon(name); return typeof name === 'string' && (name === 'hilfe' || name === 'befehl' || Object.prototype.hasOwnProperty.call(T, name) || own(room, name) !== undefined); }
+    function knows(room, name) {
+        name = canon(name);
+        if (name === 'hilfe' || name === 'befehl') return true;
+        if (builtin(name)) return !isOff(room, name);
+        return typeof name === 'string' && ((name === 'regeln' && !!roomOf(room).rules) || own(room, name) !== undefined);
+    }
 
     function help(ctx) {
         const p = ctx.prefix || '!';
-        const l = ['**GhostBot**', ...['hilfe', ...names].map(n => '`' + p + n + (n === 'hilfe' ? '' : T[n].usage ? ' ' + T[n].usage : '') + '` – ' + (n === 'hilfe' ? 'Diese Übersicht' : T[n].desc)),
+        const on = names().filter(n => !isOff(ctx.room, n));
+        const l = ['**GhostBot**', ...['hilfe', ...on].map(n => '`' + p + n + (n === 'hilfe' ? '' : T[n].usage ? ' ' + T[n].usage : '') + '` – ' + (n === 'hilfe' ? 'Diese Übersicht' : T[n].desc)),
             '`' + p + 'befehl liste|neu|entfernen` – eigene Befehle dieses Raums'];
+        if (roomOf(ctx.room).rules) l.push('`' + p + 'regeln` – Regeln dieses Raums');
         const own = Object.keys(cmds(ctx.room)).sort();
         if (own.length) l.push('Eigene: ' + own.map(n => '`' + p + n + '`').join(' '));
         return { content: l.join('\n') };
@@ -128,17 +139,42 @@ function create({ H, WH, file, log = () => {}, now = () => Date.now() }) {
         if (!['neu', 'entfernen'].includes(sub)) return { content: 'Benutzung: `' + p + 'befehl liste` · `' + p + 'befehl neu name Antwort` · `' + p + 'befehl entfernen name`' };
         if (!(await ctx.isAdmin())) return { content: '⚠ Eigene Befehle ändern dürfen nur Admins/Moderation dieses Raums.' };
         const name = String(m[2] || '').toLowerCase().replace(/^[!/]/, '');
-        if (!NAME_RE.test(name)) return { content: '⚠ Name: 1–30 Zeichen, nur a–z, 0–9 und _.' };
-        if (canon(name) !== name || Object.prototype.hasOwnProperty.call(T, name) || name === 'hilfe' || name === 'befehl' || RESERVED.has(name)) return { content: '⚠ Der Name ist ein eingebauter Befehl.' };
-        if (sub === 'entfernen') { if (own(ctx.room, name) === undefined) return { content: 'Den Befehl gibt es nicht.' }; delete c[name]; save(); return { content: '`' + p + name + '` entfernt.' }; }
-        const body = String(m[3] || '').trim();
-        if (!body) return { content: '⚠ Antworttext fehlt.' };
-        if (body.length > 1000) return { content: '⚠ Maximal 1000 Zeichen.' };
-        if (Object.keys(c).length >= MAX_CUSTOM && own(ctx.room, name) === undefined) return { content: '⚠ Maximal ' + MAX_CUSTOM + ' eigene Befehle.' };
-        if (!(c = cmdsW(ctx.room))) return { content: '⚠ Gerade können keine weiteren Räume eigene Befehle anlegen.' };
-        c[name] = body; save();
-        return { content: '`' + p + name + '` gespeichert.' };
+        const r = sub === 'entfernen' ? delCmd(ctx.room, name) : setCmd(ctx.room, name, m[3]);
+        if (r) return { content: r };
+        return { content: '`' + p + name + '` ' + (sub === 'entfernen' ? 'entfernt.' : 'gespeichert.') };
     }
+    const nameError = name => (!NAME_RE.test(name) ? '⚠ Name: 1–30 Zeichen, nur a–z, 0–9 und _.'
+        : canon(name) !== name || builtin(name) || name === 'hilfe' || name === 'befehl' || RESERVED.has(name) ? '⚠ Der Name ist ein eingebauter Befehl.' : '');
+    /** eigenen Befehl anlegen/ändern → Fehlertext oder '' (gleiche Grenzen im Raum und im Dashboard) */
+    function setCmd(room, name, text) {
+        const bad = nameError(name); if (bad) return bad;
+        const body = String(text || '').trim();
+        if (!body) return '⚠ Antworttext fehlt.';
+        if (body.length > 1000) return '⚠ Maximal 1000 Zeichen.';
+        let c = cmds(room);
+        if (Object.keys(c).length >= MAX_CUSTOM && own(room, name) === undefined) return '⚠ Maximal ' + MAX_CUSTOM + ' eigene Befehle.';
+        if (!(c = cmdsW(room))) return '⚠ Gerade können keine weiteren Räume eigene Befehle anlegen.';
+        c[name] = body; save();
+        return '';
+    }
+    function delCmd(room, name) {
+        const bad = nameError(name); if (bad) return bad;
+        if (own(room, name) === undefined) return 'Den Befehl gibt es nicht.';
+        delete cmds(room)[name]; save();
+        return '';
+    }
+    /** Verwaltung eines Raums durch das Dashboard */
+    const admin = {
+        get: room => ({ cmds: Object.assign({}, cmds(room)), off: (roomOf(room).off || []).slice(), rules: roomOf(room).rules || '' }),
+        setCmd, delCmd,
+        setOff(room, name, off) {
+            if (!builtin(name) || !roomW(room)) return false;
+            const r = data.rooms[room]; r.off = (r.off || []).filter(x => x !== name); if (off) r.off.push(name); save(); return true;
+        },
+        setRules(room, text) { if (!roomW(room)) return false; data.rooms[room].rules = String(text || '').trim().slice(0, 2000); save(); return true; },
+        forget(room) { if (Object.prototype.hasOwnProperty.call(data.rooms, room)) { delete data.rooms[room]; save(); } },
+        info: () => names().map(n => [n, T[n].desc]),
+    };
     const fillCustom = (t, ctx) => String(t).replace(/\{random:([^}]+)\}/g, (m, l) => { const o = l.split('|').map(s => s.trim()); return o[Math.floor(Math.random() * o.length)]; })
         .replace(/\{(user|name|room)\}/g, (m, k) => ({ user: ctx.user.name, name: ctx.user.name, room: ctx.roomName || '' })[k] || '');
 
@@ -155,12 +191,13 @@ function create({ H, WH, file, log = () => {}, now = () => Date.now() }) {
         if (seen.size > 2000) for (const [x, v] of seen) if (v < t - 60000) seen.delete(x);
         if (t - win >= 60000) { win = t; used = 0; }
         if (++used > RATE_MAX) { if (used === RATE_MAX + 1) log('Plattform-Befehle: Minuten-Kontingent erreicht – weitere werden übersprungen'); return null; }
-        const bi = Object.prototype.hasOwnProperty.call(T, name) ? T[name] : null;
+        const bi = builtin(name) ? T[name] : null;
         try {
             let msg;
             if (name === 'hilfe') msg = help(ctx);
             else if (name === 'befehl') msg = await manage(arg, ctx);
             else if (bi && bi.group && ctx.private) msg = { content: '🔒 `' + (ctx.prefix || '!') + name + '` gibt es nur in freigegebenen Gruppen, nicht in Direktnachrichten.' };
+            else if (name === 'regeln' && !bi && roomOf(ctx.room).rules) msg = { content: '**Regeln**\n' + roomOf(ctx.room).rules };
             else if (bi) msg = (bi.need && !arg) ? { content: 'Benutzung: `' + (ctx.prefix || '!') + name + ' ' + (bi.usage || '…') + '`' } : await bi.run(arg, ctx);
             else msg = { content: fillCustom(own(ctx.room, name), ctx) };
             const r = render(msg);
@@ -170,7 +207,9 @@ function create({ H, WH, file, log = () => {}, now = () => Date.now() }) {
             return render({ content: '⚠ ' + String(e.message || 'Fehler').replace(/^Discord \S+ \S+: /, '').slice(0, 200) });
         }
     }
-    return { dispatch, knows, names: () => ['hilfe', ...names, 'befehl'], describe: () => ['hilfe', ...names].map(n => [n, n === 'hilfe' ? 'Übersicht der Befehle' : T[n].desc]), flush, canon, _data: () => data };
+    /** weitere eingebaute Befehle (rooms.js): { desc, usage?, need?, run(text, ctx) } */
+    const register = (name, def) => { T[name] = def; };
+    return { dispatch, knows, admin, register, names: () => ['hilfe', ...names(), 'befehl'], describe: () => ['hilfe', ...names()].map(n => [n, n === 'hilfe' ? 'Übersicht der Befehle' : T[n].desc]), flush, canon, _data: () => data };
 }
 
 /** Zeit-Hilfen für die Plattformen */

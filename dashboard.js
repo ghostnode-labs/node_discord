@@ -34,7 +34,7 @@ const inviteUrl = (app, gid) => 'https://discord.com/oauth2/authorize?client_id=
     + (/^\d{15,22}$/.test(String(gid || '')) ? '&guild_id=' + gid + '&disable_guild_select=true' : '');
 const LIST_MS = 5 * 60000;   // /users/@me/guilds höchstens alle 5 min neu holen (Rate-Limit)
 
-function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, tts, extras, server, siteListener, roleGuard, platforms, privacy }) {
+function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, tts, extras, server, siteListener, roleGuard, rooms, privacy }) {
     const sessions = new Map(), states = new Map(), cache = new Map(), whoCache = new Map();
     const guard = roleGuard || (server && server.helpers && server.helpers.guard) || createRoleGuard({ rest, log });
     const secret = String(process.env.DISCORD_CLIENT_SECRET || '').trim();
@@ -297,6 +297,12 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
             const [code, out] = await siteListener.serve(raw, String(req.headers['x-gn-sig'] || ''));
             return send(res, code, out);
         }
+        // Oberfläche für GhostChat/Telegram: nur an die Besitzerin ausgeliefert – für alle anderen gibt es sie nicht
+        if (p === '/plattform-ui.js') {
+            const s0 = session(req);
+            if (!rooms || !s0 || !rooms.allowed(s0.user.id, rooms.homeId())) return send(res, 403, { error: 'Kein Zugriff.' });
+            return send(res, 200, fs.readFileSync(path.join(__dirname, 'plattform-ui.js'), 'utf8'), 'text/javascript; charset=utf-8');
+        }
         if (p === '/logout') { sessions.delete(cookies(req).gnsid || ''); res.writeHead(302, { Location: '/', 'Set-Cookie': 'gnsid=; Path=/; Max-Age=0' }); return res.end(); }
 
         if (!p.startsWith('/api/')) return send(res, 404, { error: 'Nicht gefunden' });
@@ -313,7 +319,6 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
             const nb = new Set(await allBotGuilds(false));
             return send(res, 200, { guilds: s.guilds.map(g => Object.assign({ bot: nb.has(g.id) }, g)), all: await allList(s, true), diag: s.diag || null });
         }
-        if (p === '/api/platforms' && req.method === 'GET') return send(res, 200, platforms ? platforms() : {});   // Stand Discord/GhostChat/Telegram (nur Zustand, keine Zugangsdaten)
         if (p === '/api/me') return send(res, 200, { user: s.user, csrf: s.csrf, via: s.via || 'discord', diag: s.diag || null, site: s.via === 'ghostnode' ? { url: site, perms: s.site || [] } : null, server: !!server, guilds: s.guilds.map(g => Object.assign({ bot: inBot.has(g.id) }, g)), all: await allList(s, false), invite: inviteUrl(CFG.app) });
         // 2.7: Server-Verwaltung (Nachrichten, Mitglieder, Rollen, Kanäle, Events …) – je Aktion mit Discord-Rechte-Prüfung (server.js)
         const sm = /^\/api\/guild\/(\d{15,22})\/s\/(\w{1,40})$/.exec(p);
@@ -334,12 +339,21 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
         if (!live || !live.manage) { s.guilds = s.guilds.filter(g => g.id !== gid); return send(res, 403, { error: 'Kein Zugriff mehr: Du hast auf diesem Server kein „Server verwalten“ (mehr) oder bist kein Mitglied.' }); }
         try {
             if (req.method === 'GET' && !act) { const mm = await meta(gid); return send(res, 200, Object.assign(overview(gid), { channels: mm.channels, voice: mm.voice || [], roles: mm.roles,
-                music: music ? music.status(gid) : null, tts: tts ? await tts.status(gid) : null, extras: extras ? extras.settingsOf(gid) : null })); }
+                music: music ? music.status(gid) : null, tts: tts ? await tts.status(gid) : null, extras: extras ? extras.settingsOf(gid) : null }, rooms && rooms.allowed(s.user.id, gid) ? { home: true } : {})); }
             if (req.method === 'GET' && act === 'music') return send(res, 200, music ? music.status(gid) : { enabled: false });   // Live-Stand (wird alle paar Sekunden abgefragt)
             if (req.method !== 'POST') return send(res, 405, { error: 'Methode nicht erlaubt' });
             if (req.headers['x-csrf'] !== s.csrf) return send(res, 403, { error: 'Sitzung abgelaufen – Seite neu laden.' });
             const b = await body(req), d = store.get(gid);
             const audit = what => log('Dashboard', s.user.name, gid, what);
+            if (act === 'platform') {   // GhostChat/Telegram: richtiger Server UND Besitzerin, bei jeder Anfrage
+                if (!rooms || !rooms.allowed(s.user.id, gid)) return send(res, 403, { error: 'Kein Zugriff.' });
+                const discord = server && (async (channel, c, at, repeat) => {
+                    const p0 = { channel, content: c.kind === 'msg' ? c.text : '', poll: c.kind === 'poll' ? { q: c.question, answers: c.options, multi: c.multi } : undefined };
+                    if (c.kind === 'msg' && c.text.length > 2000) throw new Error('Zu lang: höchstens 2000 Zeichen für Discord.');
+                    await server.handle(s, gid, at ? 'schedule_save' : 'send', at ? Object.assign(p0, { at, repeat }) : p0);
+                });
+                return send(res, 200, Object.assign({ ok: true }, await rooms.handle(b, s.user.name, discord)));
+            }
             switch (act) {
                 case 'cfg': { const c = await applyCfg(gid, b, live); audit('Einstellungen'); return send(res, 200, { ok: true, cfg: c }); }
                 case 'cmd': {

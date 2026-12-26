@@ -1,0 +1,181 @@
+/*
+ * GhostNode-Bot – Verwaltung für GhostChat (Matrix) und Telegram im Dashboard. Wird nur im Heim-Server und nur an die Besitzerin
+ * ausgeliefert (dashboard.js); alle Rechte prüft der Server bei jeder Anfrage. Nutzt die Helfer aus dashboard.html (api, esc, toast …).
+ */
+'use strict';
+window.PLAT = (() => {
+    const C = window.GNCTX;   // Helfer und Stand aus dashboard.html (dort in einer eigenen Funktion eingeschlossen)
+    const { api, esc, toast, card, fill, errHtml, loadingP, dtl, writable, navList, loadCh, render, $ } = C;
+    const NAMES = { discord: 'Discord', matrix: 'GhostChat', telegram: 'Telegram' };
+    const S = { plat: 'discord', room: { matrix: '', telegram: '' }, data: null, err: '', detail: null, poll: false };
+    const call = (op, data) => api('/guild/' + C.gid + '/platform', Object.assign({ op }, data || {}));
+    const rooms = () => (S.data && S.data.rooms[S.plat]) || [];
+    const key = () => S.room[S.plat] || (rooms()[0] || {}).key || '';
+    const current = () => rooms().find(r => r.key === key());
+    const h2 = (t, body, sz, idA) => card(t, body, sz || 'sz-xl', idA);
+    const hint = t => '<p class="hint">' + t + '</p>';
+    const fail = e => { toast('⚠ ' + e.message, true); };
+    const active = () => S.plat !== 'discord';
+    const wide = table => '<div style="overflow-x:auto">' + table + '</div>';   // schmale Bildschirme: Tabelle in der Karte verschieben
+    // Karten liegen direkt im 4er-Raster (keine Hüllen) – zusammengehörige werden über data-slot gemeinsam ersetzt
+    const slot = (name, html) => html.replace(/<div class="card/g, '<div data-slot="' + name + '" class="card');
+    function put(name, html) {
+        const old = [...document.querySelectorAll('#pane [data-slot="' + name + '"]')];
+        if (!old.length) return;
+        old[0].insertAdjacentHTML('beforebegin', slot(name, html));
+        old.forEach(el => el.remove());
+    }
+
+    function switcher() {
+        const b = (p) => '<button class="btn sm' + (S.plat === p ? ' gold' : '') + '" data-pa="plat" data-p="' + p + '" aria-pressed="' + (S.plat === p) + '">' + NAMES[p] + '</button>';
+        const sel = active() && rooms().length ? '<label class="f" style="margin:0;flex:1;min-width:200px"><span class="sr">Raum wählen</span><select id="pRoom">' + rooms().map(r => '<option value="' + esc(r.key) + '"' + (r.key === key() ? ' selected' : '') + '>' + esc(r.title + ' · ' + r.kind) + '</option>').join('') + '</select></label>' : '';
+        return '<div class="row" id="pSwitch" role="group" aria-label="Plattform wählen" style="margin-bottom:14px;flex-wrap:wrap">' + ['discord', 'matrix', 'telegram'].map(b).join('') + sel + '</div>';
+    }
+
+    // ---- Bereiche, die es (noch) nicht gibt: sichtbar mit Begründung ----
+    const LATER = 'Kommt in einer späteren Ausbaustufe.';
+    const NONE = {
+        members: LATER, chans: LATER, sevents: LATER, emojis: LATER, layout: LATER, devfeed: LATER, mod: LATER, automod: LATER, levels: LATER, leader: LATER, extras: LATER,
+        roles: t => LATER + (t ? ' Rollen zum Selbstwählen gibt es in Telegram nicht.' : ''),
+        music: t => (t ? 'Telegram-Bots können keinem Sprach-Chat beitreten.' : 'GhostBot nimmt an GhostChat-Anrufen nicht teil.'),
+        tts: t => (t ? 'Telegram-Bots können keinem Sprach-Chat beitreten.' : 'GhostBot nimmt an GhostChat-Anrufen nicht teil.'),
+        checkin: 'Check-ins gibt es nur auf Discord (sie hängen an Discord-Threads und -Rollen).',
+        nexus: 'Die Verknüpfung mit VRChat arbeitet mit Discord-Rollen und gibt es nur dort.',
+        misc: 'Geburtstage gibt es bisher nur auf Discord.',
+        adult: '18+-Räume erscheinen hier nicht.',
+    };
+    const title = () => { const t = navList().flatMap(g => g[1]).find(x => x[0] === C.tab); return t ? t[1] : ''; };
+
+    function pane() {
+        const n = NONE[C.tab];
+        if (n) return h2(title(), '<p class="muted">' + esc(typeof n === 'function' ? n(S.plat === 'telegram') : n) + '</p>');
+        if (!S.data) return h2(title(), S.err ? '<p class="muted">⚠ ' + esc(S.err) + '</p>' : loadingP);
+        if (C.tab === 'sched') return h2('⏰ Geplant (GhostChat und Telegram)', '<div id="pSched">' + loadingP + '</div>');
+        if (!current()) return h2(title(), '<p class="muted">' + (S.plat === 'telegram'
+            ? 'Noch keine Gruppe gesehen. Telegram nennt Bots keine Liste: eine Gruppe erscheint, sobald der Bot dort hinzugefügt wird oder eine Nachricht bzw. einen Befehl bekommt.'
+            : 'Der Bot ist in keinem freigegebenen Raum. Lade ihn in GhostChat in einen unverschlüsselten Raum ein.') + '</p>');
+        if (C.tab === 'msgs') return compose(false, [key()]);
+        if (C.tab === 'events') return compose(true, [key()]) + h2('🎁 Giveaways', '<p class="muted">' + LATER + '</p>');
+        return slot('detail', h2(title(), loadingP));
+    }
+
+    // ---- Senden an ein oder mehrere Ziele ----
+    function targets(checked) {
+        const box = (k, label) => '<label class="sw"><input type="checkbox" data-target="' + esc(k) + '" data-label="' + esc(label) + '"' + (checked.includes(k) ? ' checked' : '') + '> ' + esc(label) + '</label>';
+        const group = (p) => (S.data.rooms[p].length ? '<div><b>' + NAMES[p] + '</b>' + S.data.rooms[p].map(r => box(r.key, NAMES[p] + ': ' + r.title)).join('') + '</div>' : '');
+        const dc = (C.SC.ch || []).filter(writable);
+        return group('matrix') + group('telegram') + (dc.length ? '<details><summary style="min-height:28px;cursor:pointer">Discord-Kanäle</summary>' + dc.map(c => box('discord:' + c.id, 'Discord: #' + c.name)).join('') + '</details>' : '');
+    }
+    function compose(isPoll, checked) {
+        const form = isPoll
+            ? '<label class="f"><span>Frage (höchstens 300 Zeichen)</span><input type="text" id="pQ" maxlength="300"></label><label class="f"><span>Antworten – eine je Zeile (2 bis 10, je höchstens 100 Zeichen)</span><textarea id="pOpts" rows="4"></textarea></label>'
+                + '<label class="sw"><input type="checkbox" id="pMulti"> Mehrere Antworten erlaubt</label><label class="sw"><input type="checkbox" id="pAnon"> Anonym</label>' + hint('GhostChat: Umfragen folgen noch dem Entwurf MSC3381; andere Programme als Element zeigen den Text.')
+            : '<label class="f"><span>Nachricht (**fett** und `Code`; Telegram höchstens 4000, GhostChat 8000, Discord 2000 Zeichen)</span><textarea id="pText" rows="5" maxlength="8000"></textarea></label><p class="hint"><span id="pCount">0</span> Zeichen</p><div class="prev" id="pPrev" aria-label="Vorschau"></div>';
+        return h2(isPoll ? '📊 Umfrage senden' : '💬 Nachricht senden', form
+            + '<fieldset style="border:0;padding:0;margin:8px 0"><legend>Ziele</legend>' + targets(checked) + '</fieldset>'
+            + '<div class="row"><label class="f"><span>Zeitpunkt (leer = sofort)</span><input type="datetime-local" id="pAt"></label><label class="f"><span>Wiederholen</span><select id="pRep"><option value="none">nie</option><option value="daily">täglich</option><option value="weekly">wöchentlich</option><option value="monthly">alle 30 Tage</option></select></label></div>'
+            + '<p><button class="btn gold" data-pa="send" data-poll="' + (isPoll ? 1 : 0) + '">Senden</button></p><div id="pResult" role="status"></div>', 'sz-xl', 'pCompose');
+    }
+    const preview = () => { const t = $('#pText'); if (!t) return; $('#pCount').textContent = t.value.length;
+        $('#pPrev').innerHTML = esc(t.value).replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\n/g, '<br>') || '<span class="muted">Vorschau</span>'; };
+    function send(btn) {
+        const boxes = [...document.querySelectorAll('#pCompose [data-target]:checked')];
+        if (!boxes.length) return toast('Kein Ziel gewählt', true);
+        const poll = btn.dataset.poll === '1', at = $('#pAt').value;
+        const body = { targets: boxes.map(b => b.dataset.target), repeat: $('#pRep').value, at: at ? new Date(at).getTime() : 0 };
+        if (poll) Object.assign(body, { question: $('#pQ').value, options: $('#pOpts').value.split('\n').map(x => x.trim()).filter(Boolean), multi: $('#pMulti').checked, anonymous: $('#pAnon').checked });
+        else body.text = $('#pText').value;
+        if (boxes.length > 1) { if (!confirm((at ? 'Planen' : 'Senden') + ' an ' + boxes.length + ' Ziele?\n\n' + boxes.map(b => '• ' + b.dataset.label).join('\n'))) return; body.confirm = true; }
+        btn.disabled = true;
+        call(poll ? 'poll' : 'send', body).then(r => {
+            const label = k => (boxes.find(b => b.dataset.target === k) || { dataset: { label: k } }).dataset.label;
+            fill('#pResult', '<table>' + r.results.map(x => '<tr><td>' + esc(label(x.key)) + '</td><td>' + (x.ok ? '✅ ' + (x.planned ? 'geplant' : 'gesendet') : '⚠ ' + esc(x.error)) + '</td></tr>').join('') + '</table>');
+        }).catch(fail).finally(() => { btn.disabled = false; });
+    }
+
+    // ---- Gemeinsame Startansicht (Discord-Übersicht des Heim-Servers) ----
+    const STATE = { verbunden: '🟢', getrennt: '🟡', aus: '⚪' };
+    const roomTable = list => (list.length ? wide('<table><tr><th>Name</th><th>Art</th><th>Mitglieder</th><th>Bot ist Admin</th><th>Letzter Kontakt</th></tr>' + list.map(r => '<tr><td><button class="btn sm" data-pa="open" data-k="' + esc(r.key) + '">' + esc(r.title) + '</button></td><td>' + esc(r.kind) + '</td><td>' + esc(r.members === null ? '–' : r.members) + '</td><td>' + (r.admin ? 'ja' : 'nein') + '</td><td>' + esc(dtl(r.last)) + '</td></tr>').join('') + '</table>') : '<p class="muted">Keine.</p>');
+    function start() {
+        const d = S.data;
+        if (!d) return h2('🌐 Plattformen', S.err ? '<p class="muted">⚠ ' + esc(S.err) + '</p>' : loadingP);
+        const p = d.platforms;
+        return h2('🌐 Plattformen', wide('<table>' + ['discord', 'matrix', 'telegram'].map(k => '<tr><td><b>' + NAMES[k] + '</b></td><td>' + (STATE[p[k].state] || '') + ' ' + esc(p[k].state) + (p[k].detail ? '<div class="hint">' + esc(p[k].detail) + '</div>' : '') + '</td></tr>').join('') + '</table>')
+                + (d.warnings.length ? '<h3>Warnungen</h3><ul>' + d.warnings.map(w => '<li>⚠ ' + esc(w) + '</li>').join('') + '</ul>' : hint('Keine Warnungen.'))
+                + '<p><button class="btn sm" data-pa="many">📨 An mehrere senden</button>' + (d.adminUrl ? ' <a class="btn sm" href="' + esc(d.adminUrl) + '" target="_blank" rel="noopener">GhostChat-Admin in der Zentrale ↗</a>' : '') + '</p>')
+            + h2('GhostChat-Räume', roomTable(d.rooms.matrix), 'sz-m') + h2('Telegram-Gruppen', roomTable(d.rooms.telegram) + hint('Direktnachrichten werden nicht aufgelistet.'), 'sz-m')
+            + h2('Letzte Verwaltungs-Aktionen', (d.audit.length ? wide('<table>' + d.audit.map(a => '<tr><td>' + esc(dtl(a.at)) + '</td><td>' + esc(a.who) + '</td><td>' + esc(a.what) + '</td></tr>').join('') + '</table>') : '<p class="muted">Noch keine.</p>') + hint('Ohne Nachrichtentexte, 90 Tage.'));
+    }
+
+    // ---- Bereiche je Raum ----
+    function detail() {
+        const d = S.detail, r = d.room;
+        if (C.tab === 'overview') return h2('📊 ' + esc(r.title), '<div class="stats">' + [[r.kind, 'Art'], [r.members === null ? '–' : r.members, 'Mitglieder'], [r.admin ? 'ja' : 'nein', 'Bot ist Admin'], [dtl(r.last), 'letzter Kontakt']].map(([v, l]) => '<div class="stat"><b>' + esc(v) + '</b><span>' + l + '</span></div>').join('') + '</div>'
+            + (r.warnings.length ? '<ul>' + r.warnings.map(w => '<li>⚠ ' + esc(w) + '</li>').join('') + '</ul>' : '') + '<p><button class="btn sm red" data-pa="leave">' + (S.plat === 'telegram' ? 'Gruppe' : 'Raum') + ' verlassen …</button></p>');
+        if (C.tab === 'cmds') { const names = Object.keys(d.cmds).sort();
+            return h2('⌨ Eigene Befehle', (names.length ? wide('<table>' + names.map(n => '<tr><td><b>' + (S.plat === 'telegram' ? '/' : '!') + esc(n) + '</b></td><td>' + esc(d.cmds[n]) + '</td><td><button class="btn sm" data-pa="cmdedit" data-n="' + esc(n) + '">ändern</button> <button class="btn sm red" data-pa="cmddel" data-n="' + esc(n) + '">löschen</button></td></tr>').join('') + '</table>') : '<p class="muted">Noch keine.</p>')
+                + '<label class="f"><span>Name (a–z, 0–9, _)</span><input type="text" id="pCmdName" maxlength="30"></label><label class="f"><span>Antwort ({user}, {room}, {random:a|b})</span><textarea id="pCmdText" rows="3" maxlength="1000"></textarea></label><p><button class="btn gold" data-pa="cmdsave">Befehl speichern</button></p>'); }
+        if (C.tab === 'wbot') return h2('🌐 Website- und Info-Befehle', d.info.map(([n, desc]) => '<label class="sw"><input type="checkbox" data-info="' + esc(n) + '"' + (d.off.includes(n) ? '' : ' checked') + '> <b>' + (S.plat === 'telegram' ? '/' : '!') + esc(n) + '</b> – ' + esc(desc) + '</label>').join('') + hint('Abgehakt = an. Gilt nur für diesen Raum.'));
+        if (C.tab === 'welcome') return h2('👋 Willkommen und Regeln', '<label class="sw"><input type="checkbox" id="pWelOn"' + (d.welcome.on ? ' checked' : '') + '> Neue Mitglieder begrüßen (höchstens eine Nachricht je Minute)</label>'
+            + '<label class="f"><span>Text ({user}, {room}, {count}) – leer = Standard</span><textarea id="pWelText" rows="3" maxlength="1000">' + esc(d.welcome.text) + '</textarea></label>'
+            + '<label class="f"><span>Regeln (Antwort auf ' + (S.plat === 'telegram' ? '/' : '!') + 'regeln)</span><textarea id="pRules" rows="6" maxlength="2000">' + esc(d.rules) + '</textarea></label><p><button class="btn gold" data-pa="welsave">Speichern</button></p>');
+        if (C.tab === 'autoposts') { const a = d.auto, box = (id, on, t) => '<label class="sw"><input type="checkbox" id="' + id + '"' + (on ? ' checked' : '') + '> ' + t + '</label>';
+            return h2('📡 Auto-Posts', box('pRel', a.release, 'Neue VRC-Nexus-Versionen') + box('pEv', a.events, 'Neue Termine aus dem Kalender') + box('pStat', a.status, 'Status-Meldungen (Ausfall und wieder erreichbar)')
+                + [0, 1, 2].map(i => '<label class="f"><span>RSS-/Atom-Feed ' + (i + 1) + ' (optional)</span><input type="url" data-rss maxlength="500" value="' + esc(a.rss[i] || '') + '"></label>').join('')
+                + (S.plat === 'matrix' ? '<p class="hint">⚠ Die Webseite hat bereits einen eigenen GhostChat-Ankündigungs-Bot – prüfe dort, was er schon postet, sonst erscheint es doppelt.</p>' : '')
+                + hint('Gemeldet wird nur, was nach dem Einschalten bzw. nach einem Neustart neu dazukommt.') + '<p><button class="btn gold" data-pa="autosave">Speichern</button></p>'); }
+        return h2(title(), '<p class="muted">' + LATER + '</p>');
+    }
+    function drawDetail() { if (S.detail) put('detail', detail()); }
+
+    function schedTable(list) {
+        return list.length ? wide('<table><tr><th>Wann</th><th>Ziele</th><th>Inhalt</th><th></th></tr>' + list.map(x => '<tr><td>' + esc(dtl(x.at)) + (x.repeat !== 'none' ? '<div class="hint">wiederholt: ' + ({ daily: 'täglich', weekly: 'wöchentlich', monthly: 'alle 30 Tage' })[x.repeat] + '</div>' : '') + (x.paused ? '<div class="hint">pausiert</div>' : '') + (x.error ? '<div class="hint">⚠ ' + esc(x.error) + '</div>' : '') + '</td><td>' + x.targets.map(t => esc(t.title)).join(', ') + '</td><td>' + (x.kind === 'poll' ? 'Umfrage: ' : '') + esc(x.text) + '</td><td>'
+            + [['now', 'jetzt'], ['toggle', x.paused ? 'fortsetzen' : 'pausieren'], ['delete', 'löschen']].map(([o, l]) => '<button class="btn sm" data-pa="sched" data-id="' + esc(x.id) + '" data-op="' + o + '">' + l + '</button>').join(' ') + '</td></tr>').join('') + '</table>') : '<p class="muted">Nichts geplant.</p>';
+    }
+
+    /** Inhalte nachladen (nach jedem Zeichnen) */
+    function load() {
+        preview();
+        if (!S.data) return refresh();
+        if (C.tab === 'sched') return call('sched').then(r => fill('#pSched', schedTable(r.sched))).catch(fail);
+        if ($('#pane [data-slot="detail"]') && current()) { const k = key(); return call('room', { key: k }).then(r => { if (k !== key()) return; S.detail = r; drawDetail(); }).catch(e => put('detail', h2(title(), errHtml(e)))); }
+    }
+    let loading = null;
+    function refresh() {
+        if (loading) return loading;
+        const g = C.gid;
+        loading = Promise.all([call('home'), loadCh().catch(() => null)]).then(([d]) => { S.data = d; S.err = ''; }).catch(e => { S.err = e.message; S.data = null; })
+            .then(() => { loading = null; if (C.gid !== g || !C.G || !C.G.home) return; if (active()) { if (S.data) render(); } else if (C.tab === 'overview') put('start', start()); });
+        return loading;
+    }
+    /** Discord-Übersicht: gemeinsame Startansicht */
+    function overview() { put('start', start()); refresh(); }
+    const reload = () => { S.data = null; return refresh(); };
+
+    document.addEventListener('click', e => {
+        const b = e.target.closest && e.target.closest('[data-pa]');
+        if (!b || !C.G || !C.G.home) return;
+        const a = b.dataset.pa;
+        if (a === 'plat') { S.plat = b.dataset.p; S.detail = null; return render(); }
+        if (a === 'open') { S.plat = b.dataset.k.split(':')[0]; S.room[S.plat] = b.dataset.k; C.tab = 'overview'; return render(); }
+        if (a === 'many') { if (!$('#pCompose')) b.closest('.card').insertAdjacentHTML('afterend', compose(false, [])); return preview(); }
+        if (a === 'send') return send(b);
+        if (a === 'sched') { if (b.dataset.op === 'delete' && !confirm('Geplante Nachricht löschen?')) return; return call('sched_do', { id: b.dataset.id, op: b.dataset.op }).then(load).catch(fail); }
+        if (a === 'leave') { const r = current(); if (!r || !confirm('Den Bot wirklich aus „' + r.title + '“ entfernen? Eigene Befehle und Einstellungen dieses Raums werden gelöscht.')) return; return call('leave', { key: r.key, confirm: true }).then(() => { toast('✅ Verlassen'); S.room[S.plat] = ''; S.detail = null; return reload(); }).catch(fail); }
+        const done = r => { Object.assign(S.detail, r); toast('✅ Gespeichert'); drawDetail(); };
+        if (a === 'cmdsave') return call('cmd_set', { key: key(), name: $('#pCmdName').value, text: $('#pCmdText').value }).then(done).catch(fail);
+        if (a === 'cmdedit') { $('#pCmdName').value = b.dataset.n; $('#pCmdText').value = S.detail.cmds[b.dataset.n]; return $('#pCmdText').focus(); }
+        if (a === 'cmddel') { if (!confirm('Befehl ' + b.dataset.n + ' löschen?')) return; return call('cmd_set', { key: key(), name: b.dataset.n, remove: true }).then(done).catch(fail); }
+        if (a === 'welsave') return call('welcome_set', { key: key(), on: $('#pWelOn').checked, text: $('#pWelText').value, rules: $('#pRules').value }).then(done).catch(fail);
+        if (a === 'autosave') return call('auto_set', { key: key(), release: $('#pRel').checked, events: $('#pEv').checked, status: $('#pStat').checked, rss: [...document.querySelectorAll('[data-rss]')].map(i => i.value.trim()).filter(Boolean) }).then(done).catch(fail);
+    });
+    document.addEventListener('change', e => {
+        if (!C.G || !C.G.home) return;
+        if (e.target.id === 'pRoom') { S.room[S.plat] = e.target.value; S.detail = null; return render(); }
+        const n = e.target.dataset && e.target.dataset.info;
+        if (n) call('info_set', { key: key(), name: n, off: !e.target.checked }).then(r => { Object.assign(S.detail, r); toast('✅ Gespeichert'); }).catch(er => { e.target.checked = !e.target.checked; fail(er); });
+    });
+    document.addEventListener('input', e => { if (e.target.id === 'pText') preview(); });
+
+    return { active, switcher, pane, load, overview, reset() { Object.assign(S, { plat: 'discord', room: { matrix: '', telegram: '' }, data: null, detail: null, err: '' }); } };
+})();

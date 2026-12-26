@@ -15,6 +15,18 @@ const DEFAULT_REPOS = ['ghostnode-labs/vrc_nexus', 'ghostnode-labs/ghostenode', 
 const FEEDS = { releases: '🚀 Releases', github: '🐙 GitHub-Feed', ci: '✅ CI-Status', status: '📡 Server-Status' };
 const MAX_REPOS = 12, SEEN_MAX = 400;
 
+/** Status-Vergleich (auch für GhostChat/Telegram, rooms.js): map wird fortgeschrieben, zurück kommen nur echte Wechsel; der erste Stand meldet nichts */
+function statusStep(map, services) {
+    const out = [], first = !Object.keys(map).length;
+    for (const s of services) {
+        if (!s || !/^[a-z0-9_-]{1,40}$/i.test(String(s.id || ''))) continue;
+        const state = s.state === 'up' ? 'up' : s.state === 'degraded' ? 'degraded' : 'down', prev = map[s.id];
+        map[s.id] = state;
+        if (!first && prev && prev !== state) out.push({ svc: s, state });
+    }
+    return out;
+}
+
 function create(core) {
     const { rest, log, store } = core;
     const fetchFn = core.fetch || ((u, o) => fetch(u, o));
@@ -138,13 +150,9 @@ function create(core) {
                     try { const r = await fetchFn(siteBase() + '/status.php?format=json', { signal: AbortSignal.timeout(10000), headers: { 'User-Agent': 'ghostnode-bot' } }); st = r.ok ? await r.json() : null; } catch (e) { st = null; }
                     if (st && Array.isArray(st.services) && !st.stale) {
                         for (const gid of sg) {
-                            const c = cfg(gid), first = !Object.keys(c.st_state).length;
-                            for (const s of st.services) {
-                                if (!s || !/^[a-z0-9_-]{1,40}$/i.test(String(s.id || ''))) continue;
-                                const state = s.state === 'up' ? 'up' : s.state === 'degraded' ? 'degraded' : 'down', prev = c.st_state[s.id];
-                                c.st_state[s.id] = state;
-                                if (first || !prev || prev === state) continue;
-                                const e = statusEmbed(s, state === 'up');
+                            const c = cfg(gid);
+                            for (const { svc, state } of statusStep(c.st_state, st.services)) {
+                                const e = statusEmbed(svc, state === 'up');
                                 try { await post(c.status.channel, e); out.posted++; } catch (er) { out.errors.push(er.message); }
                                 if (state === 'down' && c.dm_owner) await dmOwner(gid, e);
                             }
@@ -258,4 +266,4 @@ function create(core) {
     return { tick, actions, cfg, FEEDS, DEFAULT_REPOS, _test: { gh, eventEmbed, releaseEmbed, ciEmbed, statusEmbed, reset: () => { lastGh = -Infinity; lastStatus = -Infinity; etags.clear(); cache.clear(); ghBlockedUntil = 0; } } };
 }
 
-module.exports = { create, FEEDS, DEFAULT_REPOS };
+module.exports = { create, FEEDS, DEFAULT_REPOS, statusStep };
