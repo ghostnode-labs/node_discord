@@ -222,7 +222,7 @@ const MX = require('./matrix').create({ cfg: { homeserver: env('MATRIX_HOMESERVE
 const TG = require('./telegram').create({ cfg: { token: env('TELEGRAM_BOT_TOKEN'), allowedChats: env('TELEGRAM_ALLOWED_CHATS'), api: env('TELEGRAM_API') }, site: SITE, platform: PL, adult: A, log: (...a) => log(...a) });
 // Verwaltung von GhostChat-Räumen und Telegram-Gruppen: nur im Dashboard des Heim-Servers, nur für die Besitzerin (rooms.js)
 const R = require('./rooms').create({ platform: PL, tg: TG, mx: MX, log: (...a) => log(...a), file: path.join(CFG.data, 'rooms.json'), botGuilds,
-    siteDefault: () => botGuilds().find(g => store.get(g).meta.site_default), status: () => platformStatus(), adminUrl: CFG.nexus + '/admin.php?tab=ghostchat',
+    status: () => platformStatus(), adminUrl: CFG.nexus + '/admin.php?tab=ghostchat',
     sources: {
         release: () => latestRelease(),
         events: async () => (SITE ? (await SITE.call('svc_calendar', { count: 10 })).items || [] : []),
@@ -403,6 +403,9 @@ async function registerGuild(gid) {
     await rest('PUT', '/applications/' + CFG.app + '/guilds/' + gid + '/commands', (CFG.guild === String(gid) ? COMMANDS : []).concat(W.customDefs(gid)));
 }
 
+/** /health ist ohne Anmeldung erreichbar: kein Stand von GhostChat/Telegram */
+const health = gw => ({ ok: gw.ready, service: 'ghostnode-discord-bot', version: require('./package.json').version, uptime_s: Math.round((Date.now() - gw.started) / 1000), connected_s: gw.ready ? Math.round((Date.now() - gw.readyAt) / 1000) : 0, reconnects: gw.closes, last_close: gw.lastClose, privileged_intents: !!(INTENTS & I.CONTENT), music: M.health(), servers: botGuilds().length });
+
 async function start() {
     const missing = ['DISCORD_TOKEN', 'DISCORD_APP_ID'].filter(k => !env(k));
     if (missing.length) {
@@ -445,7 +448,7 @@ async function start() {
     const port = CFG.port || (process.env.IN_PASSENGER === '1' || typeof PhusionPassenger !== 'undefined' ? 3000 : 0);
     if (port) {
         const dash = require('./dashboard').createDashboard({ CFG, rest, store, log, botGuilds, music: M, tts: T, extras: X, server: S, siteListener: SITE_IN, roleGuard: RG, rooms: R, privacy: PV });
-        http.createServer((q, s) => { if (q.url === '/health' || q.url.startsWith('/health?')) { s.writeHead(200, { 'Content-Type': 'application/json' }); return s.end(JSON.stringify({ ok: gw.ready, service: 'ghostnode-discord-bot', version: require('./package.json').version, uptime_s: Math.round((Date.now() - gw.started) / 1000), connected_s: gw.ready ? Math.round((Date.now() - gw.readyAt) / 1000) : 0, reconnects: gw.closes, last_close: gw.lastClose, privileged_intents: !!(INTENTS & I.CONTENT), music: M.health(), servers: botGuilds().length, platforms: Object.fromEntries(Object.entries(platformStatus()).map(([k, v]) => [k, v.state])) })); }
+        http.createServer((q, s) => { if (q.url === '/health' || q.url.startsWith('/health?')) { s.writeHead(200, { 'Content-Type': 'application/json' }); return s.end(JSON.stringify(health(gw))); }
             dash.handle(q, s).catch(e => { log('Dashboard:', e.message); try { s.writeHead(500); s.end(); } catch (x) { /* schon gesendet */ } }); }).listen(...listenArgs(port), () => log('Web-Dashboard und /health auf Port', port));
     }
     const bye = () => { gw.stop(); T.stop(); M.stop(); AUDIO.close(); MX.stop(); TG.stop(); PL.flush(); R.flush(); store.flushAll(); process.exit(0); };
@@ -454,7 +457,7 @@ async function start() {
 }
 
 if (process.env.BOT_NO_AUTOSTART !== '1') start();
-module.exports = { CFG, COMMANDS, HANDLERS, PL, R, MX, TG, platformStatus, F, C, M, T, X, S, A, W, CK, SO, LY, NL, PV, SITE_IN, registerGuild, store, botGuilds, Gateway, onInteraction, checkRelease, registerCommands, firstHeartRate, start };
+module.exports = { CFG, COMMANDS, HANDLERS, PL, R, MX, TG, platformStatus, health, F, C, M, T, X, S, A, W, CK, SO, LY, NL, PV, SITE_IN, registerGuild, store, botGuilds, Gateway, onInteraction, checkRelease, registerCommands, firstHeartRate, start };
 
 /** HOST (optional): z. B. 127.0.0.1 hinter einem Reverse-Proxy (ghostnode-root.sh); ohne HOST wie bisher auf allen Adressen (Plesk/Passenger) */
 function listenArgs(port) { return process.env.HOST ? [port, process.env.HOST] : [port]; }

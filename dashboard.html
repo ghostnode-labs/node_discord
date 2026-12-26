@@ -217,7 +217,7 @@ async function openGuild(id, t) {
     if (PL_()) PL_().reset();
     render(); musicPoll();
 }
-/* GhostChat/Telegram: nur der Heim-Server meldet home (nur für die Besitzerin); erst dann wird die Oberfläche geladen */
+/* Zusatzoberfläche, falls der Server sie für diese Sitzung meldet; erst dann wird sie geladen */
 const PL_ = () => (G && G.home && window.PLAT) || null;
 let platLoad = null;
 function platUi() {

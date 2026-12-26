@@ -172,6 +172,8 @@ function create({ H, WH, file, log = () => {}, now = () => Date.now() }) {
             const r = data.rooms[room]; r.off = (r.off || []).filter(x => x !== name); if (off) r.off.push(name); save(); return true;
         },
         setRules(room, text) { if (!roomW(room)) return false; data.rooms[room].rules = String(text || '').trim().slice(0, 2000); save(); return true; },
+        /** Gruppe wurde umgewandelt (neue ID): alles mitnehmen */
+        move(from, to) { if (Object.prototype.hasOwnProperty.call(data.rooms, from)) { data.rooms[to] = data.rooms[from]; delete data.rooms[from]; save(); } },
         forget(room) { if (Object.prototype.hasOwnProperty.call(data.rooms, room)) { delete data.rooms[room]; save(); } },
         info: () => names().map(n => [n, T[n].desc]),
     };

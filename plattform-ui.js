@@ -160,7 +160,7 @@ window.PLAT = (() => {
         if (a === 'open') { S.plat = b.dataset.k.split(':')[0]; S.room[S.plat] = b.dataset.k; C.tab = 'overview'; return render(); }
         if (a === 'many') { if (!$('#pCompose')) b.closest('.card').insertAdjacentHTML('afterend', compose(false, [])); return preview(); }
         if (a === 'send') return send(b);
-        if (a === 'sched') { if (b.dataset.op === 'delete' && !confirm('Geplante Nachricht löschen?')) return; return call('sched_do', { id: b.dataset.id, op: b.dataset.op }).then(load).catch(fail); }
+        if (a === 'sched') { if (b.dataset.op === 'delete' && !confirm('Geplante Nachricht löschen?')) return; b.disabled = true; return call('sched_do', { id: b.dataset.id, act: b.dataset.op }).then(load).catch(fail).finally(() => { b.disabled = false; }); }
         if (a === 'leave') { const r = current(), purge = !!($('#pPurge') && $('#pPurge').checked); if (!r || !confirm('Den Bot wirklich aus „' + r.title + '“ entfernen? ' + (purge ? 'Eigene Befehle und Einstellungen dieses Raums werden sofort gelöscht.' : 'Eigene Befehle und Einstellungen bleiben 30 Tage gespeichert.'))) return; return call('leave', { key: r.key, confirm: true, purge }).then(() => { toast('✅ Verlassen'); S.room[S.plat] = ''; S.detail = null; return reload(); }).catch(fail); }
         const done = r => { Object.assign(S.detail, r); toast('✅ Gespeichert'); drawDetail(); };
         if (a === 'cmdsave') return call('cmd_set', { key: key(), name: $('#pCmdName').value, text: $('#pCmdText').value }).then(done).catch(fail);

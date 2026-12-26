@@ -31,14 +31,26 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
     const cache = new Map(), chats = new Set();
     // Verwaltung (rooms.js): gesehene Gruppen merken, Beitritte melden. Gruppen der 18+-Liste werden nie weitergegeben.
     let hooks = {}, botId = 0;
-    const adultChat = chat => !!(adult && adult.tgChatOk && adult.tgChatOk(chat));
+    /** 18+-Liste ODER je dort erkannt (dauerhaft gemerkt, nur die ID) – Umwandlung oder geänderter @Name ändern daran nichts */
+    function adultChat(chat) {
+        if (adult && adult.tgChatOk && adult.tgChatOk(chat)) { hook('mark', String(chat.id)); return true; }
+        return !!(hooks.isAdult && hooks.isAdult(String(chat.id)));
+    }
     const group = chat => !!chat && (chat.type === 'group' || chat.type === 'supergroup');
     const hook = (name, ...a) => { try { if (hooks[name]) hooks[name](...a); } catch (e) { log('Telegram: Verwaltung:', e.message); } };
     function track(m) {
         const chat = m && m.chat;
         if (!group(chat)) return;
-        if (m.migrate_to_chat_id) return hook('gone', String(chat.id));
-        if (adultChat(chat)) return hook('hide', String(chat.id));
+        const secret = adultChat(chat);   // vor der Umwandlung prüfen: sonst ginge die Eigenschaft mit der alten ID verloren
+        const moved = m.migrate_to_chat_id ? [String(chat.id), String(m.migrate_to_chat_id)] : m.migrate_from_chat_id ? [String(m.migrate_from_chat_id), String(chat.id)] : null;
+        if (moved) {
+            const both = secret || adultChat({ id: moved[0], type: 'group' });
+            if (both) { hook('mark', moved[0]); hook('mark', moved[1]); }
+            hook('moved', moved[0], moved[1]);
+            if (both) hook('hide', moved[1]);
+            return;
+        }
+        if (secret) return hook('hide', String(chat.id));
         if (m.left_chat_member && botId && m.left_chat_member.id === botId) return hook('gone', String(chat.id));
         hook('seen', chat);
         const neu = (Array.isArray(m.new_chat_members) ? m.new_chat_members : []).filter(u => u && !u.is_bot);
@@ -84,7 +96,8 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
     async function send(chat, text, html, replyTo) {
         const v = await chatOk(chat);
         if (!v.ok) { log('Telegram: nicht gesendet (' + v.reason + ')'); return false; }
-        const p = { chat_id: chat.id, text: html.slice(0, 4000), parse_mode: 'HTML', link_preview_options: { is_disabled: true } };
+        // Telegram zählt die Länge nach dem Auswerten der Auszeichnung (1–4096): maskiertes HTML darf länger sein und wird nie abgeschnitten
+        const p = Object.assign({ chat_id: chat.id, link_preview_options: { is_disabled: true } }, text.length > 4096 ? { text: text.slice(0, 4096) } : { text: html, parse_mode: 'HTML' });
         if (replyTo && chat.type !== 'private') p.reply_parameters = { message_id: replyTo, allow_sending_without_reply: true };
         try { await call('sendMessage', p); return true; }
         catch (e) {
@@ -223,7 +236,10 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
         poll: (ref, q) => guarded(ref, chat => call('sendPoll', { chat_id: chat.id, question: q.question, options: q.options.map(t => ({ text: t })), is_anonymous: !!q.anonymous, allows_multiple_answers: !!q.multi })),
         leave: ref => guarded(ref, async chat => { await call('leaveChat', { chat_id: chat.id }); hook('gone', String(ref.id)); }),
         /** Zustellung einer Erinnerung in den Chat, in dem sie gestellt wurde (auch Direktnachricht); gleiche Freigabe-Prüfung wie jede Antwort */
-        deliver: (ref, msg, mention) => send({ id: cid(ref.id), type: ref.type, title: ref.title }, msg.text, (mention ? '<a href="tg://user?id=' + Number(mention) + '">Du</a>: ' : '') + msg.html),
+        async deliver(ref, msg, mention) {
+            const chat = await call('getChat', { chat_id: cid(ref.id) });   // frisch: die Freigabe kann am @Namen hängen
+            return send(chat, msg.text, (mention ? '<a href="tg://user?id=' + Number(mention) + '">Du</a>: ' : '') + msg.html);
+        },
     };
     return { enabled: true, start, stop() { stopped = true; }, status: () => Object.assign({}, st), admin, _t: { onMessage, chatOk, handle, call, cache, setName(n) { botName = n; }, setId(n) { botId = n; } } };
 }

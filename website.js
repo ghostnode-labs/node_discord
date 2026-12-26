@@ -492,6 +492,13 @@ function create(core) {
                 if (b.nsfw_default !== undefined) { if (!(await adult().mayConfigure(s))) bad('🔞 Nur mit 18+-Recht.'); if (!NSFW.includes(b.nsfw_default)) bad('Unbekannte Quelle.'); x.nsfw_default = b.nsfw_default; }
                 if (b.site_channel !== undefined) {
                     const d = store.get(w.gid);
+                    // Standard-Server der Webseite wechseln: nur die Bot-Besitzerin (OWNER_ID); ohne OWNER_ID nur, wer den bisherigen verwaltet
+                    if (b.site_default && !d.meta.site_default) {
+                        const owner = String(process.env.OWNER_ID || '').trim(), prev = store.guilds().find(g => store.get(g).meta.site_default);
+                        if (owner) { if (String(s.user.id) !== owner) bad('Den Standard-Server der Webseite kann nur die Bot-Besitzerin ändern.'); }
+                        else if (!prev) bad('Es ist noch kein Standard-Server gesetzt und keine Bot-Besitzerin eingetragen (OWNER_ID) – bitte OWNER_ID setzen.');
+                        else if (!(s.guilds || []).some(g => g.id === prev)) bad('Den Standard-Server der Webseite kann nur ändern, wer den bisherigen verwaltet.');
+                    }
                     if (b.site_channel) await needCh(w, b.site_channel, P.SEND | P.EMBED);
                     d.cfg.site_channel = ID.test(String(b.site_channel || '')) ? String(b.site_channel) : '';
                     if (b.site_default) { for (const g of store.guilds()) if (g !== w.gid && store.get(g).meta.site_default) { store.get(g).meta.site_default = false; store.save(g); } d.meta.site_default = true; }

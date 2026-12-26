@@ -300,7 +300,7 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
         // Oberfläche für GhostChat/Telegram: nur an die Besitzerin ausgeliefert – für alle anderen gibt es sie nicht
         if (p === '/plattform-ui.js') {
             const s0 = session(req);
-            if (!rooms || !s0 || !rooms.allowed(s0.user.id, rooms.homeId())) return send(res, 403, { error: 'Kein Zugriff.' });
+            if (!rooms || !s0 || !rooms.allowed(s0.user.id, rooms.homeId())) return send(res, 404, { error: 'Nicht gefunden' });
             return send(res, 200, fs.readFileSync(path.join(__dirname, 'plattform-ui.js'), 'utf8'), 'text/javascript; charset=utf-8');
         }
         if (p === '/logout') { sessions.delete(cookies(req).gnsid || ''); res.writeHead(302, { Location: '/', 'Set-Cookie': 'gnsid=; Path=/; Max-Age=0' }); return res.end(); }

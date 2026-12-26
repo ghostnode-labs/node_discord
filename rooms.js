@@ -24,7 +24,7 @@ const AUTO = ['release', 'events', 'status'];
 const bad = m => { throw new Error(m); };
 const str = (v, max) => String(v === undefined || v === null ? '' : v).trim().slice(0, max);
 /** Namen neuer Mitglieder: keine Erwähnungen, keine Formatierung */
-const cleanName = n => String(n || '').replace(/\p{C}/gu, '').replace(/[@<>*`]/g, '').trim().slice(0, 40) || 'neu';
+const cleanName = n => String(n || '').replace(/\p{C}/gu, '').replace(/[@<>*`]/g, '').replace(/[.:\/\\。．｡]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40) || 'neu';   // ohne Punkte/Schrägstriche: nie ein Link
 const when = at => new Date(at).toLocaleString('de-DE', { timeZone: 'Europe/Berlin', dateStyle: 'medium', timeStyle: 'short' });
 
 function create(core) {
@@ -33,20 +33,23 @@ function create(core) {
     const now = core.now || (() => Date.now());
     const env = core.env || (() => process.env);
 
-    let data = { chats: {}, rooms: {}, seen: {}, gone: {}, sched: [], reminders: [], audit: [] };
+    let data = { chats: {}, rooms: {}, seen: {}, gone: {}, adultIds: [], sched: [], reminders: [], audit: [] };
     try { if (file) data = Object.assign(data, JSON.parse(fs.readFileSync(file, 'utf8'))); }
     catch (e) { if (e.code !== 'ENOENT') { log('Raumdaten unlesbar, Kopie wird behalten:', e.message); try { fs.copyFileSync(file, file + '.defekt-' + now()); } catch (x) { /* nichts zu kopieren */ } } }
     let timer = null;
     const flush = () => { clearTimeout(timer); timer = null; if (!file) return; try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file + '.tmp', JSON.stringify(data)); fs.renameSync(file + '.tmp', file); } catch (e) { log('Raumdaten nicht speicherbar:', e.message); } };
     const save = () => { if (timer) return; timer = setTimeout(flush, 1000); if (timer.unref) timer.unref(); };
+    // Beim Start: was beim Absturz gerade unterwegs war, gilt als unklar und wird nicht wiederholt
+    for (const x of data.sched) {
+        x.errors = x.errors || [];
+        if (x.busy) { x.errors.push({ key: x.busy, error: 'unklar, ob angekommen', unclear: true }); x.left = (x.left || []).filter(k => k !== x.busy); x.busy = null; }
+    }
+    data.reminders = data.reminders.filter(r => !r.busy);
+    for (const id of data.adultIds) delete data.chats[id];
 
     // ---------------- Wer und wo ----------------
-    /** Heim-Server: HOME_GUILD_ID, sonst DISCORD_GUILD_ID, sonst der Standard-Server der Webseite. Ungültig/leer → nirgends */
-    function homeId() {
-        const e = env(), set = str(e.HOME_GUILD_ID, 40) || str(e.DISCORD_GUILD_ID, 40);
-        const id = set || (core.siteDefault ? String(core.siteDefault() || '') : '');
-        return SNOWFLAKE.test(id) ? id : '';
-    }
+    /** Heim-Server nur über HOME_GUILD_ID (bewusst kein Rückgriff auf andere Einstellungen). Ungültig/leer → nirgends */
+    function homeId() { const id = str(env().HOME_GUILD_ID, 40); return SNOWFLAKE.test(id) ? id : ''; }
     function allowed(userId, gid) {
         const owner = str(env().OWNER_ID, 40);
         return SNOWFLAKE.test(owner) && !!homeId() && String(gid) === homeId() && String(userId) === owner;
@@ -54,8 +57,8 @@ function create(core) {
     /** automatische Posts, Begrüßung und Geplantes laufen nur, solange der Bot auf dem Heim-Server ist */
     const active = () => !!homeId() && core.botGuilds().includes(homeId());
 
-    function audit(who, what) {
-        data.audit.unshift({ at: now(), who: str(who, 40), what: str(what, 200) });
+    function audit(who, what, key) {   // nie Raumtitel speichern – nur den Schlüssel; der Titel wird erst beim Anzeigen geprüft nachgeschlagen
+        data.audit.unshift({ at: now(), who: str(who, 40), what: str(what, 200), key: key || undefined });
         data.audit = data.audit.filter(a => a.at > now() - AUDIT_DAYS * DAY).slice(0, 200);
         log('Dashboard', who, 'Plattformen:', what); save();
     }
@@ -63,10 +66,15 @@ function create(core) {
     const roomW = key => (data.rooms[key] = data.rooms[key] || { welcome: { on: false, text: '' }, auto: { release: false, events: false, status: false, rss: [] } });
 
     // ---------------- Meldungen der Plattformen ----------------
-    function dropTargets(key) {
-        delete data.seen[key];
-        for (const s of data.sched) s.targets = s.targets.filter(t => t !== key);
-        data.sched = data.sched.filter(s => s.targets.length);
+    /** Raum aus Plänen, Fehlern und Protokollbezug nehmen; secret (18+): auch die Protokollzeilen selbst */
+    function dropTargets(key, secret) {
+        delete data.seen[key]; cache.delete(key);
+        for (const x of data.sched) {
+            x.targets = x.targets.filter(t => t !== key); x.errors = (x.errors || []).filter(e => e.key !== key);
+            if (x.left) x.left = x.left.filter(t => t !== key);
+        }
+        for (let i = data.sched.length - 1; i >= 0; i--) if (!data.sched[i].targets.length && !data.sched[i].errors.length && !running.has(data.sched[i].id)) data.sched.splice(i, 1);
+        if (secret) data.audit = data.audit.filter(a => a.key !== key); else for (const a of data.audit) if (a.key === key) delete a.key;
         save();
     }
     /** endgültig: Einstellungen, eigene Befehle und Erinnerungen eines Raums */
@@ -89,8 +97,20 @@ function create(core) {
             }
             data.seen[plat + ':' + id] = now(); save();
         },
-        /** aus der Oberfläche nehmen (18+-Liste) – Befehle und Erinnerungen der Gruppe bleiben */
-        hide(id) { if (plat === 'telegram') delete data.chats[id]; delete data.rooms[plat + ':' + id]; dropTargets(plat + ':' + id); },
+        /** aus der Oberfläche nehmen (18+) – Befehle und Erinnerungen der Gruppe bleiben */
+        hide(id) { if (plat === 'telegram') delete data.chats[id]; delete data.rooms[plat + ':' + id]; dropTargets(plat + ':' + id, true); },
+        mark(id) { if (!data.adultIds.includes(String(id))) { data.adultIds.push(String(id)); delete data.chats[id]; flush(); } },
+        isAdult: id => data.adultIds.includes(String(id)),
+        /** Gruppe wurde zur Supergruppe (neue ID): Befehle, Einstellungen, Erinnerungen und Pläne mitnehmen */
+        moved(from, to) {
+            const a = plat + ':' + from, b = plat + ':' + to;
+            platform.admin.move(a, b);
+            if (data.rooms[a]) { data.rooms[b] = data.rooms[a]; delete data.rooms[a]; }
+            for (const r of data.reminders) if (r.key === a) r.key = b;
+            for (const x of data.sched) { x.targets = x.targets.map(t => (t === a ? b : t)); if (x.left) x.left = x.left.map(t => (t === a ? b : t)); for (const e of x.errors || []) if (e.key === a) e.key = b; }
+            for (const e of data.audit) if (e.key === a) e.key = b;
+            delete data.chats[from]; delete data.seen[a]; cache.delete(a); save();
+        },
         /** Bot ist nicht mehr drin: Raum verschwindet, Befehle/Einstellungen bleiben 30 Tage (versehentlicher Rauswurf) */
         gone(id) {
             const key = plat + ':' + id;
@@ -154,7 +174,7 @@ function create(core) {
         if (!text) bad('Die Nachricht ist leer.');
         return { kind: 'msg', text };
     }
-    const fits = (plat, c) => (c.kind === 'msg' && c.text.length > LIMIT[plat] ? bad('Zu lang: höchstens ' + LIMIT[plat] + ' Zeichen für ' + (plat === 'telegram' ? 'Telegram' : 'GhostChat') + '.') : true);
+    const fits = (plat, c) => (c.kind === 'msg' && Math.max(c.text.length, render({ content: c.text }, 1e6).text.length) > LIMIT[plat] ? bad('Zu lang: höchstens ' + LIMIT[plat] + ' Zeichen für ' + (plat === 'telegram' ? 'Telegram' : 'GhostChat') + '.') : true);
     /** an einen Raum; Ergebnis { ok, error } – alle Prüfungen stecken in der Schnittstelle der Plattform */
     async function deliver(key, c) {
         try {
@@ -174,6 +194,8 @@ function create(core) {
         if (b.at && at < now() - 60000) bad('Bitte einen Zeitpunkt in der Zukunft wählen.');
         const repeat = REPEAT[b.repeat] ? b.repeat : 'none';
         const results = [], later = [], titles = {};
+        // Grenzen je Plattform vorher melden, bevor irgendetwas gesendet wird
+        if (c.kind === 'poll' && targets.some(t => t.startsWith('discord:')) && c.options.some(o => o.length > 55)) bad('Discord erlaubt höchstens 55 Zeichen je Antwort.');
         for (const key of targets) {
             if (key.startsWith('discord:')) {
                 if (!discord) { results.push({ key, ok: false, error: 'Nicht verfügbar' }); continue; }
@@ -189,17 +211,43 @@ function create(core) {
         }
         if (later.length) {
             if (data.sched.length >= MAX_SCHED) bad('Maximal ' + MAX_SCHED + ' geplante Nachrichten.');
-            data.sched.push({ id: crypto.randomBytes(6).toString('hex'), targets: later, titles, content: c, at, repeat, paused: false, error: '' });
+            data.sched.push({ id: crypto.randomBytes(6).toString('hex'), targets: later, content: c, at, repeat, paused: false, errors: [], left: null, busy: null });
             data.sched.sort((x, y) => x.at - y.at);
         }
         const good = results.filter(r => r.ok).length;
         audit(who, (c.kind === 'poll' ? 'Umfrage' : 'Nachricht') + (at ? ' geplant' : ' gesendet') + ': ' + good + ' von ' + results.length + ' Zielen');
         return { results: results.map(r => Object.assign({ title: titles[r.key] || '' }, r)) };
     }
+    const running = new Set();   // Einträge, die gerade senden (Doppelklick, Takt)
+    const dropSched = x => { const i = data.sched.indexOf(x); if (i >= 0) data.sched.splice(i, 1); };
+    /** je Ziel: „in Arbeit“ sofort speichern, senden, streichen – so wird nach einem Neustart nichts doppelt gesendet */
     async function runSched(x) {
-        const errors = [];
-        for (const key of x.targets) { const r = await deliver(key, x.content); if (!r.ok) errors.push((x.titles[key] || 'Raum') + ': ' + r.error); }
-        x.error = errors.join(' · ').slice(0, 300);
+        if (running.has(x.id)) return false;
+        running.add(x.id);
+        try {
+            if (!x.left) { x.left = x.targets.slice(); x.errors = []; }
+            while (x.left.length) {
+                const key = x.left[0];
+                x.busy = key; flush();
+                const r = await deliver(key, x.content);
+                x.left = x.left.filter(k => k !== key); x.busy = null;
+                if (!r.ok && x.targets.includes(key)) x.errors.push({ key, error: str(r.error, 200) });   // inzwischen entfernt (18+, verlassen): keine Spur
+                flush();
+            }
+            x.left = null;
+            return true;
+        } finally { running.delete(x.id); }
+    }
+    /** einmalig: ohne Fehler weg; sonst pausiert, mit nur den sicher fehlgeschlagenen Zielen (nie die unklaren) */
+    function finish(x) {
+        if (x.repeat !== 'none') return;
+        if (!x.errors.length) return dropSched(x);
+        x.targets = x.errors.filter(e => !e.unclear).map(e => e.key); x.paused = true;
+    }
+    async function problems(x) {
+        const out = [];
+        for (const e of x.errors || []) { const v = await info(e.key).catch(() => null); if (v) out.push(v.title + ': ' + e.error); }
+        return out.join(' · ').slice(0, 300);
     }
 
     // ---------------- Erinnerungen (/erinnere) ----------------
@@ -240,7 +288,9 @@ function create(core) {
         for (const r of data.reminders.filter(x => x.at <= now())) {
             const t = split(r.key), a = t.plat === 'telegram' ? tg() : mx();
             let ok = false;
+            r.busy = true; flush();
             try { ok = !!a && await a.deliver({ id: t.id, type: r.type, title: r.title }, render({ content: '⏰ Erinnerung: ' + r.text }), r.user); } catch (e) { log('Erinnerung nicht zustellbar:', e.message); }
+            r.busy = false;
             if (ok || now() - r.at > 3600000) { const i = data.reminders.indexOf(r); if (i >= 0) data.reminders.splice(i, 1); save(); }   // nach einer Stunde aufgeben
         }
     }
@@ -303,12 +353,11 @@ function create(core) {
             for (const [key, at] of Object.entries(data.gone)) if (now() - at > KEEP_GONE) purge(key);
             await runReminders();
             if (!active()) { cursor = { release: null, events: null, status: {}, rss: new Map() }; welcomes.clear(); return; }
-            for (const x of data.sched.filter(s => !s.paused && s.at <= now())) {
-                const late = now() - x.at;
-                if (late > 3600000) x.error = 'Zeitpunkt verpasst (Bot war nicht erreichbar) – nicht nachgeholt.'; else await runSched(x);
+            for (const x of data.sched.filter(s => !s.paused && s.at <= now() && !running.has(s.id))) {
+                if (now() - x.at > 3600000) { x.errors = (x.left ? x.errors : []).concat((x.left || x.targets).map(key => ({ key, error: 'Zeitpunkt verpasst (Bot war nicht erreichbar) – nicht nachgeholt' }))); x.left = null; }
+                else if (!(await runSched(x))) continue;
                 if (x.repeat !== 'none') { while (x.at <= now()) x.at += REPEAT[x.repeat]; }
-                else if (late > 3600000) x.paused = true; else if (x.error) x.paused = true; else data.sched.splice(data.sched.indexOf(x), 1);
-                save();
+                finish(x); save();
             }
             await runWelcomes();
             if (now() - lastAuto >= 5 * 60000) { lastAuto = now(); await auto(); }
@@ -320,10 +369,12 @@ function create(core) {
         async home() {
             const l = await rooms(), st = core.status ? core.status() : {};
             const warnings = [];
-            for (const [k, name] of [['discord', 'Discord'], ['matrix', 'GhostChat'], ['telegram', 'Telegram']]) if (st[k] && st[k].state !== 'verbunden') warnings.push(name + ': ' + (st[k].state === 'aus' ? 'ausgeschaltet' : 'getrennt') + (st[k].detail && k !== 'discord' ? ' – ' + st[k].detail : ''));
+            for (const [k, name] of [['discord', 'Discord'], ['matrix', 'GhostChat'], ['telegram', 'Telegram']]) if (st[k] && st[k].state !== 'verbunden') warnings.push(name + ': ' + (st[k].state === 'aus' ? 'ausgeschaltet' : 'getrennt') + (st[k].detail && k !== 'discord' ? ' – ' + String(st[k].detail).split(' · ')[0] : ''));
             for (const r of l.matrix.concat(l.telegram)) for (const w of r.warnings) warnings.push(r.title + ': ' + w);
             const state = k => (st[k] ? { state: st[k].state, detail: k === 'matrix' ? String(st[k].detail || '').split(' · ')[0] : st[k].detail || '', error: st[k].error || '' } : { state: 'aus', detail: '' });
-            return { platforms: { discord: state('discord'), matrix: state('matrix'), telegram: state('telegram') }, rooms: l, warnings, audit: data.audit.slice(0, 15), adminUrl: core.adminUrl || '' };
+            const titles = new Map(l.matrix.concat(l.telegram).map(r => [r.key, r.title]));
+            return { platforms: { discord: state('discord'), matrix: state('matrix'), telegram: state('telegram') }, rooms: l, warnings, adminUrl: core.adminUrl || '',
+                audit: data.audit.slice(0, 15).map(a => ({ at: a.at, who: a.who, what: a.what + (titles.has(a.key) ? ' (' + titles.get(a.key) + ')' : '') })) };
         },
         async room(b) {
             const v = await need(b.key), c = roomCfg(v.key);
@@ -331,27 +382,43 @@ function create(core) {
         },
         send: (b, who, discord) => post(Object.assign({}, b, { kind: 'msg' }), who, discord),
         poll: (b, who, discord) => post(Object.assign({}, b, { kind: 'poll' }), who, discord),
-        async sched() { return { sched: data.sched.map(x => ({ id: x.id, at: x.at, repeat: x.repeat, paused: x.paused, error: x.error, targets: x.targets.map(k => ({ key: k, title: x.titles[k] || '' })), kind: x.content.kind, text: (x.content.text || x.content.question).slice(0, 200) })) }; },
+        async sched() {
+            const out = [];
+            for (const x of data.sched.slice()) {
+                const targets = [];
+                for (const key of x.targets) { const v = await info(key).catch(() => null); if (v) targets.push({ key, title: v.title }); }
+                const error = await problems(x);
+                if (data.sched.includes(x) && (targets.length || error)) out.push({ id: x.id, at: x.at, repeat: x.repeat, paused: x.paused, error, targets, kind: x.content.kind, text: (x.content.text || x.content.question).slice(0, 200) });
+            }
+            return { sched: out };
+        },
         async sched_do(b, who) {
             const x = data.sched.find(y => y.id === String(b.id)) || bad('Nicht gefunden.');
-            if (b.op === 'delete') data.sched.splice(data.sched.indexOf(x), 1);
-            else if (b.op === 'toggle') { x.paused = !x.paused; if (!x.paused) { x.error = ''; if (x.at < now()) x.at = now() + 60000; } }
-            else if (b.op === 'now') { await runSched(x); if (x.error) bad(x.error); if (x.repeat === 'none') data.sched.splice(data.sched.indexOf(x), 1); }
-            else bad('Unbekannte Aktion.');
-            audit(who, 'Geplante Nachricht: ' + b.op);
+            if (running.has(x.id)) bad('Wird gerade gesendet.');
+            const act = String(b.act);
+            if (act === 'delete') dropSched(x);
+            else if (act === 'toggle') { x.paused = !x.paused; if (!x.paused) { x.errors = []; if (x.at < now()) x.at = now() + 60000; } }
+            else if (act === 'now') {
+                x.left = null;
+                await runSched(x);
+                const error = await problems(x);
+                finish(x); save();
+                if (error) bad(error);
+            } else bad('Unbekannte Aktion.');
+            flush(); audit(who, 'Geplante Nachricht: ' + act);
             return {};
         },
         async cmd_set(b, who) {
             const v = await need(b.key), name = str(b.name, 40).toLowerCase().replace(/^[!/]/, '');
             const err = b.remove ? platform.admin.delCmd(v.key, name) : platform.admin.setCmd(v.key, name, b.text);
             if (err) bad(err.replace(/^⚠ /, ''));
-            audit(who, 'Befehl ' + name + (b.remove ? ' gelöscht' : ' gespeichert') + ' (' + v.title + ')');
+            audit(who, 'Befehl ' + name + (b.remove ? ' gelöscht' : ' gespeichert'), v.key);
             return platform.admin.get(v.key);
         },
         async info_set(b, who) {
             const v = await need(b.key);
             if (!platform.admin.setOff(v.key, String(b.name || ''), !!b.off)) bad('Unbekannter Befehl.');
-            audit(who, 'Info-Befehl ' + str(b.name, 30) + (b.off ? ' aus' : ' an') + ' (' + v.title + ')');
+            audit(who, 'Info-Befehl ' + str(b.name, 30) + (b.off ? ' aus' : ' an'), v.key);
             return platform.admin.get(v.key);
         },
         async welcome_set(b, who) {
@@ -359,7 +426,7 @@ function create(core) {
             if (text.length > 1000 || rules.length > 2000) bad('Begrüßung höchstens 1000, Regeln höchstens 2000 Zeichen.');
             roomW(v.key).welcome = { on: !!b.on, text: text.trim() };
             if (!platform.admin.setRules(v.key, rules)) bad('Gerade können keine weiteren Räume Regeln speichern.');
-            save(); audit(who, 'Begrüßung/Regeln (' + v.title + ')');
+            save(); audit(who, 'Begrüßung/Regeln', v.key);
             return { welcome: roomCfg(v.key).welcome, rules: platform.admin.get(v.key).rules };
         },
         async auto_set(b, who) {
@@ -368,7 +435,7 @@ function create(core) {
             if (rss.length > 3) bad('Höchstens 3 Feeds je Raum.');
             for (const u of rss) { try { netsafe.checkUrl(u); } catch (e) { bad('Feed-Adresse nicht erlaubt: ' + e.message); } }
             roomW(v.key).auto = { release: !!b.release, events: !!b.events, status: !!b.status, rss };
-            save(); audit(who, 'Automatische Posts (' + v.title + ')');
+            save(); audit(who, 'Automatische Posts', v.key);
             return { auto: roomCfg(v.key).auto };
         },
         async leave(b, who) {
@@ -377,7 +444,7 @@ function create(core) {
             const r = await (t.plat === 'telegram' ? tg().leave(data.chats[t.id]) : mx().leave(t.id));
             if (!r.ok) bad(r.error);
             if (b.purge === true) purge(v.key);
-            cache.delete(v.key); audit(who, 'Raum verlassen' + (b.purge === true ? ' und Einstellungen gelöscht' : '') + ': ' + v.title);
+            cache.delete(v.key); audit(who, 'Raum verlassen' + (b.purge === true ? ' und Einstellungen gelöscht' : ''));
             return {};
         },
     };

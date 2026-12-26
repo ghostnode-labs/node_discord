@@ -57,7 +57,7 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
         catch (e) { if (e.status === 404 && e.errcode === 'M_NOT_FOUND') return null; throw e; }
     }
     async function leave(roomId, why) {
-        joined.delete(roomId); st.rooms = joined.size; hook('gone', roomId); cache.set(roomId, { ok: false, definitive: true, until: clock() + TTL.no, reason: why });
+        joined.delete(roomId); st.rooms = joined.size; if (why === '🔞-Raum') hook('hide', roomId); hook('gone', roomId); cache.set(roomId, { ok: false, definitive: true, until: clock() + TTL.no, reason: why });
         try { await hs('POST', '/rooms/' + rid(roomId) + '/leave', {}); log('GhostChat: Raum verlassen/abgelehnt (' + why + ')'); await hs('POST', '/rooms/' + rid(roomId) + '/forget', {}).catch(() => {}); }
         catch (e) { log('GhostChat: Verlassen fehlgeschlagen:', e.message); }
     }
@@ -258,7 +258,7 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
         },
         /** msg = { text, html }; opts.mention = Benutzer-ID, die (als einzige) angepingt wird */
         send: (roomId, msg, opts = {}) => guarded(roomId, () => put(roomId, 'm.room.message', { msgtype: 'm.notice', 'm.mentions': opts.mention ? { user_ids: [opts.mention] } : {}, body: msg.text.slice(0, 8000),
-            format: 'org.matrix.custom.html', formatted_body: msg.html.slice(0, 12000).replace(/\n/g, '<br>') })),
+            format: 'org.matrix.custom.html', formatted_body: msg.html.replace(/\n/g, '<br>') })),
         /** Umfrage nach MSC3381 (noch nicht in der Spezifikation; Element zeigt die „unstable“-Form) – mit Textrückfall für andere Clients */
         poll: (roomId, q) => guarded(roomId, () => put(roomId, 'org.matrix.msc3381.poll.start', {
             'm.mentions': {},

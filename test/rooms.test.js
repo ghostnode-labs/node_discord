@@ -18,6 +18,7 @@ function fakes(o = {}) {
     let t = o.start || 1_800_000_000_000;
     const clock = () => t, calls = [], mxSent = [], logs = [];
     const chats = { '-100': { id: -100, type: 'supergroup', title: 'Testgruppe' }, '-200': { id: -200, type: 'supergroup', title: 'Geheimrunde', username: 'geheim' }, '-300': { id: -300, type: 'group', title: 'Verboten' } };
+    const adultIds = new Set(['-200']), fault = { matrix: false, hang: null };
     const tgFetch = async (u, init) => {
         const method = u.split('/').pop(), p = JSON.parse(init.body || '{}'); calls.push([method, p]);
         const ok = result => ({ ok: true, status: 200, json: async () => ({ ok: true, result }) });
@@ -36,13 +37,15 @@ function fakes(o = {}) {
         if (/\/state$/.test(p)) return res(200, []);
         if (/joined_members$/.test(p)) return res(200, { joined: { '@bot:x': {}, '@a:x': {} } });
         m = /^\/rooms\/([^/]+)\/send\/([^/]+)\//.exec(p);
+        if (m && fault.hang) await fault.hang;
+        if (m && fault.matrix) return res(403, { errcode: 'M_FORBIDDEN' });
         if (m) { mxSent.push([m[1], m[2], JSON.parse(init.body)]); return res(200, { event_id: '$1' }); }
         return res(200, {});
     };
     const site = { call: async (a, d) => ({ allowed: !(a === 'telegram.chat_allowed' && d.chat_id === '-300') }) };
     const PL = platform.create({ H: {}, WH: {}, now: clock, log: () => {} });
-    const adult = { tgChatOk: c => c.type !== 'private' && (String(c.id) === '-200' || c.username === 'geheim'), tgKnows: () => false, tgSeen: async () => {} };
-    const TG = telegram.create({ cfg: { token: TOKEN }, fetchFn: tgFetch, site, platform: PL, adult, log: (...a) => logs.push(a.join(' ')), now: clock });
+    const adult = { tgChatOk: c => c.type !== 'private' && (adultIds.has(String(c.id)) || c.username === 'geheim'), tgKnows: () => false, tgSeen: async () => {} };
+    const TG = telegram.create({ cfg: { token: TOKEN, allowedChats: o.allowed }, fetchFn: tgFetch, site, platform: PL, adult, log: (...a) => logs.push(a.join(' ')), now: clock });
     TG._t.setId(99);
     const MX = matrix.create({ cfg: { homeserver: 'https://matrix.example', token: 'tok' }, fetchFn: mxFetch, site, platform: PL, log: (...a) => logs.push(a.join(' ')), now: clock });
     MX._t.setMe('@bot:x'); MX._t.joined.add('!ok:x'); MX._t.joined.add('!adult:x');
@@ -50,11 +53,12 @@ function fakes(o = {}) {
     const src = { tag: 'v1', items: [], state: 'up', feed: [{ id: '1', title: 'alt', link: 'https://feed.example/1' }] };
     let guilds = [HOME, OTHER];
     const file = path.join(tmp(), 'rooms.json');
-    const R = rooms.create({ platform: PL, tg: TG, mx: MX, file, log: (...a) => logs.push(a.join(' ')), now: clock, env: () => env, botGuilds: () => guilds, status: () => ({ discord: { state: 'verbunden' }, matrix: { state: 'verbunden' }, telegram: { state: 'verbunden' } }),
+    const again = () => rooms.create({ platform: PL, tg: TG, mx: MX, file, log: (...a) => logs.push(a.join(' ')), now: clock, env: () => env, botGuilds: () => guilds, status: () => ({ discord: { state: 'verbunden' }, matrix: { state: 'verbunden' }, telegram: { state: 'verbunden' } }),
         sources: { release: async () => ({ tag: src.tag, version: src.tag, url: 'https://rel.example/' + src.tag }), events: async () => src.items, status: async () => [{ id: 'web', name: 'Webseite', state: src.state }], rss: async () => src.feed } });
+    const R = again();
     const sent = () => calls.filter(c => c[0] === 'sendMessage').map(c => c[1]);
     const msg = (chat, extra) => TG._t.handle([{ update_id: 1, message: Object.assign({ message_id: 1, date: Math.floor(t / 1000), chat: chats[chat] || chat, from: { id: 5, first_name: 'Mia' } }, extra) }]);
-    return { R, PL, TG, MX, calls, sent, mxSent, logs, env, src, file, msg, chats, step: ms => { t += ms; }, now: clock, leaveHome: () => { guilds = [OTHER]; } };
+    return { R, again, adultIds, fault, roomState, PL, TG, MX, calls, sent, mxSent, logs, env, src, file, msg, chats, step: ms => { t += ms; }, now: clock, leaveHome: () => { guilds = [OTHER]; } };
 }
 const settle = () => new Promise(r => setTimeout(r, 20));
 const seen = async f => { await f.msg('-100', { text: 'hallo' }); await f.msg('-200', { text: 'hallo' }); await f.msg('-300', { text: 'hallo' }); };
@@ -65,7 +69,7 @@ test('Rechte: nur Heim-Server und Besitzerin; ungültige oder fehlende Einstellu
     assert.strictEqual(f.R.allowed(OWNER, OTHER), false);
     assert.strictEqual(f.R.allowed(ADMIN2, HOME), false);
     for (const env of [{ OWNER_ID: '' }, { HOME_GUILD_ID: 'abc' }, { HOME_GUILD_ID: '123' }, { HOME_GUILD_ID: '' }]) assert.strictEqual(fakes({ env }).R.allowed(OWNER, HOME), false, JSON.stringify(env));
-    assert.strictEqual(fakes({ env: { HOME_GUILD_ID: '', DISCORD_GUILD_ID: HOME } }).R.homeId(), HOME);
+    assert.strictEqual(fakes({ env: { HOME_GUILD_ID: '', DISCORD_GUILD_ID: HOME } }).R.homeId(), '', 'kein Rückgriff auf andere Einstellungen');
 });
 
 test('Dashboard: anderer Server oder andere Person → 403, keine Umschaltung; Oberfläche und Aktionen nur für die Besitzerin, mit CSRF', async () => {
@@ -93,8 +97,8 @@ test('Dashboard: anderer Server oder andere Person → 403, keine Umschaltung; O
         assert.strictEqual((await op(other, HOME, { op: 'home' })).status, 403);
         assert.strictEqual((await op(owner, HOME, { op: 'home' }, 'falsch')).status, 403, 'CSRF');
         assert.strictEqual((await op(owner, HOME, { op: 'home' })).status, 200);
-        assert.strictEqual((await fetch(B + '/plattform-ui.js', { headers: other })).status, 403);
-        assert.strictEqual((await fetch(B + '/plattform-ui.js')).status, 403);
+        assert.strictEqual((await fetch(B + '/plattform-ui.js', { headers: other })).status, 404);
+        assert.strictEqual((await fetch(B + '/plattform-ui.js')).status, 404);
         assert.strictEqual((await fetch(B + '/plattform-ui.js', { headers: owner })).status, 200);
         const page = await (await fetch(B + '/', { headers: owner })).text();
         assert.ok(!/GhostChat-Raum|data-pa="plat"/.test(page), 'die Umschaltung steckt nicht in der Seite');
@@ -233,4 +237,137 @@ test('Verlassen: nur mit Bestätigung; Befehle bleiben 30 Tage (Wiederbeitritt) 
     await f.R.handle({ op: 'cmd_set', key, name: 'z', text: 'y' }, 'x');
     await f.R.handle({ op: 'leave', key, confirm: true, purge: true }, 'x');
     assert.deepStrictEqual(f.PL.admin.get(key).cmds, {});
+});
+
+// ---------------- Nach der Prüfung von 6f88fbb ----------------
+const geplant = async (f, extra = {}) => f.R.handle(Object.assign({ op: 'send', targets: ['telegram:-100', 'matrix:!ok:x'], confirm: true, text: 'plan', at: f.now() + 60000 }, extra), 'o');
+
+test('M1: einmal als 18+ erkannt bleibt 18+ – auch nach Umwandlung oder ohne @Namen und nach Neustart', async () => {
+    const f = fakes();
+    await f.msg('-200', { text: 'x', migrate_to_chat_id: -1009 });
+    f.chats['-1009'] = { id: -1009, type: 'supergroup', title: 'Geheimrunde' };
+    await f.msg('-1009', { text: 'x', migrate_from_chat_id: -200 });
+    f.chats['-500'] = { id: -500, type: 'supergroup', title: 'Nur per Name', username: 'geheim' };
+    await f.msg('-500', { text: 'x' }); delete f.chats['-500'].username; f.step(61000); await f.msg('-500', { text: 'x' });
+    for (const R of [f.R, (f.R.flush(), f.again())]) {
+        assert.deepStrictEqual((await R.handle({ op: 'home' }, 'o')).rooms.telegram, []);
+        assert.strictEqual((await R.handle({ op: 'send', targets: ['telegram:-500'], text: 'x' }, 'o')).results[0].ok, false);
+    }
+    const saved = fs.readFileSync(f.file, 'utf8');
+    assert.ok(saved.includes('-1009') && !/Geheimrunde|Nur per Name/.test(saved), 'nur die ID');
+});
+
+test('M2: keine Raumtitel gespeichert; wird ein Raum 18+, verschwinden Name, Fehler und Protokollbezug', async () => {
+    const f = fakes(); await seen(f); await f.R.handle({ op: 'home' }, 'o');
+    await f.R.handle({ op: 'welcome_set', key: 'matrix:!ok:x', on: true, text: 'a', rules: '' }, 'o');
+    f.fault.matrix = true; await geplant(f, { repeat: 'daily' }); f.step(61000); await f.R.tick(); f.fault.matrix = false;
+    assert.match((await f.R.handle({ op: 'sched' }, 'o')).sched[0].error, /^Treff: /);
+    f.R.flush();
+    const db = () => { f.R.flush(); const d = JSON.parse(fs.readFileSync(f.file, 'utf8')); return JSON.stringify([d.sched, d.audit]); };
+    assert.ok(!/Treff|Testgruppe/.test(db()), db());
+    f.roomState['!ok:x']['dev.ghostnode-labs.adult'] = {}; f.step(86400000); await f.R.tick();
+    const out = JSON.stringify([await f.R.handle({ op: 'home' }, 'o'), await f.R.handle({ op: 'sched' }, 'o')]);
+    assert.ok(!/Treff|!ok|Begrüßung/.test(out + db()), db());
+});
+
+test('M2: gespeicherte Gruppe, die nach dem Start auf der 18+-Liste steht, erscheint in keiner Liste', async () => {
+    const f = fakes(); await seen(f); await geplant(f, { targets: ['telegram:-100'] });
+    f.R.flush(); f.adultIds.add('-100');   // Liste geändert, Neustart
+    assert.ok(!/telegram:-100|Testgruppe/.test(JSON.stringify(await f.again().handle({ op: 'sched' }, 'o'))));
+});
+
+test('M3: „jetzt“ doppelt sendet einmal, nur der eigene Eintrag verschwindet; pausieren und löschen', async () => {
+    const f = fakes(); await seen(f);
+    for (const text of ['eins', 'zwei', 'drei']) await geplant(f, { targets: ['telegram:-100'], text, at: f.now() + 3600000 });
+    const id = f.R._data().sched[0].id;
+    await Promise.all([1, 2].map(() => f.R.handle({ op: 'sched_do', id, act: 'now' }, 'o').catch(e => e.message)));
+    assert.deepStrictEqual([f.sent().map(x => x.text), f.R._data().sched.map(x => x.content.text)], [['eins'], ['zwei', 'drei']]);
+    const zwei = f.R._data().sched[0].id;
+    await f.R.handle({ op: 'sched_do', id: zwei, act: 'toggle' }, 'o'); assert.strictEqual(f.R._data().sched[0].paused, true);
+    await f.R.handle({ op: 'sched_do', id: zwei, act: 'delete' }, 'o'); assert.deepStrictEqual(f.R._data().sched.map(x => x.content.text), ['drei']);
+});
+
+test('M3: die Oberfläche schickt jetzt/pausieren/löschen unter eigenem Feld und sperrt den Knopf beim Senden', async () => {
+    const vm = require('vm'), calls = [], handlers = {};
+    const window = { GNCTX: { api: (p, b) => { calls.push(b); return new Promise(() => {}); }, esc: String, toast: () => {}, card: () => '', fill: () => {}, errHtml: () => '', loadingP: '', dtl: String, writable: () => true, navList: () => [], loadCh: async () => [], render: () => {}, $: () => null, get G() { return { home: true }; }, get gid() { return HOME; }, tab: 'sched', SC: {} } };
+    const sandbox = { window, document: { addEventListener: (n, f) => { handlers[n] = f; }, querySelectorAll: () => [] }, confirm: () => true };
+    sandbox.G = window.GNCTX.G; sandbox.gid = HOME; sandbox.api = window.GNCTX.api;
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'plattform-ui.js'), 'utf8'), sandbox);
+    for (const op of ['now', 'toggle', 'delete']) {
+        const btn = { dataset: { pa: 'sched', op, id: 'abc' }, disabled: false };
+        handlers.click({ target: { closest: () => btn } });
+        assert.deepStrictEqual(Object.assign({}, calls.at(-1)), { op: 'sched_do', id: 'abc', act: op });
+        assert.strictEqual(btn.disabled, true);
+    }
+});
+
+test('M4: Neustart mitten im Senden – Unklares wird nicht wiederholt, Offenes geht raus, Fehlgeschlagenes nur an die Fehlziele', async () => {
+    const f = fakes(); await seen(f);
+    await geplant(f); f.step(61000);
+    let frei; f.fault.hang = new Promise(r => { frei = r; });
+    const lauf = f.R.tick(); await settle(); await settle();
+    const disk = JSON.parse(fs.readFileSync(f.file, 'utf8')).sched[0];
+    assert.deepStrictEqual([disk.busy, disk.left], ['matrix:!ok:x', ['matrix:!ok:x']], 'vor dem Senden gespeichert, Erledigtes gestrichen');
+    const kopie = fs.readFileSync(f.file, 'utf8');
+    frei(); await lauf; f.fault.hang = null; await new Promise(r => setTimeout(r, 1100));
+    fs.writeFileSync(f.file, kopie);
+    const R2 = f.again(), n = f.sent().length, m = f.mxSent.length;
+    await R2.tick();
+    assert.deepStrictEqual([f.sent().length, f.mxSent.length], [n, m]);
+    assert.match((await R2.handle({ op: 'sched' }, 'o')).sched[0].error, /unklar, ob angekommen/);
+    // Teilfehler, dann fortsetzen
+    const g = fakes(); await seen(g); await geplant(g); g.fault.matrix = true; g.step(61000); await g.R.tick(); g.fault.matrix = false;
+    const x = g.R._data().sched[0];
+    await g.R.handle({ op: 'sched_do', id: x.id, act: 'toggle' }, 'o'); g.step(61000); await g.R.tick();
+    assert.deepStrictEqual([g.sent().length, g.mxSent.length, g.R._data().sched.length], [1, 1, 0]);
+});
+
+test('M5: Standard-Server der Webseite wechselt nur die Besitzerin bzw. wer den bisherigen verwaltet', async () => {
+    const w = require('../website'), store = new Store(tmp());
+    for (const g of [HOME, OTHER]) store.get(g).meta.name = g;
+    const X = w.create({ rest: async () => [], log: () => {}, store, botId: () => '1', adult: () => ({ mayConfigure: async () => false }) });
+    const a = X.actions({ need() {}, needCh: async () => ({}), assignable() {}, P: {}, bad: m => { throw new Error(m); } });
+    const set = (user, guilds) => a.wsite_cfg({ w: { gid: OTHER }, b: { site_channel: '', site_default: true }, s: { user: { id: user }, guilds: (guilds || []).map(id => ({ id })) } });
+    const old = process.env.OWNER_ID; delete process.env.OWNER_ID;
+    try {
+        await assert.rejects(set(ADMIN2, [HOME]), /OWNER_ID/, 'noch keiner gesetzt');
+        store.get(HOME).meta.site_default = true;
+        await assert.rejects(set(ADMIN2, [OTHER]), /bisherigen/);
+        process.env.OWNER_ID = OWNER;
+        await assert.rejects(set(ADMIN2, [HOME, OTHER]), /Besitzerin/);
+        assert.strictEqual(store.get(OTHER).meta.site_default, undefined);
+        await set(OWNER); assert.deepStrictEqual([store.get(OTHER).meta.site_default, store.get(HOME).meta.site_default], [true, false]);
+    } finally { if (old === undefined) delete process.env.OWNER_ID; else process.env.OWNER_ID = old; }
+});
+
+test('S1/S3/S4: /health ohne Plattformen; Erinnerung trotz @Namen-Liste; lange Telegram-Nachricht bleibt ganz', async () => {
+    Object.assign(process.env, { BOT_NO_AUTOSTART: '1', BOT_DATA: tmp() });
+    delete require.cache[require.resolve('../bot.js')];
+    const bot = require('../bot.js');
+    try { assert.ok(!('platforms' in bot.health({ ready: true, started: 0, readyAt: 0 }))); }
+    finally { bot.store.flushAll(); delete process.env.BOT_NO_AUTOSTART; delete process.env.BOT_DATA; }
+    const f = fakes({ allowed: '@testgruppe' }); f.chats['-100'].username = 'testgruppe';
+    await f.msg('-100', { text: '/erinnere 1m Tee' }); await settle(); f.step(6 * 60000); await f.R.tick();
+    assert.strictEqual(f.sent().filter(x => /Erinnerung: Tee/.test(x.text)).length, 1);
+    f.calls.length = 0;
+    const g = fakes(); await seen(g);
+    await g.R.handle({ op: 'send', targets: ['telegram:-100'], text: '& '.repeat(1990) + 'ENDE' }, 'o');
+    assert.ok(g.sent()[0].text.endsWith('ENDE') && g.sent()[0].parse_mode === 'HTML');
+});
+
+test('S5–S8: Umwandlung nimmt alles mit; keine Raumzahl in Warnungen; Namen ohne Links; Umfragegrenzen vorher', async () => {
+    const f = fakes(); await seen(f);
+    await f.R.handle({ op: 'cmd_set', key: 'telegram:-100', name: 'info', text: 'hallo' }, 'o');
+    await f.R.handle({ op: 'welcome_set', key: 'telegram:-100', on: true, text: 'Hi {user}', rules: 'R' }, 'o');
+    await f.msg('-100', { migrate_to_chat_id: -1007 });
+    f.chats['-1007'] = { id: -1007, type: 'supergroup', title: 'Testgruppe' };
+    await f.msg('-1007', { migrate_from_chat_id: -100 });
+    assert.deepStrictEqual([f.PL.admin.get('telegram:-1007').cmds, f.PL.admin.get('telegram:-1007').rules, f.R._data().rooms['telegram:-1007'].welcome.on], [{ info: 'hallo' }, 'R', true]);
+    f.calls.length = 0;
+    await f.msg('-1007', { new_chat_members: [{ id: 8, first_name: 'www.boese.example/x' }] }); await f.R.tick();
+    assert.ok(!/\.|\//.test(f.sent()[0].text), f.sent()[0].text);
+    await assert.rejects(f.R.handle({ op: 'poll', targets: ['telegram:-1007', 'discord:5'], question: 'q', options: ['a'.repeat(60), 'b'], confirm: true }, 'o', async () => {}), /55/);
+    assert.strictEqual(f.calls.filter(c => c[0] === 'sendPoll').length, 0);
+    const R = rooms.create({ platform: f.PL, tg: null, mx: null, env: () => f.env, botGuilds: () => [HOME], status: () => ({ matrix: { state: 'getrennt', detail: '@bot:x · 7 Räume' } }) });
+    assert.ok(!/Räume/.test(JSON.stringify((await R.handle({ op: 'home' }, 'o')).warnings)));
 });
