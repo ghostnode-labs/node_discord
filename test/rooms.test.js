@@ -214,7 +214,7 @@ test('/erinnere und /meinedaten auf beiden Plattformen: nur im selben Raum, Gren
     assert.strictEqual(f.R._data().reminders.length, 0);
 });
 
-test('Verlassen: nur mit Bestätigung; Einstellungen des Raums werden gelöscht; Stand bleibt nach Neustart', async () => {
+test('Verlassen: nur mit Bestätigung; Befehle bleiben 30 Tage (Wiederbeitritt) oder werden auf Wunsch sofort gelöscht', async () => {
     const f = fakes(); await seen(f);
     const key = 'telegram:-100';
     await f.R.handle({ op: 'cmd_set', key, name: 'x', text: 'y' }, 'x');
@@ -222,5 +222,15 @@ test('Verlassen: nur mit Bestätigung; Einstellungen des Raums werden gelöscht;
     await assert.rejects(f.R.handle({ op: 'leave', key }, 'x'), /bestätigen/);
     await f.R.handle({ op: 'leave', key, confirm: true }, 'x');
     assert.ok(f.calls.some(c => c[0] === 'leaveChat' && c[1].chat_id === -100));
-    assert.deepStrictEqual([f.R._data().chats['-100'], f.PL.admin.get(key).cmds], [undefined, {}]);
+    assert.deepStrictEqual([f.R._data().chats['-100'], f.PL.admin.get(key).cmds], [undefined, { x: 'y' }]);
+    f.step(29 * 86400000); await f.R.tick();
+    await f.msg('-100', { text: 'wieder da' });   // Wiederbeitritt
+    f.step(5 * 86400000); await f.R.tick();
+    assert.deepStrictEqual(f.PL.admin.get(key).cmds, { x: 'y' });
+    f.R.hooks('telegram').gone('-100'); f.step(31 * 86400000); await f.R.tick();
+    assert.deepStrictEqual(f.PL.admin.get(key).cmds, {}, 'nach 30 Tagen gelöscht');
+    await f.msg('-100', { text: 'neu' });
+    await f.R.handle({ op: 'cmd_set', key, name: 'z', text: 'y' }, 'x');
+    await f.R.handle({ op: 'leave', key, confirm: true, purge: true }, 'x');
+    assert.deepStrictEqual(f.PL.admin.get(key).cmds, {});
 });

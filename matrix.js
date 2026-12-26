@@ -174,6 +174,7 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
             const evs = [].concat((r.state && r.state.events) || [], (r.timeline && r.timeline.events) || []);
             if (evs.some(e => e.type === ADULT_EVENT)) { await leave(id, '🔞-Raum'); continue; }
             if (evs.some(e => e.type === ENC)) { await leave(id, 'verschlüsselter Raum'); continue; }
+            hook('here', id);
             if (initial) continue;   // alte Nachrichten nicht nachträglich beantworten
             for (const e of (r.timeline && r.timeline.events) || []) {
                 if (e.type === 'm.room.member') {   // neu beigetreten (nicht: Name/Bild geändert)

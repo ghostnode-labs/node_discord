@@ -17,6 +17,7 @@ const netsafe = require('./netsafe');
 
 const SNOWFLAKE = /^\d{17,20}$/;
 const LIMIT = { telegram: 4000, matrix: 8000 };
+const KEEP_GONE = 30 * 86400000;   // Raum verlassen/entfernt: Befehle und Einstellungen so lange für einen Wiederbeitritt aufheben
 const MAX_CHATS = 200, MAX_SCHED = 100, MAX_TARGETS = 30, MAX_REM = 25, MAX_REM_ALL = 2000, AUDIT_DAYS = 90, DAY = 86400000;
 const REPEAT = { daily: DAY, weekly: 7 * DAY, monthly: 30 * DAY };
 const AUTO = ['release', 'events', 'status'];
@@ -32,7 +33,7 @@ function create(core) {
     const now = core.now || (() => Date.now());
     const env = core.env || (() => process.env);
 
-    let data = { chats: {}, rooms: {}, seen: {}, sched: [], reminders: [], audit: [] };
+    let data = { chats: {}, rooms: {}, seen: {}, gone: {}, sched: [], reminders: [], audit: [] };
     try { if (file) data = Object.assign(data, JSON.parse(fs.readFileSync(file, 'utf8'))); }
     catch (e) { if (e.code !== 'ENOENT') { log('Raumdaten unlesbar, Kopie wird behalten:', e.message); try { fs.copyFileSync(file, file + '.defekt-' + now()); } catch (x) { /* nichts zu kopieren */ } } }
     let timer = null;
@@ -63,13 +64,23 @@ function create(core) {
 
     // ---------------- Meldungen der Plattformen ----------------
     function dropTargets(key) {
-        delete data.rooms[key]; delete data.seen[key];
+        delete data.seen[key];
         for (const s of data.sched) s.targets = s.targets.filter(t => t !== key);
         data.sched = data.sched.filter(s => s.targets.length);
         save();
     }
+    /** endgültig: Einstellungen, eigene Befehle und Erinnerungen eines Raums */
+    function purge(key) {
+        delete data.rooms[key]; delete data.gone[key]; delete data.seen[key];
+        data.reminders = data.reminders.filter(r => r.key !== key);
+        platform.admin.forget(key); save();
+    }
+    const back = key => { if (data.gone[key]) { delete data.gone[key]; save(); } };
     const hooks = plat => ({
+        /** Bot ist (wieder) im Raum */
+        here(id) { back(plat + ':' + id); },
         seen(c) {
+            back(plat + ':' + (plat === 'telegram' ? c.id : c));
             if (!homeId()) return;   // ohne Heim-Server wird nichts gemerkt
             const id = String(plat === 'telegram' ? c.id : c);
             if (plat === 'telegram') {
@@ -79,13 +90,12 @@ function create(core) {
             data.seen[plat + ':' + id] = now(); save();
         },
         /** aus der Oberfläche nehmen (18+-Liste) – Befehle und Erinnerungen der Gruppe bleiben */
-        hide(id) { if (plat === 'telegram') delete data.chats[id]; dropTargets(plat + ':' + id); },
-        /** Bot ist nicht mehr drin: alles zu diesem Raum löschen */
+        hide(id) { if (plat === 'telegram') delete data.chats[id]; delete data.rooms[plat + ':' + id]; dropTargets(plat + ':' + id); },
+        /** Bot ist nicht mehr drin: Raum verschwindet, Befehle/Einstellungen bleiben 30 Tage (versehentlicher Rauswurf) */
         gone(id) {
             const key = plat + ':' + id;
             if (plat === 'telegram') delete data.chats[id];
-            data.reminders = data.reminders.filter(r => r.key !== key);
-            platform.admin.forget(key);
+            data.gone[key] = data.gone[key] || now();
             dropTargets(key);
         },
         joined(id, users) {
@@ -112,6 +122,7 @@ function create(core) {
         if (a && (t.plat !== 'telegram' || data.chats[t.id])) v = await a.info(t.plat === 'telegram' ? data.chats[t.id] : t.id);
         if (v && t.plat === 'telegram' && data.chats[t.id]) { Object.assign(data.chats[t.id], { title: str(v.title, 128), username: str(v.username, 64), type: v.type }); save(); }
         if (v) {
+            back(key);
             const warn = [];
             if (!v.admin) warn.push(t.plat === 'telegram' ? 'Bot ist kein Admin der Gruppe' : 'Bot ist kein Moderator des Raums (Machtstufe unter 50)');
             if (t.plat === 'telegram' && v.admin && !v.rights.delete) warn.push('Recht „Nachrichten löschen“ fehlt');
@@ -237,7 +248,7 @@ function create(core) {
     // ---------------- Automatische Posts ----------------
     // Stände nur im Speicher: der erste Abruf nach dem Start (oder nach dem Einschalten) merkt sich nur, gemeldet wird erst, was danach neu ist.
     let cursor = { release: null, events: null, status: {}, rss: new Map() }, lastAuto = 0;
-    const wants = f => Object.keys(data.rooms).filter(k => f(data.rooms[k].auto));
+    const wants = f => Object.keys(data.rooms).filter(k => !data.gone[k] && f(data.rooms[k].auto));
     async function broadcast(keys, text) { for (const key of keys) { const r = await deliver(key, { kind: 'msg', text }); if (!r.ok) log('Automatischer Post nicht zugestellt:', r.error); } }
     async function auto() {
         const src = core.sources || {};
@@ -259,7 +270,7 @@ function create(core) {
             } catch (e) { log('Automatische Posts (' + what + '):', e.message); }
         }
         const urls = new Map();
-        for (const key of Object.keys(data.rooms)) for (const u of data.rooms[key].auto.rss || []) urls.set(u, (urls.get(u) || []).concat(key));
+        for (const key of Object.keys(data.rooms)) if (!data.gone[key]) for (const u of data.rooms[key].auto.rss || []) urls.set(u, (urls.get(u) || []).concat(key));
         for (const u of cursor.rss.keys()) if (!urls.has(u)) cursor.rss.delete(u);
         for (const [u, keys] of urls) {
             try {
@@ -289,6 +300,7 @@ function create(core) {
         if (busy) return;
         busy = true;
         try {
+            for (const [key, at] of Object.entries(data.gone)) if (now() - at > KEEP_GONE) purge(key);
             await runReminders();
             if (!active()) { cursor = { release: null, events: null, status: {}, rss: new Map() }; welcomes.clear(); return; }
             for (const x of data.sched.filter(s => !s.paused && s.at <= now())) {
@@ -364,7 +376,8 @@ function create(core) {
             if (b.confirm !== true) bad('Bitte bestätigen.');
             const r = await (t.plat === 'telegram' ? tg().leave(data.chats[t.id]) : mx().leave(t.id));
             if (!r.ok) bad(r.error);
-            cache.delete(v.key); audit(who, 'Raum verlassen: ' + v.title);
+            if (b.purge === true) purge(v.key);
+            cache.delete(v.key); audit(who, 'Raum verlassen' + (b.purge === true ? ' und Einstellungen gelöscht' : '') + ': ' + v.title);
             return {};
         },
     };
