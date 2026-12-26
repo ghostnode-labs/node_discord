@@ -64,6 +64,8 @@ const { stamp } = require('./zeit');
 const nowIso = ms => new Date(Date.now() + ms).toISOString();
 const audit = r => (r ? { 'X-Audit-Log-Reason': encodeURIComponent(String(r).slice(0, 400)) } : undefined);
 
+/** verbotene Wörter nur als ganze Wörter (auch für GhostChat/Telegram, moderation.js) */
+const wordHit = (words, low) => words.length > 0 && words.some(w => w && new RegExp('(^|[^\\p{L}])' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '($|[^\\p{L}])', 'iu').test(low));
 function create(core) {
     const { rest, log, store } = core;
     const guard = core.roleGuard || createRoleGuard({ rest, log, botId: core.botId });
@@ -97,7 +99,7 @@ function create(core) {
     // ---------- AutoMod ----------
     function automodRule(a, t) {
         const low = t.toLowerCase();
-        if (a.words.length && a.words.some(w => w && new RegExp('(^|[^\\p{L}])' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '($|[^\\p{L}])', 'iu').test(low))) return 'verbotenes Wort';
+        if (wordHit(a.words, low)) return 'verbotenes Wort';
         if (a.invites && /(discord\.gg|discord(app)?\.com\/invite)\/\S+/i.test(t)) return 'Discord-Einladung';
         if (a.links && /https?:\/\/\S+/i.test(t)) return 'Link';
         if (a.caps && t.replace(/[^A-Za-zÄÖÜäöü]/g, '').length >= 12 && t === t.toUpperCase() && /[A-ZÄÖÜ]/.test(t)) return 'nur Großbuchstaben';
@@ -399,4 +401,4 @@ function create(core) {
     return { COMMANDS, H, EPH, hooks, onMessage, onMemberAdd, onMemberRemove, onGuild, onMessageDelete, onMessageUpdate, onComponent, tick, levelOf, automod, automodWhy };
 }
 
-module.exports = { create, COMMANDS, levelOf, lvlNeed, P };
+module.exports = { create, COMMANDS, levelOf, lvlNeed, P, wordHit };

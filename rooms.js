@@ -13,6 +13,7 @@ const { render } = require('./platform');
 const { parseIn } = require('./extras');
 const { parseWhen } = require('./website');
 const { statusStep } = require('./devfeed');
+const moderation = require('./moderation');
 const netsafe = require('./netsafe');
 
 const SNOWFLAKE = /^\d{17,20}$/;
@@ -81,10 +82,11 @@ function create(core) {
     function purge(key) {
         delete data.rooms[key]; delete data.gone[key]; delete data.seen[key];
         data.reminders = data.reminders.filter(r => r.key !== key);
-        platform.admin.forget(key); save();
+        mod.purge(key); platform.admin.forget(key); save();
     }
     const back = key => { if (data.gone[key]) { delete data.gone[key]; save(); } };
     const hooks = plat => ({
+        message: (id, m) => mod.message(plat + ':' + id, m),
         /** Bot ist (wieder) im Raum */
         here(id) { back(plat + ':' + id); },
         seen(c) {
@@ -98,13 +100,13 @@ function create(core) {
             data.seen[plat + ':' + id] = now(); save();
         },
         /** aus der Oberfläche nehmen (18+) – Befehle und Erinnerungen der Gruppe bleiben */
-        hide(id) { if (plat === 'telegram') delete data.chats[id]; delete data.rooms[plat + ':' + id]; dropTargets(plat + ':' + id, true); },
+        hide(id) { if (plat === 'telegram') delete data.chats[id]; delete data.rooms[plat + ':' + id]; mod.purge(plat + ':' + id); dropTargets(plat + ':' + id, true); },
         mark(id) { if (!data.adultIds.includes(String(id))) { data.adultIds.push(String(id)); delete data.chats[id]; flush(); } },
         isAdult: id => data.adultIds.includes(String(id)),
         /** Gruppe wurde zur Supergruppe (neue ID): Befehle, Einstellungen, Erinnerungen und Pläne mitnehmen */
         moved(from, to) {
             const a = plat + ':' + from, b = plat + ':' + to;
-            platform.admin.move(a, b);
+            platform.admin.move(a, b); mod.move(a, b);
             if (data.rooms[a]) { data.rooms[b] = data.rooms[a]; delete data.rooms[a]; }
             for (const r of data.reminders) if (r.key === a) r.key = b;
             for (const x of data.sched) { x.targets = x.targets.map(t => (t === a ? b : t)); if (x.left) x.left = x.left.map(t => (t === a ? b : t)); for (const e of x.errors || []) if (e.key === a) e.key = b; }
@@ -127,6 +129,8 @@ function create(core) {
         },
     });
     const welcomes = new Map();
+    const mod = moderation.create({ platform, data: () => data, save, now, log, homeId, active, roomCfg, roomW,
+        adapters: plat => (plat === 'telegram' ? tg() : mx()) });
     if (tg()) tg().bind(hooks('telegram'));
     if (mx()) mx().bind(hooks('matrix'));
 
@@ -280,9 +284,9 @@ function create(core) {
     }
     platform.register('erinnere', { desc: 'Erinnerung in diesem Raum: 2h Text · liste · loeschen Nr.', usage: 'Zeit Text', run: (t, c) => remind(t, c) });
     platform.register('meinedaten', { desc: 'Was der Bot über dich gespeichert hat (hier) – „loeschen“ entfernt es', usage: '[loeschen]', run: (t, c) => {
-        const list = mine(c);
-        if (/^(loeschen|löschen)$/i.test(t)) { data.reminders = data.reminders.filter(r => !list.includes(r)); save(); return { content: 'Gelöscht: ' + list.length + ' Erinnerungen in diesem Raum.' }; }
-        return { content: 'In diesem Raum gespeichert: ' + list.length + ' offene Erinnerungen (`' + c.prefix + 'erinnere liste`). Nachrichteninhalte speichert der Bot nicht.' };
+        const list = mine(c), erase = /^(loeschen|löschen)$/i.test(t), p = mod.personal(c.room, c.user.id, erase);
+        if (erase) { data.reminders = data.reminders.filter(r => !list.includes(r)); save(); return { content: 'Gelöscht: ' + list.length + ' Erinnerungen in diesem Raum' + (p.seen ? ' und „zuletzt gesehen“' : '') + '.' + (p.warns ? ' Verwarnungen verfallen nach 90 Tagen.' : '') }; }
+        return { content: 'In diesem Raum gespeichert: ' + list.length + ' offene Erinnerungen (`' + c.prefix + 'erinnere liste`), ' + p.warns + ' Verwarnungen' + (p.seen ? ', Name und „zuletzt gesehen“' : '') + '. Nachrichteninhalte speichert der Bot nicht.' };
     } });
     async function runReminders() {
         for (const r of data.reminders.filter(x => x.at <= now())) {
@@ -351,6 +355,7 @@ function create(core) {
         busy = true;
         try {
             for (const [key, at] of Object.entries(data.gone)) if (now() - at > KEEP_GONE) purge(key);
+            await mod.tick();
             await runReminders();
             if (!active()) { cursor = { release: null, events: null, status: {}, rss: new Map() }; welcomes.clear(); return; }
             for (const x of data.sched.filter(s => !s.paused && s.at <= now() && !running.has(s.id))) {
@@ -373,13 +378,24 @@ function create(core) {
             for (const r of l.matrix.concat(l.telegram)) for (const w of r.warnings) warnings.push(r.title + ': ' + w);
             const state = k => (st[k] ? { state: st[k].state, detail: k === 'matrix' ? String(st[k].detail || '').split(' · ')[0] : st[k].detail || '', error: st[k].error || '' } : { state: 'aus', detail: '' });
             const titles = new Map(l.matrix.concat(l.telegram).map(r => [r.key, r.title]));
-            return { platforms: { discord: state('discord'), matrix: state('matrix'), telegram: state('telegram') }, rooms: l, warnings, adminUrl: core.adminUrl || '',
+            const modlog = l.matrix.concat(l.telegram).flatMap(r => mod.history(r.key).log.slice(0, 5).map(e => Object.assign({ room: r.title }, e))).sort((a, b) => b.at - a.at).slice(0, 10);
+            return { platforms: { discord: state('discord'), matrix: state('matrix'), telegram: state('telegram') }, rooms: l, warnings, modlog, adminUrl: core.adminUrl || '',
                 audit: data.audit.slice(0, 15).map(a => ({ at: a.at, who: a.who, what: a.what + (titles.has(a.key) ? ' (' + titles.get(a.key) + ')' : '') })) };
         },
         async room(b) {
             const v = await need(b.key), c = roomCfg(v.key);
             return Object.assign({ room: v, welcome: c.welcome, auto: c.auto, info: platform.admin.info() }, platform.admin.get(v.key));
         },
+        async members(b) { const v = await need(b.key); return Object.assign(await mod.members(v.key), { room: v }); },
+        async mod_info(b) { const v = await need(b.key); return Object.assign({ room: v, rights: await mod.rights(v.key), automod: mod.automod(v.key) }, mod.history(v.key)); },
+        async mod_do(b, who) {
+            const v = await need(b.key);
+            if (['kick', 'ban'].includes(b.action) && b.confirm !== true) bad('Bitte bestätigen.');
+            const msg = await mod.act(v.key, { action: b.action, user: b.user, ms: Number(b.minutes) * 60000 || 0, reason: b.reason, by: who });
+            audit(who, 'Moderation: ' + str(b.action, 10), v.key);
+            return { msg };
+        },
+        async automod_set(b, who) { const v = await need(b.key), a = mod.setAutomod(v.key, b); audit(who, 'AutoMod ' + (a.on ? 'an' : 'aus'), v.key); return { automod: a }; },
         send: (b, who, discord) => post(Object.assign({}, b, { kind: 'msg' }), who, discord),
         poll: (b, who, discord) => post(Object.assign({}, b, { kind: 'poll' }), who, discord),
         async sched() {

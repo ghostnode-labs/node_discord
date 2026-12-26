@@ -35,7 +35,7 @@ window.PLAT = (() => {
     // ---- Bereiche, die es (noch) nicht gibt: sichtbar mit Begründung ----
     const LATER = 'Kommt in einer späteren Ausbaustufe.';
     const NONE = {
-        members: LATER, chans: LATER, sevents: LATER, emojis: LATER, layout: LATER, devfeed: LATER, mod: LATER, automod: LATER, levels: LATER, leader: LATER, extras: LATER,
+        chans: LATER, sevents: LATER, emojis: LATER, layout: LATER, devfeed: LATER, levels: LATER, leader: LATER, extras: LATER,
         roles: t => LATER + (t ? ' Rollen zum Selbstwählen gibt es in Telegram nicht.' : ''),
         music: t => (t ? 'Telegram-Bots können keinem Sprach-Chat beitreten.' : 'GhostBot nimmt an GhostChat-Anrufen nicht teil.'),
         tts: t => (t ? 'Telegram-Bots können keinem Sprach-Chat beitreten.' : 'GhostBot nimmt an GhostChat-Anrufen nicht teil.'),
@@ -104,6 +104,7 @@ window.PLAT = (() => {
                 + (d.warnings.length ? '<h3>Warnungen</h3><ul>' + d.warnings.map(w => '<li>⚠ ' + esc(w) + '</li>').join('') + '</ul>' : hint('Keine Warnungen.'))
                 + '<p><button class="btn sm" data-pa="many">📨 An mehrere senden</button>' + (d.adminUrl ? ' <a class="btn sm" href="' + esc(d.adminUrl) + '" target="_blank" rel="noopener">GhostChat-Admin in der Zentrale ↗</a>' : '') + '</p>')
             + h2('GhostChat-Räume', roomTable(d.rooms.matrix), 'sz-m') + h2('Telegram-Gruppen', roomTable(d.rooms.telegram) + hint('Direktnachrichten werden nicht aufgelistet.'), 'sz-m')
+            + h2('Letzte Moderations-Aktionen', d.modlog.length ? wide('<table>' + d.modlog.map(a => '<tr><td>' + esc(dtl(a.at)) + '</td><td>' + esc(a.room) + '</td><td>' + esc(a.label) + ': ' + esc(a.name) + '</td><td>' + esc(a.by) + '</td></tr>').join('') + '</table>') : '<p class="muted">Noch keine.</p>')
             + h2('Letzte Verwaltungs-Aktionen', (d.audit.length ? wide('<table>' + d.audit.map(a => '<tr><td>' + esc(dtl(a.at)) + '</td><td>' + esc(a.who) + '</td><td>' + esc(a.what) + '</td></tr>').join('') + '</table>') : '<p class="muted">Noch keine.</p>') + hint('Ohne Nachrichtentexte, 90 Tage.'));
     }
 
@@ -124,7 +125,35 @@ window.PLAT = (() => {
                 + [0, 1, 2].map(i => '<label class="f"><span>RSS-/Atom-Feed ' + (i + 1) + ' (optional)</span><input type="url" data-rss maxlength="500" value="' + esc(a.rss[i] || '') + '"></label>').join('')
                 + (S.plat === 'matrix' ? '<p class="hint">⚠ Die Webseite hat bereits einen eigenen GhostChat-Ankündigungs-Bot – prüfe dort, was er schon postet, sonst erscheint es doppelt.</p>' : '')
                 + hint('Gemeldet wird nur, was nach dem Einschalten bzw. nach einem Neustart neu dazukommt.') + '<p><button class="btn gold" data-pa="autosave">Speichern</button></p>'); }
+        if (C.tab === 'members') return membersView(d);
+        if (C.tab === 'mod') return modView(d);
+        if (C.tab === 'automod') return automodView(d);
         return h2(title(), '<p class="muted">' + LATER + '</p>');
+    }
+    // ---- Mitglieder, Moderation, AutoMod ----
+    const btn = (op, id, label, red) => '<button class="btn sm' + (red ? ' red' : '') + '" data-pa="mod" data-op="' + op + '" data-u="' + esc(id) + '">' + label + '</button>';
+    function membersView(d) {
+        const rows = d.members.map(m => '<tr><td>' + esc(m.name) + '<div class="hint">' + esc(m.id) + '</div></td><td>' + esc(m.role) + '</td><td>' + (m.warns || '–') + '</td><td>' + (m.protected ? '<span class="muted">geschützt</span>'
+            : btn('warn', m.id, 'verwarnen') + ' ' + btn('mute', m.id, 'stumm') + ' ' + (m.role === 'stumm' || S.plat === 'telegram' ? btn('unmute', m.id, 'entstummen') + ' ' : '') + btn('kick', m.id, 'entfernen', true) + ' ' + btn('ban', m.id, 'bannen', true)) + '</td></tr>').join('');
+        return h2('👥 Mitglieder' + (d.room.members === null ? '' : ' (' + esc(d.room.members) + ')'), (d.complete ? '' : hint('Telegram nennt Bots keine Mitgliederliste: hier stehen die Admins und Personen, die der Bot selbst gesehen hat (90 Tage).'))
+            + '<div class="row"><label class="f"><span>Grund (optional)</span><input type="text" id="pReason" maxlength="200"></label><label class="f"><span>Stumm für Minuten</span><input type="number" id="pMin" min="1" max="40320" value="10"></label></div>'
+            + wide('<table><tr><th>Name</th><th>Rolle</th><th>Verwarnt</th><th>Aktionen</th></tr>' + rows + '</table>'));
+    }
+    const rightsCard = d => h2('Rechte des Bots', wide('<table><tr><th>Funktion</th><th>braucht</th><th>Stand</th></tr>' + d.rights.map(r => '<tr><td>' + esc(r.label) + '</td><td>' + esc(r.need) + '</td><td>' + (r.ok ? '✅ vorhanden' : '⚠ fehlt: ' + esc(r.missing)) + '</td></tr>').join('') + '</table>'));
+    function modView(d) {
+        const p = S.plat === 'telegram' ? '/' : '!';
+        return rightsCard(d)
+            + h2('🛡 Moderations-Protokoll', (d.log.length ? wide('<table>' + d.log.map(e => '<tr><td>' + esc(dtl(e.at)) + '</td><td>' + esc(e.label) + '</td><td>' + esc(e.name) + '</td><td>' + esc(e.by) + '</td><td>' + esc(e.reason) + '</td><td>' + (e.action === 'ban' ? btn('unban', e.target, 'Bann aufheben') : e.action === 'mute' ? btn('unmute', e.target, 'entstummen') : e.action === 'warn' ? btn('unwarn', e.target, 'Verwarnungen löschen') : '') + '</td></tr>').join('') + '</table>') : '<p class="muted">Noch nichts.</p>')
+                + hint('90 Tage, ohne Nachrichteninhalte. Im Raum: ' + p + 'warnen, ' + p + 'entwarnen, ' + p + 'stumm, ' + p + 'entstummen, ' + p + 'kick, ' + p + 'bann, ' + p + 'entbannen (nur Admins/Moderation, nie gegen sie).'));
+    }
+    function automodView(d) {
+        const a = d.automod, box = (id, on, t) => '<label class="sw"><input type="checkbox" id="' + id + '"' + (on ? ' checked' : '') + '> ' + t + '</label>';
+        return h2('🤖 AutoMod', box('pAmOn', a.on, 'AutoMod für diesen Raum einschalten')
+            + '<label class="f"><span>Verbotene Wörter (eins je Zeile, nur ganze Wörter)</span><textarea id="pAmWords" rows="4">' + esc(a.words.join('\n')) + '</textarea></label>'
+            + box('pAmLinks', a.links, 'Links löschen') + '<label class="f"><span>Erlaubte Domains (eine je Zeile, Unterdomains inklusive)</span><textarea id="pAmDom" rows="3">' + esc(a.domains.join('\n')) + '</textarea></label>'
+            + box('pAmFlood', a.flood, 'Flut bremsen (ab 6 Nachrichten in 5 Sekunden)')
+            + '<div class="row"><label class="f"><span>Zusätzlich zum Löschen</span><select id="pAmAct">' + [['delete', 'nichts'], ['warn', 'verwarnen'], ['mute', 'befristet stumm']].map(([v, l]) => '<option value="' + v + '"' + (a.action === v ? ' selected' : '') + '>' + l + '</option>').join('') + '</select></label><label class="f"><span>Stumm für Minuten</span><input type="number" id="pAmMute" min="1" max="1440" value="' + esc(a.mute) + '"></label></div>'
+            + hint('Admins und Moderation sind ausgenommen. Es wird nie automatisch gebannt.') + '<p><button class="btn gold" data-pa="amsave">Speichern</button></p>') + rightsCard(d);
     }
     function drawDetail() { if (S.detail) put('detail', detail()); }
 
@@ -138,7 +167,7 @@ window.PLAT = (() => {
         preview();
         if (!S.data) return refresh();
         if (C.tab === 'sched') return call('sched').then(r => fill('#pSched', schedTable(r.sched))).catch(fail);
-        if ($('#pane [data-slot="detail"]') && current()) { const k = key(); return call('room', { key: k }).then(r => { if (k !== key()) return; S.detail = r; drawDetail(); }).catch(e => put('detail', h2(title(), errHtml(e)))); }
+        if ($('#pane [data-slot="detail"]') && current()) { const k = key(); return call(C.tab === 'members' ? 'members' : C.tab === 'mod' || C.tab === 'automod' ? 'mod_info' : 'room', { key: k }).then(r => { if (k !== key()) return; S.detail = r; drawDetail(); }).catch(e => put('detail', h2(title(), errHtml(e)))); }
     }
     let loading = null;
     function refresh() {
@@ -167,6 +196,10 @@ window.PLAT = (() => {
         if (a === 'cmdedit') { $('#pCmdName').value = b.dataset.n; $('#pCmdText').value = S.detail.cmds[b.dataset.n]; return $('#pCmdText').focus(); }
         if (a === 'cmddel') { if (!confirm('Befehl ' + b.dataset.n + ' löschen?')) return; return call('cmd_set', { key: key(), name: b.dataset.n, remove: true }).then(done).catch(fail); }
         if (a === 'welsave') return call('welcome_set', { key: key(), on: $('#pWelOn').checked, text: $('#pWelText').value, rules: $('#pRules').value }).then(done).catch(fail);
+        if (a === 'mod') { const op = b.dataset.op;
+            if ((op === 'kick' || op === 'ban') && !confirm((op === 'ban' ? 'Wirklich bannen?' : 'Wirklich aus dem Raum entfernen?') + ' (' + b.dataset.u + ')')) return;
+            return call('mod_do', { key: key(), action: op, user: b.dataset.u, reason: ($('#pReason') || {}).value || '', minutes: ($('#pMin') || {}).value || 0, confirm: true }).then(r => { toast('✅ ' + r.msg); load(); }).catch(fail); }
+        if (a === 'amsave') { const lines = id => $(id).value.split('\n').map(x => x.trim()).filter(Boolean); return call('automod_set', { key: key(), on: $('#pAmOn').checked, words: lines('#pAmWords'), links: $('#pAmLinks').checked, domains: lines('#pAmDom'), flood: $('#pAmFlood').checked, action: $('#pAmAct').value, mute: Number($('#pAmMute').value) }).then(done).catch(fail); }
         if (a === 'autosave') return call('auto_set', { key: key(), release: $('#pRel').checked, events: $('#pEv').checked, status: $('#pStat').checked, rss: [...document.querySelectorAll('[data-rss]')].map(i => i.value.trim()).filter(Boolean) }).then(done).catch(fail);
     });
     document.addEventListener('change', e => {

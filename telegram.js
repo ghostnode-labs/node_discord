@@ -109,6 +109,14 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
         if (chat.type === 'private') return true;
         try { const m = await call('getChatMember', { chat_id: chat.id, user_id: userId }); return m && (m.status === 'creator' || m.status === 'administrator'); } catch (e) { return false; }
     }
+    /** AutoMod und „zuletzt gesehen“: nur Angaben zur Nachricht, nichts davon wird gespeichert; true = gelöscht */
+    async function screen(m, edited) {
+        if (!hooks.message || !group(m.chat) || adultChat(m.chat) || !m.from || (m.date && clock() - (m.edit_date || m.date) * 1000 > MAX_AGE)) return false;
+        const text = String(m.text || m.caption || '');
+        const links = (m.entities || m.caption_entities || []).filter(e => e && (e.type === 'text_link' || e.type === 'url')).map(e => e.url || text.slice(e.offset, e.offset + e.length));
+        return !!(await hooks.message(String(m.chat.id), { id: m.message_id, edited: !!edited, anonymous: !!m.sender_chat,
+            user: { id: String(m.from.id), name: m.from.first_name || m.from.username || '', username: m.from.username || '', bot: !!m.from.is_bot }, text, links }));
+    }
     async function onMessage(m) {
         if (!m || !m.chat || !m.from || m.from.is_bot || typeof m.text !== 'string') return;
         if (m.date && clock() - m.date * 1000 > MAX_AGE) return;
@@ -126,7 +134,8 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
         if (!(await chatOk(m.chat)).ok) return;
         chats.add(String(m.chat.id)); st.chats = chats.size;
         const user = { id: String(m.from.id), name: m.from.username || m.from.first_name || 'du' };
-        const out = await platform.dispatch({ platform: 'telegram', room, private: m.chat.type === 'private', roomName: m.chat.title || '', user, prefix: '/', isAdmin: () => isAdmin(m.chat, m.from.id) }, r[1], r[3] || '');
+        const q = m.reply_to_message, reply = q && !q.forum_topic_created && !q.sender_chat && q.from ? { id: String(q.from.id), name: q.from.first_name || q.from.username || '' } : null;
+        const out = await platform.dispatch({ platform: 'telegram', room, private: m.chat.type === 'private', adult: adultChat(m.chat), roomName: m.chat.title || '', user, prefix: '/', reply: async () => reply, isAdmin: () => isAdmin(m.chat, m.from.id) }, r[1], r[3] || '');
         if (out) await send(m.chat, out.text, out.html, m.message_id);
     }
     async function handle(updates) {
@@ -140,8 +149,10 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
                 if (group(c)) hook(!now2 || now2.status === 'left' || now2.status === 'kicked' ? 'gone' : adultChat(c) ? 'hide' : 'seen', adultChat(c) || !now2 || now2.status === 'left' || now2.status === 'kicked' ? String(c.id) : c);
                 continue;
             }
+            if (u.edited_message) { await screen(u.edited_message, true).catch(e => log('Telegram: AutoMod:', e.message)); continue; }
             if (!u.message) continue;
             track(u.message);
+            if (await screen(u.message).catch(e => { log('Telegram: AutoMod:', e.message); return false; })) continue;
             if (adult && u.message.chat && adult.tgChatOk(u.message.chat)) {
                 const who = [u.message.from].concat(Array.isArray(u.message.new_chat_members) ? u.message.new_chat_members : []).filter(Boolean);
                 for (const p of who) await adult.tgSeen(u.message.chat, p).catch(e => log('Telegram: Mitglied:', e.message));
@@ -153,7 +164,7 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
     async function loop() {
         while (!stopped) {
             try {
-                const ups = await call('getUpdates', { offset: offset || undefined, timeout: 30, allowed_updates: ['message', 'chat_join_request', 'chat_member', 'my_chat_member'] }, { timeout: 45000 });
+                const ups = await call('getUpdates', { offset: offset || undefined, timeout: 30, allowed_updates: ['message', 'edited_message', 'chat_join_request', 'chat_member', 'my_chat_member'] }, { timeout: 45000 });
                 st.connected = true; st.lastError = ''; st.lastPoll = clock(); backoff = 1000;
                 await handle(ups || []);
             } catch (e) {
@@ -220,7 +231,34 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
         if (!l.ok) return { ok: false, error: l.error };
         try { await fn(l.chat); return { ok: true }; } catch (e) { return { ok: false, error: e.message }; }
     }
+    /** Moderation: nur Aufrufe der Bot-API; wer was darf, entscheidet moderation.js */
+    const rightsOf = m => ({ admin: !!m && (m.status === 'creator' || m.status === 'administrator'), creator: !!m && m.status === 'creator', delete: !!(m && (m.status === 'creator' || m.can_delete_messages)), restrict: !!(m && (m.status === 'creator' || m.can_restrict_members)) });
+    const OFF = ['can_send_messages', 'can_send_audios', 'can_send_documents', 'can_send_photos', 'can_send_videos', 'can_send_video_notes', 'can_send_voice_notes', 'can_send_polls', 'can_send_other_messages', 'can_add_web_page_previews'];
+    const who = (chat, uid) => ({ chat_id: chat.id, user_id: Number(uid) });
+    const mod = {
+        async ready(ref) { const l = await lookup(ref); return l.ok ? { ok: true, room: l.chat } : { ok: false, error: l.error }; },
+        async member(chat, uid) {
+            const m = await call('getChatMember', who(chat, uid));
+            return Object.assign(rightsOf(m), { bot: Number(uid) === botId, name: (m.user && (m.user.first_name || m.user.username)) || '' });
+        },
+        async self(chat) { return rightsOf(await call('getChatMember', who(chat, botId))); },
+        botId: () => String(botId),
+        async admins(chat) { return (await call('getChatAdministrators', { chat_id: chat.id }) || []).map(m => ({ id: String(m.user.id), name: m.user.first_name || m.user.username || '', username: m.user.username || '', role: m.status === 'creator' ? 'Ersteller' : m.custom_title || 'Admin', bot: !!m.user.is_bot })); },
+        mute(chat, uid, ms) {
+            if (chat.type !== 'supergroup') throw new Error('Stummschalten geht nur in Supergruppen.');
+            return call('restrictChatMember', Object.assign(who(chat, uid), { permissions: Object.fromEntries(OFF.map(k => [k, false])), use_independent_chat_permissions: true, until_date: Math.floor((clock() + ms) / 1000) }));
+        },
+        unmute(chat, uid) {
+            if (chat.type !== 'supergroup') throw new Error('Stummschalten geht nur in Supergruppen.');
+            return call('restrictChatMember', Object.assign(who(chat, uid), { permissions: chat.permissions || Object.fromEntries(OFF.map(k => [k, true])), use_independent_chat_permissions: true }));
+        },
+        async kick(chat, uid) { await call('banChatMember', who(chat, uid)); await call('unbanChatMember', Object.assign(who(chat, uid), { only_if_banned: true })); },
+        ban: (chat, uid) => call('banChatMember', who(chat, uid)),
+        unban: (chat, uid) => call('unbanChatMember', Object.assign(who(chat, uid), { only_if_banned: true })),
+        remove: (chat, msgId) => call('deleteMessage', { chat_id: chat.id, message_id: msgId }),
+    };
     const admin = {
+        mod,
         bind(h) { hooks = h || {}; },
         /** frischer Stand einer Gruppe oder null (dann nicht anzeigen) */
         async info(ref) {

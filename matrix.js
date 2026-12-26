@@ -120,6 +120,15 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
             return Number.isFinite(lv) && lv >= 50;
         } catch (e) { return false; }
     }
+    /** AutoMod und „zuletzt gesehen“; true = gelöscht. Nichts vom Inhalt wird gespeichert. */
+    async function screen(roomId, ev) {
+        if (!hooks.message || ev.sender === me || !ev.sender || (ev.origin_server_ts && clock() - ev.origin_server_ts > MAX_AGE)) return false;
+        let c = ev.content || {};
+        const edited = !!(c['m.relates_to'] && c['m.relates_to'].rel_type === 'm.replace');
+        if (edited && c['m.new_content']) c = c['m.new_content'];
+        const links = [...String(c.formatted_body || '').matchAll(/href\s*=\s*["']([^"']+)["']/gi)].map(x => x[1]).filter(u => /^https?:/i.test(u) && !/^https:\/\/matrix\.to\//i.test(u));
+        return !!(await hooks.message(roomId, { id: ev.event_id, edited, user: { id: ev.sender, name: String(ev.sender).replace(/^@/, '').split(':')[0] }, text: String(c.body || ''), links }));
+    }
     async function onMessage(roomId, ev) {
         const c = ev.content || {};
         if (ev.sender === me || !ev.sender || ev.type !== 'm.room.message') return;
@@ -130,7 +139,13 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
         if (!m || !platform.knows(roomKey(roomId), m[1])) return;
         if (!(await vet(roomId)).ok) return;   // 🔞 / verschlüsselt / Webseite: bevor irgendetwas berechnet wird
         const user = { id: ev.sender, name: String(ev.sender).replace(/^@/, '').split(':')[0] };
-        const out = await platform.dispatch({ platform: 'matrix', room: roomKey(roomId), user, prefix: '!', isAdmin: () => isAdmin(roomId, ev.sender) }, m[1], m[2] || '');
+        const parent = c['m.relates_to'] && c['m.relates_to']['m.in_reply_to'] && c['m.relates_to']['m.in_reply_to'].event_id;
+        const reply = async () => {
+            if (!parent) return null;
+            const e = await hs('GET', '/rooms/' + rid(roomId) + '/event/' + encodeURIComponent(parent));
+            return e && e.sender ? { id: e.sender, name: String(e.sender).replace(/^@/, '').split(':')[0] } : null;
+        };
+        const out = await platform.dispatch({ platform: 'matrix', room: roomKey(roomId), user, prefix: '!', reply, isAdmin: () => isAdmin(roomId, ev.sender) }, m[1], m[2] || '');
         if (out) await send(roomId, out);
     }
 
@@ -186,7 +201,7 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
                 if (e.type !== 'm.room.message') continue;
                 hook('seen', id);
                 if (active >= 8) { log('GhostChat: zu viele Befehle gleichzeitig – übersprungen'); continue; }
-                active++; onMessage(id, e).catch(er => log('GhostChat: Befehl:', er.message)).finally(() => { active--; });
+                active++; screen(id, e).then(gone => (gone ? null : onMessage(id, e))).catch(er => log('GhostChat: Befehl:', er.message)).finally(() => { active--; });
             }
         }
         st.rooms = joined.size;
@@ -234,7 +249,42 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
         try { await fn(); return { ok: true }; } catch (e) { return { ok: false, error: e.message }; }
     }
     const put = (roomId, type, content) => hs('PUT', '/rooms/' + rid(roomId) + '/send/' + type + '/' + crypto.randomUUID(), content);
+    /** Machtstufen live aus dem ganzen Zustand; Ersteller ab Raumversion 12 stehen über allen */
+    async function levels(roomId) {
+        const all = await hs('GET', '/rooms/' + rid(roomId) + '/state');
+        if (!Array.isArray(all)) throw new Error('Raum-Zustand nicht lesbar.');
+        const get = t => all.find(e => e && e.type === t && e.state_key === '');
+        const ce = get('m.room.create'), cc = (ce && ce.content) || {}, p = Object.assign({}, (get('m.room.power_levels') || {}).content);
+        const creators = ce && String(cc.room_version || '') === '12' ? [ce.sender].concat(Array.isArray(cc.additional_creators) ? cc.additional_creators : []) : [];
+        const num = (v, d) => (v === undefined || !Number.isFinite(Number(v)) ? d : Number(v));
+        const users = p.users && typeof p.users === 'object' ? p.users : {};
+        const of = u => (creators.includes(u) ? Infinity : num(Object.prototype.hasOwnProperty.call(users, u) ? users[u] : undefined, num(p.users_default, 0)));
+        const events = p.events && typeof p.events === 'object' ? p.events : {};
+        return { p, users, of, need: { kick: num(p.kick, 50), ban: num(p.ban, 50), delete: num(p.redact, 50), mute: num(events['m.room.power_levels'], num(p.state_default, 50)), send: num(events['m.room.message'], num(p.events_default, 0)) } };
+    }
+    async function setLevel(roomId, uid, level) {
+        const l = await levels(roomId), users = Object.assign({}, l.users), prev = Object.prototype.hasOwnProperty.call(users, uid) ? users[uid] : null;
+        if (level === null) delete users[uid]; else users[uid] = level;
+        await hs('PUT', '/rooms/' + rid(roomId) + '/state/m.room.power_levels/', Object.assign({}, l.p, { users }));
+        return prev;
+    }
+    const post = (roomId, what, uid, reason) => hs('POST', '/rooms/' + rid(roomId) + '/' + what, Object.assign({ user_id: uid }, reason ? { reason } : {}));
+    const mod = {
+        async ready(roomId) {
+            if (!joined.has(roomId)) return { ok: false, error: 'Unbekannter Raum' };
+            const v = await vet(roomId, { fresh: true, leave: true });
+            return v.ok ? { ok: true, room: roomId } : { ok: false, error: v.reason === '🔞-Raum' ? 'Unbekannter Raum' : 'Nicht freigegeben (' + v.reason + ')' };
+        },
+        levels, setLevel,
+        botId: () => me,
+        async members(roomId) { const m = await hs('GET', '/rooms/' + rid(roomId) + '/joined_members'); return Object.entries((m && m.joined) || {}).map(([id, x]) => ({ id, name: String((x && x.display_name) || id.replace(/^@/, '').split(':')[0]).slice(0, 60) })); },
+        kick: (roomId, uid, reason) => post(roomId, 'kick', uid, reason),
+        ban: (roomId, uid, reason) => post(roomId, 'ban', uid, reason),
+        unban: (roomId, uid) => post(roomId, 'unban', uid),
+        remove: (roomId, eventId) => hs('PUT', '/rooms/' + rid(roomId) + '/redact/' + encodeURIComponent(eventId) + '/' + crypto.randomUUID(), { reason: 'AutoMod' }),
+    };
     const admin = {
+        mod,
         bind(h) { hooks = h || {}; },
         /** nur geprüfte Räume (vet, kurz gemerkt) */
         async list() {
