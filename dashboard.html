@@ -502,7 +502,7 @@ function platCard() {
         const names = { discord: 'Discord', matrix: 'GhostChat (Matrix)', telegram: 'Telegram' }, ico = { verbunden: '🟢', getrennt: '🟡', aus: '⚪' };
         fill('#svPlat', '<h2>🌐 Plattformen</h2><table>' + Object.keys(names).filter(k => p[k]).map(k => '<tr><td>' + names[k] + '</td><td>' + (ico[p[k].state] || '') + ' <b>' + esc(p[k].state) + '</b>'
             + (p[k].detail ? '<div class="hint">' + esc(p[k].detail) + '</div>' : '') + (p[k].error && p[k].state === 'getrennt' ? '<div class="hint">⚠ ' + esc(p[k].error) + '</div>' : '') + '</td></tr>').join('') + '</table>'
-            + '<p class="hint">Derselbe Bot auf drei Plattformen. GhostChat und Telegram schaltet der Server-Betreiber über Umgebungsvariablen ein; 🔞 gibt es dort nicht.</p>');
+            + '<p class="hint">Derselbe Bot auf drei Plattformen. GhostChat und Telegram schaltet der Server-Betreiber über Umgebungsvariablen ein.</p>');
     }).catch(() => fill('#svPlat', '<h2>🌐 Plattformen</h2><p class="muted">Stand nicht abrufbar.</p>'));
 }
 
