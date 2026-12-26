@@ -134,7 +134,7 @@ function create(core) {
         },
         callback: (id, q) => com.callback(plat + ':' + id, q),
         reaction: (id, r) => com.reaction(plat + ':' + id, r),
-        unreact: (id, event) => com.unreact(plat + ':' + id, event),
+        unreact: (id, event, by) => com.unreact(plat + ':' + id, event, by),
         online: () => mod.online(),
         /** die Webseite lehnt die Gruppe ab: Gemerktes sofort weg */
         refused(id) { const key = plat + ':' + id; if (plat === 'telegram') delete data.chats[id]; delete data.seen[key]; mod.unsee(key); com.purge(key); cache.delete(key); save(); },
@@ -184,7 +184,7 @@ function create(core) {
     const mod = moderation.create({ platform, data: () => data, save, flush, now, log, homeId, active, roomCfg, roomW, batchMs: core.batchMs, blocked: plat => plat === 'telegram' && adultBroken,
         adapters: plat => (plat === 'telegram' ? tg() : mx()) });
     const com = community.create({ platform, data: () => data, save, flush, now, log, homeId, active, roomCfg, roomW, sources: core.sources || {},
-        adapters: plat => (plat === 'telegram' ? tg() : mx()), deliver: (key, c) => deliver(key, c), redrawMs: core.redrawMs,
+        adapters: plat => (plat === 'telegram' ? tg() : mx()), deliver: (key, c) => deliver(key, c), redrawMs: core.redrawMs, drawWaitMs: core.drawWaitMs,
         ref: key => { const t = split(key); return t.plat === 'telegram' ? (adultBroken ? null : data.chats[t.id]) : t.id; } });
     if (tg()) tg().bind(hooks('telegram'));
     if (mx()) mx().bind(hooks('matrix'));

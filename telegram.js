@@ -70,6 +70,7 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
         return remember(chat, m.date && clock() - m.date * 1000 > MAX_AGE ? [] : neu.map(u => ({ id: String(u.id), name: u.first_name || u.username || 'neu' })));
     }
     async function call(method, params, o = {}) {
+        if (o.before) o.before();
         let r;
         try { r = await f(api + '/bot' + token + '/' + method, { method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json', 'User-Agent': 'ghostnode-bot' }, body: JSON.stringify(params || {}), signal: AbortSignal.timeout(o.timeout || 15000) }); }
         catch (e) { throw Object.assign(new Error('Telegram ' + method + ': ' + hide(e && e.message || 'Netzwerkfehler').slice(0, 120)), { unclear: true }); }   // ohne Antwort: vielleicht doch angekommen
@@ -109,15 +110,16 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
         await leave(v);
         return v;
     }
-    async function send(chat, text, html, replyTo, strict) {   // strict: „unklar, ob angekommen“ wird geworfen statt nur gemeldet
+    async function send(chat, text, html, replyTo, strict, still) {   // still(): '' oder Grund, es doch nicht zu senden (direkt vor jedem Versuch)
         const v = await chatOk(chat);
         if (!v.ok) { log('Telegram: nicht gesendet (' + v.reason + ')'); return false; }
         // Telegram zählt die Länge nach dem Auswerten der Auszeichnung (1–4096): maskiertes HTML darf länger sein und wird nie abgeschnitten
         const p = Object.assign({ chat_id: chat.id, link_preview_options: { is_disabled: true } }, text.length > 4096 ? { text: text.slice(0, 4096) } : { text: html, parse_mode: 'HTML' });
         if (replyTo && chat.type !== 'private') p.reply_parameters = { message_id: replyTo, allow_sending_without_reply: true };
-        try { await call('sendMessage', p); return true; }
+        const before = body => () => { const why = still && still(); if (why) { body.text = text = why; delete body.parse_mode; } };
+        try { await call('sendMessage', p, { before: before(p) }); return true; }
         catch (e) {
-            if (/can't parse|entities/i.test(e.message)) { try { await call('sendMessage', { chat_id: chat.id, text: text.slice(0, 4000) }); return true; } catch (x) { e = x; } }
+            if (/can't parse|entities/i.test(e.message)) { const plain = { chat_id: chat.id, text: text.slice(0, 4000) }; try { await call('sendMessage', plain, { before: before(plain) }); return true; } catch (x) { e = x; } }
             log('Telegram: Senden fehlgeschlagen:', e.message);
             if (strict && e.unclear) throw e;
             return false;
@@ -146,9 +148,12 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
         if (r[2] && botName && r[2].toLowerCase() !== botName.toLowerCase()) return;   // gilt einem anderen Bot
         const room = 'telegram:' + m.chat.id;
         if (adult && adult.tgKnows(r[1])) {   // 🔞 *** / Ampel / Safeword: nur über adult.js
-            if (!(await chatOk(m.chat)).ok) return;
-            const res = await adult.tgRun(r[1], r[3] || '', { chat: m.chat, user: String(m.from.id), userName: String(m.from.username || '') });
-            if (res) { const o = render(res); await send(m.chat, o.text, o.html, m.message_id); }
+            // Schutz (rot/aus) wirkt sofort beim Eintreffen; alles andere merkt sich den Stand, bevor auf die Gruppen-Freigabe gewartet wird
+            const off = r[1].toLowerCase() === 'ampel' && /^(rot|aus)$/i.test(String(r[3] || '').trim());
+            const since = !off && adult.watch ? adult.watch('', 't:' + m.from.id) : null;
+            if (!off && !(await chatOk(m.chat)).ok) return;
+            const res = await adult.tgRun(r[1], r[3] || '', { chat: m.chat, user: String(m.from.id), userName: String(m.from.username || ''), since });
+            if (res) { const o = render(res); await send(m.chat, o.text, o.html, m.message_id, false, res.still); }
             return;
         }
         if (!platform.knows(room, r[1])) return;
@@ -175,6 +180,23 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
     function urgent(m) {
         const r = adult && adult.tgKnows && typeof m.text === 'string' && /^\/([A-Za-z0-9_]{1,32})(?:@([A-Za-z0-9_]{3,64}))?(?:\s|$)/.exec(m.text.trim());
         return !!r && adult.tgKnows(r[1]) && !(r[2] && botName && r[2].toLowerCase() !== botName.toLowerCase());
+    }
+    /* Eil-Befehle, die etwas freigeben oder holen (/nsfw, /ampel gruen), sind begrenzt: höchstens 8 zugleich, je Person eines.
+     * Kein Nachholen (ein späteres Ausführen könnte ein inzwischen gesetztes Rot aufheben). Safeword und Ampel rot/gelb/aus nie begrenzt. */
+    const HEAVY = /^\/(?:nsfw(?:@\S+)?(?:\s|$)|ampel(?:@\S+)?\s+(?:gruen|grün)\s*$)/i, MAX_HEAVY = 8, running18 = new Set(), told = new Map();
+    async function heavy(m) {
+        const who = String(m.from.id);
+        if (running18.has(who)) return;
+        if (running18.size >= MAX_HEAVY) {
+            const k = m.chat.id + ':' + who;
+            if (told.get(k) > clock() - 10000 || !(m.chat.type === 'private' || adult.tgChatOk(m.chat))) return;
+            if (told.size > 5000) told.clear();
+            told.set(k, clock());
+            const t = '⏳ Gerade viel los – bitte gleich noch einmal.';
+            return send(m.chat, t, t, m.message_id);
+        }
+        running18.add(who);
+        try { await onMessage(m); } finally { running18.delete(who); }
     }
     // 18+-Schutz (Beitrittsanfragen, Mitglieder): eigene Reihe je Chat, nie verworfen und nie hinter Befehlen oder AutoMod
     const guards = new Map();
@@ -235,7 +257,7 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
             if (adult && m.chat && adult.tgChatOk(m.chat)) waits.push(protect(id, () => adultSeen(m)));
             const safe = eil && m.from && !m.from.is_bot && /^\/safeword(?:@|\s|$)/i.test(m.text.trim());
             if (safe) waits.push(safeword(m).catch(e => log('Telegram: Safeword:', e.message)));
-            else if (eil) waits.push(onMessage(m).catch(e => log('Telegram: Befehl:', e.message)));
+            else if (eil) waits.push((m.from && HEAVY.test(m.text.trim()) ? heavy(m) : onMessage(m)).catch(e => log('Telegram: Befehl:', e.message)));
             // Eil-Befehle laufen zusätzlich durch die normale Reihe (AutoMod, Flut) – sie sind keine Umgehung
             waits.push(queue(id, async () => {
                 await track(m).catch(e => log('Telegram: Verwaltung:', e.message));

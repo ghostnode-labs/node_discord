@@ -89,6 +89,8 @@ function create(core) {
         if (plat === 'matrix' && r.id) await a.react(core.ref(key), r.id, '🎉');
         return g;
     }
+    /** gemerkte Reaktions-Kennungen einer Person vergessen */
+    const forget = (g, uid) => { for (const [e, who] of Object.entries(g.reacts || {})) if (who === uid) delete g.reacts[e]; };
     function join(g, uid, name) {
         if (!g || g.done || now() >= g.end) return 'Dieses Gewinnspiel ist vorbei.';
         if (!core.active()) return 'Gerade pausiert.';
@@ -105,16 +107,29 @@ function create(core) {
             return ['leave', 'ban'].includes(await a.mod.membership(core.ref(key), uid));
         } catch (e) { return false; }
     }
+    const MAX_ASK = 100, drawing = new Set();   // Mitglieder-Abfragen je Ziehung begrenzt; je Gewinnspiel nur eine Ziehung zugleich
+    const RUNNING = 'Die Auslosung läuft gerade.';
     async function draw(g) {
-        g.done = true; g.round = (g.round || 0) + 1; g.endedAt = g.endedAt || now(); core.flush();   // erst merken, dann ziehen und melden: nie doppelt
+        if (drawing.has(g.id)) return;
+        drawing.add(g.id);
+        try { await drawOne(g); } finally { drawing.delete(g.id); }
+    }
+    async function drawOne(g) {
         const list = [];
+        let asked = 0, gone = 0, unchecked = 0;
         for (const id of order(g)) {
             if (list.length >= g.winners) break;
-            if (!g.drawn.includes(id) && g.entrants[id] && !(await left(g.key, id))) list.push(id);
+            if (g.drawn.includes(id) || !g.entrants[id]) continue;
+            if (asked < MAX_ASK) { asked++; if (await left(g.key, id)) { gone++; continue; } } else unchecked++;
+            if (g.entrants[id]) list.push(id);   // während der Abfrage ausgetreten/gelöscht → nicht ziehen
         }
+        if (!d().giveaways.includes(g)) return;   // inzwischen gelöscht
+        // erst jetzt als beendet merken (Absturz während der Prüfung: beim nächsten Start wird gezogen), dann melden: nie doppelt
+        g.done = true; g.round = (g.round || 0) + 1; g.endedAt = g.endedAt || now();
         g.drawn.push(...list); core.flush();
         const names = list.map(id => g.entrants[id]).filter(Boolean);
         await say(g.key, '🎁 **' + g.prize + '** – ' + (g.round > 1 ? 'neu gezogen' : 'Auslosung') + ': ' + (names.length ? names.join(', ') : 'niemand (keine weiteren Teilnehmenden)')
+            + (gone ? '\n' + gone + ' Gezogene übersprungen (nicht mehr im Raum).' : '') + (unchecked ? '\n' + unchecked + ' ohne Prüfung der Mitgliedschaft gezogen.' : '')
             + '\n' + Object.keys(g.entrants).length + ' dabei · Zufallszahl ' + g.seed + ' (Reihenfolge = SHA-256 aus „Zufallszahl|Kennung“)');
     }
     const byId = id => d().giveaways.find(g => g.id === String(id)) || bad('Gewinnspiel nicht gefunden.');
@@ -123,6 +138,7 @@ function create(core) {
         if (/^zur(ü|ue)ck$/i.test(t)) {
             const mine = open(c.room).filter(g => g.entrants[c.user.id]);
             for (const g of mine) delete g.entrants[c.user.id];
+            for (const g of open(c.room)) forget(g, c.user.id);
             if (mine.length) soon();
             return { content: mine.length ? 'Du bist nicht mehr dabei (' + mine.map(g => g.prize).join(', ') + ').' : 'Du warst bei keinem laufenden Gewinnspiel dabei.' };
         }
@@ -193,8 +209,9 @@ function create(core) {
         join(g, r.user.id, r.user.name);
         if (r.event && g.entrants[r.user.id]) { g.reacts = g.reacts || {}; g.reacts[r.event] = r.user.id; soon(); }
     }
-    function unreact(key, event) {
-        for (const g of open(key)) { const uid = g.reacts && g.reacts[event]; if (uid) { delete g.entrants[uid]; delete g.reacts[event]; soon(); } }
+    /** nur die Person selbst trägt sich durch Zurücknehmen aus – nicht, wer die Reaktion nur gelöscht hat (z. B. Moderation) */
+    function unreact(key, event, by) {
+        for (const g of open(key)) { const uid = g.reacts && g.reacts[event]; if (uid && String(uid) === String(by)) { delete g.entrants[uid]; delete g.reacts[event]; soon(); } }
     }
 
     // ---------------- Termine ----------------
@@ -266,14 +283,27 @@ function create(core) {
         if (gw.length !== x.giveaways.length || sg.length !== x.suggestions.length) { x.giveaways = gw; x.suggestions = sg; changed = true; }
         if (changed) save();
         if (!core.active()) { seen.clear(); return; }
-        for (const g of x.giveaways.filter(y => !y.done && y.end <= now())) if (d().giveaways.includes(g) && !g.done) await draw(g);
+        // Ziehungen nebeneinander; dauert eine Prüfung lange, läuft sie weiter, ohne den Takt aufzuhalten
+        const draws = x.giveaways.filter(y => !y.done && y.end <= now()).map(g => draw(g).catch(e => log('Gewinnspiel:', e.message)));
+        if (draws.length) await Promise.race([Promise.all(draws), new Promise(r => { const t = setTimeout(r, core.drawWaitMs === undefined ? 2000 : core.drawWaitMs); if (t.unref) t.unref(); })]);
         if (now() - lastEvents >= 5 * 60000) { lastEvents = now(); await events(); }
         if (now() - lastFeeds >= 10 * 60000) { lastFeeds = now(); await feeds(); }
     }
     function purge(key) { const x = d(); delete x.xp[key]; delete x.marks[key]; x.giveaways = x.giveaways.filter(g => g.key !== key); x.suggestions = x.suggestions.filter(s => s.key !== key); }
     function move(from, to) {
         const x = d();
-        for (const k of ['xp', 'marks']) if (x[k][from]) { x[k][to] = x[k][from]; delete x[k][from]; }
+        if (from === to) return;
+        // zusammenführen: unter der neuen ID kann schon etwas gesammelt sein
+        if (x.xp[from]) {
+            const t = x.xp[to] = x.xp[to] || {};
+            for (const [id, u] of Object.entries(x.xp[from])) { const v = t[id]; t[id] = v ? Object.assign({}, u, v, { xp: u.xp + v.xp, msgs: (u.msgs || 0) + (v.msgs || 0), last: Math.max(u.last || 0, v.last || 0) }) : u; }
+            delete x.xp[from];
+        }
+        if (x.marks[from]) {
+            const a = x.marks[from], b = x.marks[to] || {};
+            for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) b[k] = Object.assign({}, a[k], b[k]);
+            x.marks[to] = b; delete x.marks[from];
+        }
         for (const l of [x.giveaways, x.suggestions]) for (const e of l) if (e.key === from) e.key = to;
     }
     /** meinedaten: was über die Person hier gespeichert ist; erase löscht Punkte, Teilnahmen (laufend und beendet), Vorschläge und Stimmen */
@@ -283,7 +313,8 @@ function create(core) {
         const out = { xp: u ? u.xp : 0, level: u ? levelOf(u.xp).level : 0, has: !!u, giveaways: gws.length, suggestions: own.map(s => ({ n: s.n, text: s.text })), votes: voted };
         if (erase) {
             if (u) delete x.xp[key][uid];
-            for (const g of gws) { delete g.entrants[uid]; g.drawn = g.drawn.filter(i => i !== uid); for (const [e, who] of Object.entries(g.reacts || {})) if (who === uid) delete g.reacts[e]; }
+            for (const g of gws) { delete g.entrants[uid]; g.drawn = g.drawn.filter(i => i !== uid); }
+            for (const g of x.giveaways) if (g.key === key) forget(g, uid);   // gemerkte Reaktionen auch dort, wo die Teilnahme schon weg ist
             x.suggestions = x.suggestions.filter(s => !own.includes(s));
             for (const s of x.suggestions) if (s.key === key) { s.up = s.up.filter(i => i !== uid); s.down = s.down.filter(i => i !== uid); }
             save();
@@ -304,8 +335,8 @@ function create(core) {
         },
         giveaways(key) { return { giveaways: d().giveaways.filter(g => g.key === key).map(gwView).reverse() }; },
         async gw_start(key, b) { await start(key, b); return OPS.giveaways(key); },
-        async gw_end(key, b) { const g = byId(b.id); if (g.key !== key || g.done) bad('Schon beendet.'); g.end = now(); await draw(g); return OPS.giveaways(key); },
-        async gw_redraw(key, b) { const g = byId(b.id); if (g.key !== key || !g.done) bad('Erst nach dem Ende.'); if (order(g).every(id => g.drawn.includes(id))) bad('Alle Teilnehmenden wurden schon gezogen.'); await draw(g); return OPS.giveaways(key); },
+        async gw_end(key, b) { const g = byId(b.id); if (g.key !== key || g.done) bad('Schon beendet.'); if (drawing.has(g.id)) bad(RUNNING); g.end = now(); await draw(g); return OPS.giveaways(key); },
+        async gw_redraw(key, b) { const g = byId(b.id); if (drawing.has(g.id)) bad(RUNNING); if (g.key !== key || !g.done) bad('Erst nach dem Ende.'); if (order(g).every(id => g.drawn.includes(id))) bad('Alle Teilnehmenden wurden schon gezogen.'); await draw(g); return OPS.giveaways(key); },
         gw_delete(key, b) { const g = byId(b.id); if (g.key !== key) bad('Gewinnspiel nicht gefunden.'); d().giveaways.splice(d().giveaways.indexOf(g), 1); save(); return OPS.giveaways(key); },
         extras(key) { const c = cfg(key); return { fun: c.fun, suggest: c.suggest, suggestions: d().suggestions.filter(s => s.key === key).map(s => ({ id: s.id, n: s.n, name: s.name, text: s.text, state: s.state, up: s.up.length, down: s.down.length, at: s.at })).reverse() }; },
         extras_set(key, b) { setCfg(key, { fun: !!b.fun, suggest: !!b.suggest }); return OPS.extras(key); },

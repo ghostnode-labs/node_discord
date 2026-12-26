@@ -33,6 +33,7 @@ function world(o = {}) {
     const sent = [], tcalls = [];
     const fetchFn = async (url, opt) => {
         const method = url.split('/').pop(), body = opt.body ? JSON.parse(opt.body) : {}; tcalls.push([method, body]);
+        if (method === 'sendMessage' && o.flood) { const f = o.flood; o.flood = null; await f(); return resp(429, { ok: false, error_code: 429, parameters: { retry_after: 1 } }); }
         if (method === 'sendMessage') { sent.push(body); return resp(200, { ok: true, result: { message_id: 1 } }); }
         if (method === 'getMe') return resp(200, { ok: true, result: { username: 'GhostBot' } });
         if (method === 'getUpdates') { bot.stop(); return resp(200, { ok: true, result: [] }); }
@@ -187,4 +188,78 @@ test('Telegram: Befehlsliste – 🔞 nur im Bereich der freigegebenen Gruppe, n
     const w2 = world({ adultChats: '' });
     await w2.bot.start();
     assert.ok(!w2.tcalls.some(c => c[0] === 'setMyCommands' && c[1].scope));
+});
+
+// ---------------- Wer gewartet hat, prüft neu ----------------
+const later = () => new Promise(r => setTimeout(r, 30));
+/** die Webseiten-Aktion „action“ hängt, bis go() gerufen wird */
+function hold(w, action) {
+    const real = w.site.call; let go; const gate = new Promise(r => { go = r; });
+    w.site.call = async (a, d) => { const res = await real(a, d); if (a === action) await gate; return res; };
+    return go;
+}
+let uid = 0;
+const upd = (text, from = V18) => ({ update_id: ++uid, message: { message_id: uid, date: 1e9, from: { id: from, first_name: 'X' }, chat: { id: GRP, type: 'supergroup', title: 'Ü18' }, text } });
+
+test('Telegram 🔞 S0: spätes /ampel gruen überschreibt weder rot noch aus noch Safeword', async () => {
+    for (const stop of ['/ampel rot', '/ampel aus', '/safeword', 'gelb-dann-rot']) {
+        const w = world(), go = hold(w, 'telegram.verify18');
+        const p = w.bot._t.handle([upd('/ampel gruen')]); await later();
+        const q = w.bot._t.handle([upd(stop === 'gelb-dann-rot' ? '/ampel rot' : stop)]); await later();
+        go(); await Promise.all([p, q]);
+        assert.ok(!w.sent.some(m => /Ampel gesetzt: .*Grün/i.test(m.text) || /🟢/.test(m.text)), stop);
+        const data = w.A._test.tgs();
+        assert.notStrictEqual(data.lights[V18], 'gruen', stop);
+    }
+});
+
+test('Telegram 🔞 S0: rot bleibt stehen, solange /ampel gruen noch geprüft wird', async () => {
+    const w = world(); await w.say('/ampel rot');
+    const go = hold(w, 'telegram.verify18');
+    const p = w.say('/ampel gruen'); await later();
+    assert.match(await w.A.tgCheck({ chat: { id: GRP, type: 'supergroup' }, user: V18 }) || '', /rot/);
+    go(); await p;
+});
+
+test('Telegram 🔞 S0: Safeword während das Senden wiederholt wird → kein Bild', async () => {
+    const o = {}, w = world(o);
+    o.flood = () => w.A.tgRun('safeword', '', { chat: { id: GRP, type: 'supergroup' }, user: String(V18) });
+    await w.say('/nsfw fox');
+    assert.strictEqual(w.sent.length, 1);
+    assert.strictEqual(imgSent(w.sent).length, 0);
+});
+
+test('Telegram 🔞 S0: Not-Aus während einer alten Zustands-Abfrage bleibt bestehen', async () => {
+    const w = world(), go = hold(w, 'nsfw_state');
+    const p = w.A.siteState(true); await later();
+    await w.A.sitePanic();
+    go(); await p;
+    assert.strictEqual((await w.A.siteState()).on, false);
+});
+
+test('Telegram 🔞 S0: Safeword während der Beitrittsprüfung → abgelehnt', async () => {
+    const w = world(); const done = [];
+    w.A.tgBind({ approve: async () => done.push('ja'), decline: async () => done.push('nein'), remove: async () => {}, dm: async () => {}, isAdmin: async () => false });
+    const real = w.site.call; let go; const gate = new Promise(r => { go = r; });
+    w.site.call = async (a, d) => { if (a === 'telegram.join18') { await gate; return { approve: true }; } return real(a, d); };
+    const p = w.A.tgJoinRequest({ chat: { id: GRP, type: 'supergroup' }, from: { id: V18 } }); await later();
+    await w.A.tgRun('safeword', '', { chat: { id: GRP, type: 'supergroup' }, user: String(V18) });
+    go(); await p;
+    assert.deepStrictEqual(done, ['nein']);
+});
+
+test('Telegram 🔞 S5: höchstens 8 gleichzeitig, je Person eines; safeword, rot und gelb nie begrenzt', async () => {
+    const w = world();
+    const users = Array.from({ length: 20 }, (_, i) => 5000 + i);
+    for (const u of users) w.web.links[u] = { v: true };
+    let active = 0, max = 0, images = 0;
+    const real = w.site.call; let go; const gate = new Promise(r => { go = r; });
+    w.site.call = async (a, d) => { if (a !== 'img_random') return real(a, d); images++; max = Math.max(max, ++active); await gate; active--; return real(a, d); };
+    const p = w.bot._t.handle(users.flatMap(u => [upd('/nsfw fox', u), upd('/nsfw cat', u)])); await later();
+    const q = w.bot._t.handle(users.slice(0, 12).map(u => upd('/ampel rot', u)).concat(upd('/safeword', users[19]))); await later();
+    const data = w.A._test.tgs();
+    assert.strictEqual(users.slice(0, 12).filter(u => data.lights[u] === 'rot').length, 12);
+    assert.ok(data.safe[users[19]]);
+    go(); await Promise.all([p, q]);
+    assert.strictEqual(max, 8); assert.strictEqual(images, 8);
 });

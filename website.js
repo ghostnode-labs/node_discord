@@ -143,6 +143,10 @@ function create(core) {
         return out;
     }
 
+    /** 18+-Antwort mit Prüfung „direkt vor dem Senden“ (bot.js fragt data.still() ab) */
+    const gated = (data, still) => still ? Object.defineProperty(data, 'still', { value: still, configurable: true }) : data;
+    const gateFor = (gid, uid) => { const A = adult(); return A && A.sendGate ? A.sendGate(gid, uid) : null; };
+
     // ---------------- Befehle ----------------
     const H = {
         async countdown(it) {
@@ -214,11 +218,12 @@ function create(core) {
         },
         async nsfw(it, o) {
             if (off(it.guild_id, 'nsfw')) return eph('Dieser Befehl ist auf diesem Server ausgeschaltet.');
+            const still = gateFor(it.guild_id, userOf(it).id);
             const why = await adult().check(it.guild_id, { channel: it.channel_id, chHint: it.channel, user: userOf(it).id });
             if (why) return eph(why);
             const w = W(it.guild_id), prov = NSFW.includes(o.quelle) ? o.quelle : (NSFW.includes(w.nsfw_default) ? w.nsfw_default : 'e621');
             const rating = ['questionable', 'explicit'].includes(o.inhalt) ? o.inhalt : 'nsfw';
-            return imageMessage(it.guild_id, it, prov, String(o.tags || '').trim().slice(0, 200), rating, 'nsfw');
+            return gated(await imageMessage(it.guild_id, it, prov, String(o.tags || '').trim().slice(0, 200), rating, 'nsfw'), still);
         },
     };
     const EPH = new Set();
@@ -281,8 +286,9 @@ function create(core) {
             const [, prov, r, tags = ''] = cid.split('|');
             const rating = C2R[r] || 'safe';
             if (!SRC[prov]) return { type: 4, data: eph('Unbekannte Quelle.') };
+            const still = rating !== 'safe' ? gateFor(gid, u.id) : null;
             if (rating !== 'safe') { const why = await adult().check(gid, { channel: it.channel_id, chHint: it.channel, user: u.id }); if (why) return { type: 4, data: eph(why) }; }
-            return { type: 4, data: await imageMessage(gid, it, prov, tags, rating, rating === 'safe' ? 'bild' : 'nsfw') };
+            return { type: 4, data: gated(await imageMessage(gid, it, prov, tags, rating, rating === 'safe' ? 'bild' : 'nsfw'), still) };
         }
         const m = /^rp:(\w{1,20}):(\d{15,22})$/.exec(cid);
         if (!m || !gid) return { type: 4, data: eph('Unbekannter Knopf.') };
@@ -328,10 +334,13 @@ function create(core) {
                         a.seen = [...new Set([...items.map(x => x.id), ...seen])].slice(0, 300);
                     } else {
                         const n18 = a.rating !== 'safe';
+                        const still = n18 ? gateFor(gid) : null;
                         if (n18) { const why = await adult().check(gid, { channel: a.channel }); if (why) { a.paused = true; throw new Error(why.replace(/^🔞 /, '') + ' – 18+-Auto-Post pausiert.'); } }
                         const r = await siteCall('img_random', { provider: a.provider, q: a.q || '', rating: a.rating, exclude: (a.seen || []).slice(0, 150), note: a.note || '' });
                         if (!r || !r.payload) throw new Error('Nichts gefunden.');
-                        const m = await rest('POST', '/channels/' + a.channel + '/messages', sanitize(r.payload, false));
+                        const late = still && still();   // Not-Aus oder 18+ aus, während das Bild geholt wurde
+                        if (late) { a.paused = true; throw new Error(late.replace(/^(🔞|⏸) /, '') + ' – 18+-Auto-Post pausiert.'); }
+                        const m = await rest('POST', '/channels/' + a.channel + '/messages', gated(sanitize(r.payload, false), still));
                         if (n18) adult().remember(gid, a.channel, m && m.id);
                         a.seen = [String(r.key || ''), ...(a.seen || [])].filter(Boolean).slice(0, 300); sent++;
                     }
@@ -580,6 +589,7 @@ function create(core) {
             },
             async autopost_save({ w, b, s, who }) {
                 const l = aposts(w.gid), kind = b.kind === 'rss' ? 'rss' : b.kind === 'social' ? 'social' : 'images';
+                const since = adult().watch ? adult().watch(w.gid, '') : null;
                 const ch = await needCh(w, b.channel, P.SEND | P.EMBED);
                 const aid = String(b.id || '').replace(/\W/g, '').slice(0, 20), old = l.find(x => x.id === aid);
                 const a = { id: old ? old.id : crypto.randomBytes(4).toString('hex'), name: String(b.name || '').trim().slice(0, 80), kind, channel: ch.id, interval: Math.max(kind === 'social' ? 10 : 30, Math.min(10080, Math.round(Number(b.interval)) || 240)),
@@ -622,6 +632,7 @@ function create(core) {
                     if (!a.name) a.name = SRC[a.provider] + (a.q ? ': ' + a.q : '');
                     if (old && old.kind === 'images') a.seen = old.seen || [];
                 }
+                if (since && since.stopped() && a.rating && a.rating !== 'safe') a.paused = true;   // Not-Aus während des Speicherns
                 a.next_at = b.now ? 0 : now() + a.interval * 60000;
                 if (old) l[l.indexOf(old)] = a; else { if (l.length >= 30) bad('Maximal 30 Auto-Posts.'); l.push(a); }
                 store.save(w.gid);
@@ -633,11 +644,13 @@ function create(core) {
                 const l = aposts(w.gid), a = l.find(x => x.id === String(b.id || ''));
                 if (!a) bad('Nicht gefunden.');
                 const op = String(b.op || ''), n18 = a.rating && a.rating !== 'safe';
+                const since = n18 && adult().watch ? adult().watch(w.gid, '') : null;
                 // Pausieren und Löschen geht immer (Abschalten braucht kein 18+-Recht); Fortsetzen/Jetzt bei 18+ nur mit Recht und offenem Tor
                 if (n18 && (op === 'now' || (op === 'toggle' && a.paused))) {
                     if (!(await adult().mayConfigure(s))) bad('🔞 Nur mit 18+-Recht.');
                     const why = await adult().check(w.gid, { channel: a.channel }); if (why) bad(why);
                 }
+                if (since && since.stopped() && (op === 'now' || (op === 'toggle' && a.paused))) bad('🛑 Während der Prüfung wurde 18+ abgeschaltet – bleibt pausiert.');
                 if (op === 'delete') l.splice(l.indexOf(a), 1);
                 else if (op === 'toggle') { a.paused = !a.paused; a.last_error = ''; }
                 else if (op === 'now') { a.next_at = 0; a.paused = false; }

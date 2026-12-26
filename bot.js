@@ -49,6 +49,8 @@ function discordErrDetail(j) {
 }
 const CLOCK = require('./zeit').uhr;   // gesicherte Zeit für Löschfristen (privacy.js)
 async function rest(method, route, body, tries = 0, extra) {
+    const halt = body && typeof body.still === 'function' && body.still();   // 🔞: vor jedem Versuch (auch nach Rate-Limit-Wartezeit)
+    if (halt) throw Object.assign(new Error(halt), { user: true, halted: true });
     const r = await fetch(CFG.api + route, { method, headers: Object.assign({ Authorization: 'Bot ' + CFG.token, 'Content-Type': 'application/json', 'User-Agent': 'DiscordBot (ghostnode, 1.0)' }, extra || {}),
         body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(15000) });
     if (r.headers && r.headers.get) CLOCK.note(r.headers.get('date'));
@@ -124,6 +126,8 @@ COMMANDS.push(...CK.COMMANDS); S.extend(CK.actions(S.helpers));
 COMMANDS.push(...SO.COMMANDS); S.extend(SO.actions(S.helpers));
 // 2.12: Server-Layouts (/layout, Dashboard-Reiter „🧱 Layout“): JSON-Layouts prüfen, Vorschau, anwenden mit Sicherung, rückgängig
 async function restForm(method, route, payload, files) {   // Antwort mit Dateianhang (multipart)
+    const halt = payload && typeof payload.still === 'function' && payload.still();
+    if (halt) throw Object.assign(new Error(halt), { user: true, halted: true });
     const fd = new FormData();
     fd.append('payload_json', JSON.stringify(payload));
     (files || []).forEach((f, i) => fd.append('files[' + i + ']', new Blob([f.data], { type: f.type || 'application/octet-stream' }), f.name));
@@ -245,11 +249,19 @@ async function answer(it, name, run, eph) {
     const cb = '/interactions/' + it.id + '/' + it.token + '/callback';
     const fix = d => Object.assign({ allowed_mentions: { parse: [] } }, d, eph && d.flags === undefined ? { flags: 64 } : {});
     const job = Promise.resolve().then(run).then(d => d, e => errData(name, e));
+    // 18+-Antworten bringen still() mit: direkt vor dem Senden noch einmal prüfen (Ampel, Safeword, Not-Aus)
+    const halted = d => d && typeof d.still === 'function' ? d.still() : '';
+    const note = why => ({ content: why, flags: 64, allowed_mentions: { parse: [] } });
+    const keep = (body, d) => d && d.still ? Object.defineProperty(body, 'still', { value: d.still }) : body;
     const quick = await Promise.race([job, new Promise(r => setTimeout(() => r(null), 1500))]);
-    if (quick) return rest('POST', cb, { type: 4, data: fix(quick) });
+    if (quick) { const why = halted(quick); return rest('POST', cb, why ? { type: 4, data: note(why) } : keep({ type: 4, data: fix(quick) }, quick)); }
     await rest('POST', cb, { type: 5, data: { flags: eph ? 64 : 0 } });
-    const d = fix(await job); delete d.flags;   // Sichtbarkeit steht nach dem Aufschieben fest
-    return rest('PATCH', '/webhooks/' + CFG.app + '/' + it.token + '/messages/@original', d);
+    const raw = await job, d = fix(raw); delete d.flags;   // Sichtbarkeit steht nach dem Aufschieben fest
+    const hook = '/webhooks/' + CFG.app + '/' + it.token, why = halted(raw);
+    if (!why) return rest('PATCH', hook + '/messages/@original', keep(d, raw));
+    if (eph) return rest('PATCH', hook + '/messages/@original', { content: why, embeds: [], components: [], allowed_mentions: { parse: [] } });
+    await rest('DELETE', hook + '/messages/@original').catch(() => {});   // nichts Persönliches öffentlich in den Kanal
+    return rest('POST', hook, note(why));
 }
 
 /** Antwort mit möglichem Dateianhang: sofort aufschieben (nur für dich sichtbar), dann nachreichen – run() liefert { data, files } */
@@ -257,7 +269,10 @@ async function answerFiles(it, name, run) {
     await rest('POST', '/interactions/' + it.id + '/' + it.token + '/callback', { type: 5, data: { flags: 64 } });
     let d;
     try { d = await run(); } catch (e) { d = { data: errData(name, e) }; }
+    const why = d && typeof d.still === 'function' ? d.still() : '';
+    if (why) d = { data: { content: why } };
     const data = Object.assign({ allowed_mentions: { parse: [] } }, d && d.data); delete data.flags;
+    if (d && d.still) Object.defineProperty(data, 'still', { value: d.still });
     const route = '/webhooks/' + CFG.app + '/' + it.token + '/messages/@original';
     const files = (d && Array.isArray(d.files)) ? d.files : [];
     if (files.length) return restForm('PATCH', route, Object.assign(data, { attachments: files.map((f, i) => ({ id: i, filename: f.name })) }), files);

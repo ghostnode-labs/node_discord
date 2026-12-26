@@ -14,12 +14,13 @@ const tg = 'telegram:-100', mx = 'matrix:!ok:x';
 
 function fakes(o = {}) {
     let t = 1_800_000_000_000, mid = 100;
-    const ctl = { gone: '' };
+    const ctl = { gone: '' }, hk = {};
     const clock = () => t, calls = [], mxSent = [], logs = [];
     const chats = { '-100': { id: -100, type: 'supergroup', title: 'Testgruppe' }, '-200': { id: -200, type: 'supergroup', title: 'Geheim', username: 'geheim' } };
     const src = { events: [], releases: [{ id: '1', name: 'v1', url: 'https://github.com/a/b/releases/1' }], fail: false };
     const tgFetch = async (u, init) => {
         const method = u.split('/').pop(), p = JSON.parse(init.body || '{}'); calls.push([method, p]);
+        if (hk.tg) { const r = await hk.tg(method, p); if (r) return r; }
         const ok = result => ({ ok: true, status: 200, json: async () => ({ ok: true, result }) });
         if (method === 'getChat') return ok(chats[p.chat_id]);
         if (method === 'getChatMember') return ok({ status: String(p.user_id) === ctl.gone ? 'left' : 'administrator', can_delete_messages: true, user: { id: p.user_id } });
@@ -37,7 +38,7 @@ function fakes(o = {}) {
         if (s) { mxSent.push([s[1], JSON.parse(init.body)]); return res(200, { event_id: '$s' + mxSent.length }); }
         return res(200, {});
     };
-    const site = { call: async () => ({ allowed: true }) };
+    const site = { call: async () => { if (hk.site) await hk.site(); return { allowed: true }; } };
     const PL = platform.create({ H: {}, WH: {}, now: clock, log: () => {} });
     const adult = { tgChatOk: c => c.username === 'geheim' || String(c.id) === '-200', tgKnows: () => false, tgSeen: async () => {} };
     const T = telegram.create({ cfg: { token: '123456:' + 'a'.repeat(35) }, fetchFn: tgFetch, site, platform: PL, adult, log: (...a) => logs.push(a.join(' ')), now: clock });
@@ -46,7 +47,7 @@ function fakes(o = {}) {
     M._t.setMe('@bot:x'); M._t.joined.add('!ok:x');
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gn-com-')), 'rooms.json');
     const env = { HOME_GUILD_ID: o.nohome ? '' : HOME, OWNER_ID: '700000000000000001' };
-    const again = () => rooms.create({ platform: PL, tg: T, mx: M, file, log: (...a) => logs.push(a.join(' ')), now: clock, env: () => env, botGuilds: () => [HOME], redrawMs: 20,
+    const again = () => rooms.create({ platform: PL, tg: T, mx: M, file, log: (...a) => logs.push(a.join(' ')), now: clock, env: () => env, botGuilds: () => [HOME], redrawMs: 20, drawWaitMs: 100,
         sources: { events: async () => { if (src.fail) throw new Error('weg'); return src.events; }, releases: async () => src.releases } });
     const R = again();
     const sent = () => calls.filter(c => c[0] === 'sendMessage').map(c => c[1].text);
@@ -55,7 +56,7 @@ function fakes(o = {}) {
     const mxSay = (sender, body) => sync([{ type: 'm.room.message', event_id: '$e' + (++mid), sender, origin_server_ts: t, content: { msgtype: 'm.text', body } }]);
     const press = async (from, data, chat = '-100') => { await T._t.handle([{ update_id: ++mid, callback_query: { id: 'c' + mid, data, from: { id: from, first_name: 'U' + from }, message: { message_id: 1, chat: chats[chat] } } }]); };
     const op = (name, key, b) => R.handle(Object.assign({ op: name, key }, b), 'Luna');
-    return { env, set gone(v) { ctl.gone = v; }, R, PL, T, M, again, calls, mxSent, logs, src, file, sent, say, sync, mxSay, press, op, step: ms => { t += ms; }, now: clock };
+    return { hk, env, set gone(v) { ctl.gone = v; }, R, PL, T, M, again, calls, mxSent, logs, src, file, sent, say, sync, mxSay, press, op, step: ms => { t += ms; }, now: clock };
 }
 const seen = async f => { await f.say(1, 'hallo'); };
 
@@ -262,4 +263,99 @@ test('Entwickler-Feeds: strenge Namen, Gesamtgrenze, eigenes Kontingent ohne die
     const DF = require('../devfeed').create({ rest: async () => ({}), log: () => {}, store: new (require('../store').Store)(fs.mkdtempSync(path.join(os.tmpdir(), 'gn-df-'))), env: () => ({}), fetch: async () => { n++; return { ok: false, status: 403, headers: { get: k => ({ 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '9999999999' })[k] || null }, json: async () => ({}) }; } });
     await assert.rejects(DF.releases('a/b')); await assert.rejects(DF.releases('a/c'), /Kontingent/); assert.strictEqual(n, 1);
     await assert.rejects(DF._test.gh('/repos/a/b/releases'), /GitHub-Kontingent|GitHub meldet/); assert.strictEqual(n, 2, 'Discord-Feeds fragen weiter');
+});
+
+// ---------------- Nachprüfung E3 ----------------
+const react = (f, user, id, target) => f.sync([{ type: 'm.reaction', event_id: id, sender: user, content: { 'm.relates_to': { rel_type: 'm.annotation', event_id: target, key: '🎉' } } }]);
+const redact = (f, user, id) => f.sync([{ type: 'm.room.redaction', event_id: '$r' + id + user, sender: user, redacts: id }]);
+const leftReply = () => ({ ok: true, status: 200, json: async () => ({ ok: true, result: { status: 'left', user: { id: 1 } } }) });
+const tgGw = async (f, ids, winners = 1) => {
+    await seen(f); await f.op('gw_start', tg, { prize: 'Preis', winners, minutes: 5 });
+    const g = f.R._data().giveaways.at(-1);
+    for (const id of ids) g.entrants[id] = 'N' + id;
+    f.step(6 * 60000); f.calls.length = 0;
+    return g;
+};
+const results = f => f.sent().filter(t => /Auslosung|neu gezogen/.test(t));
+
+test('S1: Raum während der Freigabe-Abfrage verlassen → Nachricht zählt nicht mehr', async () => {
+    const f = fakes(); await f.op('levels_set', mx, { on: true });
+    f.step(48 * 3600000);
+    let go; f.hk.site = () => new Promise(r => { go = r; });
+    await f.mxSay('@a:x', 'hallo');
+    f.M._t.joined.delete('!ok:x'); f.hk.site = null; go(); await settle();
+    assert.strictEqual((f.R._data().xp || {})[mx], undefined);
+});
+
+test('S2: nur die Person selbst trägt sich durch Zurücknehmen der Reaktion aus', async () => {
+    const f = fakes(); await f.op('gw_start', mx, { prize: 'X', minutes: 60 });
+    const g = f.R._data().giveaways[0];
+    await react(f, '@a:x', '$re1', g.msg); assert.ok(g.entrants['@a:x']);
+    await redact(f, '@mod:x', '$re1'); assert.ok(g.entrants['@a:x'], 'von anderen gelöscht: bleibt dabei');
+    await redact(f, '@a:x', '$re1'); assert.ok(!g.entrants['@a:x']);
+});
+
+test('S3: Auslosung nennt die Zahl der Übersprungenen', async () => {
+    const f = fakes(); const g = await tgGw(f, ['11', '12', '13'], 3);
+    f.hk.tg = (m, p) => (m === 'getChatMember' && String(p.user_id) !== '13' ? leftReply() : null);
+    await f.R.tick();
+    assert.match(results(f)[0], /2 Gezogene übersprungen/); assert.deepStrictEqual(g.drawn, ['13']);
+});
+
+test('S3: während Prüfung und Ziehung gesperrt; der Takt wartet nicht; genau eine Meldung', async () => {
+    const f = fakes(); const g = await tgGw(f, ['11', '12']);
+    let go; const gate = new Promise(r => { go = r; });
+    f.hk.tg = async (m, p) => { if (m === 'getChatMember' && [11, 12].includes(Number(p.user_id))) await gate; return null; };
+    const first = await Promise.race([f.R.tick().then(() => 'fertig'), new Promise(r => setTimeout(() => r('hängt'), 1500))]);
+    assert.strictEqual(first, 'fertig', 'Takt nicht aufgehalten');
+    const again = await Promise.race([f.op('gw_redraw', tg, { id: g.id }).then(() => 'gezogen', e => e.message), new Promise(r => setTimeout(() => r('hängt'), 500))]);
+    assert.match(again, /läuft gerade/);
+    await f.R.tick();
+    go(); await new Promise(r => setTimeout(r, 100));
+    assert.strictEqual(results(f).length, 1); assert.strictEqual(g.round, 1);
+});
+
+test('S3: Absturz mitten in der Prüfung → nach dem Start wird genau einmal gezogen und gemeldet', async () => {
+    const f = fakes(); const g = await tgGw(f, ['11', '12']);
+    f.hk.tg = m => (m === 'getChatMember' ? new Promise(() => {}) : null);   // die alte Instanz kommt nie zurück
+    f.R.tick(); await new Promise(r => setTimeout(r, 30)); f.R.flush();
+    f.hk.tg = null;
+    const R = f.again(); f.step(60000);
+    await R.tick(); f.step(60000); await R.tick();
+    assert.strictEqual(results(f).length, 1);
+    assert.strictEqual(R._data().giveaways.find(x => x.id === g.id).drawn.length, 1);
+});
+
+test('S3: höchstens 100 Mitglieder-Abfragen je Ziehung', async () => {
+    const f = fakes(); await tgGw(f, Array.from({ length: 150 }, (_, i) => String(1000 + i)), 1);
+    let asked = 0; f.hk.tg = m => (m === 'getChatMember' ? (asked++, leftReply()) : null);
+    await f.R.tick(); await new Promise(r => setTimeout(r, 200));
+    assert.strictEqual(asked, 100);
+    assert.match(results(f)[0], /100 Gezogene übersprungen/); assert.match(results(f)[0], /ohne Prüfung/);
+});
+
+test('S4: „teilnehmen zurueck“ und meinedaten löschen vergessen auch die gemerkte Reaktion', async () => {
+    const f = fakes(); await f.op('gw_start', mx, { prize: 'X', minutes: 60 });
+    const g = f.R._data().giveaways[0];
+    await react(f, '@a:x', '$re1', g.msg);
+    await f.mxSay('@a:x', '!teilnehmen zurueck');
+    assert.deepStrictEqual(g.reacts, {});
+    g.reacts['$alt'] = '@b:x';   // Reaktion gemerkt, Teilnahme schon weg
+    await f.mxSay('@b:x', '!meinedaten loeschen');
+    assert.deepStrictEqual(g.reacts, {});
+});
+
+test('S6: Gruppen-Umwandlung führt Punkte, Protokoll, Verwarnungen und Gesehene zusammen', async () => {
+    const f = fakes(); await seen(f);
+    const x = f.R._data(), a = 'telegram:-100', b = 'telegram:-300', t = f.now();
+    x.xp = { [a]: { 5: { xp: 100, msgs: 4, last: t - 5000, name: 'A' }, 6: { xp: 1, msgs: 1, last: t } }, [b]: { 5: { xp: 20, msgs: 1, last: t, name: 'A' } } };
+    x.modlog = { [a]: [{ at: t - 9000, action: 'warn', target: '5' }], [b]: [{ at: t - 100, action: 'mute', target: '6' }] };
+    x.warns = { [a]: { 5: [{ at: t - 9000 }] }, [b]: { 5: [{ at: t - 100 }] } };
+    x.members = { [a]: { 5: { last: t - 9000, name: 'alt' }, 7: { last: t } }, [b]: { 5: { last: t, name: 'neu' } } };
+    f.R.hooks('telegram').moved('-100', '-300');
+    assert.strictEqual(x.xp[b]['5'].xp, 120); assert.strictEqual(x.xp[b]['5'].msgs, 5); assert.ok(x.xp[b]['6']);
+    assert.deepStrictEqual(x.modlog[b].map(e => e.action), ['mute', 'warn']);
+    assert.strictEqual(x.warns[b]['5'].length, 2);
+    assert.strictEqual(x.members[b]['5'].name, 'neu'); assert.ok(x.members[b]['7']);
+    for (const k of ['xp', 'modlog', 'warns', 'members']) assert.strictEqual(x[k][a], undefined);
 });

@@ -239,7 +239,7 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
         const edited = !!(c['m.relates_to'] && c['m.relates_to'].rel_type === 'm.replace');
         if (edited && c['m.new_content']) c = c['m.new_content']; else if (ev.content) c = await own(roomId, ev.content);
         const h = parseHtml(c.formatted_body);
-        return !!(await hooks.message(roomId, { id: ev.event_id, edited, user: { id: ev.sender, name: String(ev.sender).replace(/^@/, '').split(':')[0] }, text: String(c.body || ''), html: () => h.text, links: h.links, approved: vet(roomId).then(v => v.ok) }));
+        return !!(await hooks.message(roomId, { id: ev.event_id, edited, user: { id: ev.sender, name: String(ev.sender).replace(/^@/, '').split(':')[0] }, text: String(c.body || ''), html: () => h.text, links: h.links, approved: vet(roomId).then(v => v.ok && joined.has(roomId)) }));
     }
     async function onMessage(roomId, ev) {
         if (ev.sender === me || !ev.sender || ev.type !== 'm.room.message') return;
@@ -316,7 +316,7 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
                     if (rel && rel.rel_type === 'm.annotation' && e.sender !== me && wanted()) queue(id, async () => { if ((await vet(id)).ok && joined.has(id)) hook('reaction', id, { event: e.event_id, target: String(rel.event_id), key: String(rel.key), user: { id: e.sender, name: String(e.sender).replace(/^@/, '').split(':')[0] } }); });
                     continue;
                 }
-                if (e.type === 'm.room.redaction') { const t = e.redacts || (e.content || {}).redacts; if (t && wanted()) queue(id, () => hook('unreact', id, String(t))); continue; }
+                if (e.type === 'm.room.redaction') { const t = e.redacts || (e.content || {}).redacts; if (t && wanted()) queue(id, () => hook('unreact', id, String(t), e.sender)); continue; }
                 if (e.type !== 'm.room.message') continue;
                 if (wanted()) vet(id).then(v => { if (v.ok && joined.has(id)) hook('seen', id); }).catch(() => {});   // erst nach der Freigabe merken
                 queue(id, () => screen(id, e).then(gone => (gone ? null : onMessage(id, e))));

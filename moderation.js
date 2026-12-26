@@ -339,7 +339,19 @@ function create(core) {
     /** Gruppe wurde umgewandelt (neue ID) */
     function move(from, to) {
         const x = d();
-        for (const k of ['modlog', 'warns', 'members']) if (x[k][from]) { x[k][to] = x[k][from]; delete x[k][from]; }
+        if (from === to) return;
+        // zusammenführen: unter der neuen ID kann schon etwas stehen
+        if (x.modlog[from]) { x.modlog[to] = (x.modlog[to] || []).concat(x.modlog[from]).sort((a, b) => b.at - a.at).slice(0, MAX_LOG); delete x.modlog[from]; }
+        if (x.warns[from]) {
+            const t = x.warns[to] = x.warns[to] || {};
+            for (const [uid, l] of Object.entries(x.warns[from])) t[uid] = (t[uid] || []).concat(l || []).sort((a, b) => a.at - b.at).slice(-MAX_WARNS);
+            delete x.warns[from];
+        }
+        if (x.members[from]) {
+            const t = x.members[to] = x.members[to] || {};
+            for (const [uid, m] of Object.entries(x.members[from])) if (!t[uid] || !(t[uid].last > (m && m.last))) t[uid] = m;
+            delete x.members[from];
+        }
         for (const u of x.unmutes) if (u.key === from) u.key = to;
     }
     /** Selbstauskunft/-löschung (meinedaten): „zuletzt gesehen“ ist löschbar, Verwarnungen verfallen nach 90 Tagen */

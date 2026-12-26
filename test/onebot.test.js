@@ -16,7 +16,7 @@ const C_SFW = '500000000000000001', C_NSFW = '500000000000000002', C_PRIV = '500
 const perm = (...b) => String(b.reduce((a, x) => a | x, 0n));
 
 function world(opts = {}) {
-    const calls = [], posted = [];
+    const calls = [], posted = [], w0 = {};
     const site = Object.assign({ on: true, verified: new Set([V18]), n18: true, imgs: 0 }, opts.site || {});
     const roles = [{ id: G, name: '@everyone', permissions: perm(P.VIEW, P.SEND), position: 0 }, { id: R_A, name: 'A', permissions: '0', position: 1 }, { id: R_B, name: 'B', permissions: '0', position: 2 },
         { id: R_18, name: '18+', permissions: '0', position: 3 }, { id: R_PING, name: 'Ping', permissions: '0', position: 3 },
@@ -40,6 +40,7 @@ function world(opts = {}) {
     };
     const siteApi = { call: async (a, d) => {
         calls.push({ site: a, d });
+        if (w0.hook) await w0.hook(a);
         if (a === 'nsfw_state') return { on: site.on };
         if (a === 'verify18') return { verified: (d.ids || []).filter(i => site.verified.has(String(i))) };
         if (a === 'nsfw_check') return { ok: site.n18 };
@@ -57,7 +58,7 @@ function world(opts = {}) {
     S.extend(W.actions(S.helpers)); S.extend(A.actions(S.helpers));
     const sess = (uid, n18) => ({ user: { id: uid, name: 'Tester' }, via: 'ghostnode', site: n18 ? ['discord.manage', 'nsfw18'] : ['discord.manage'] });
     const it = (uid, ch, name, options = [], extra = {}) => Object.assign({ id: 'I', token: 'T', type: 2, guild_id: G, channel_id: ch, channel: channels.find(c => c.id === ch), member: { user: { id: uid, username: 'u' + uid.slice(-2) }, roles: members[uid] || [], permissions: '0' }, data: { name, options } }, extra);
-    return { calls, posted, site, store, S, A, W, rest, sess, it, members, channels, roles };
+    return { set hook(f) { w0.hook = f; }, calls, posted, site, store, S, A, W, rest, sess, it, members, channels, roles };
 }
 
 test('Signierte Gegenrichtung Webseite → Bot: Signatur, Zeitstempel, Einmal-Nummer', async () => {
@@ -358,4 +359,68 @@ test('9.4 Auto-Posts: Feed-Adressen auf interne Netze abgelehnt', async () => {
     const w = world();
     for (const url of ['http://127.0.0.1:18092/', 'http://[::1]/', 'http://169.254.169.254/latest', 'http://localhost/feed', 'http://10.0.0.5/rss'])
         await assert.rejects(w.S.handle(w.sess(MGR, false), G, 'autopost_save', { kind: 'rss', url, channel: C_SFW }), /internes oder privates Netz/, url);
+});
+
+// ---------------- Wer gewartet hat, prüft neu ----------------
+function slow(w, action) {
+    let go; const gate = new Promise(r => { go = r; });
+    w.hook = async a => { if (a === action) await gate; };
+    return go;
+}
+const tickle = () => new Promise(r => setTimeout(r, 30));
+const ready = () => { const w = world(); const c = w.A.cfg(G); c.on = true; c.role = R_18; c.pings = [R_PING]; return w; };
+const put = (w, role) => w.calls.filter(c => c.m === 'PUT' && c.route.endsWith('/roles/' + role)).length;
+
+test('🔞 S0 Discord: spätes /ampel gruen überschreibt rot, aus und Safeword nicht', async () => {
+    for (const stop of ['rot', 'aus', 'safeword']) {
+        const w = ready(), go = slow(w, 'verify18');
+        const p = w.A.H.ampel(w.it(V18, C_NSFW, 'ampel'), { farbe: 'gruen' }); await tickle();
+        if (stop === 'safeword') await w.A.H.safeword(w.it(V18, C_NSFW, 'safeword'), {}); else await w.A.H.ampel(w.it(V18, C_NSFW, 'ampel'), { farbe: stop });
+        go(); await p;
+        assert.notStrictEqual(w.A.cfg(G).lights[V18], 'gruen', stop);
+    }
+});
+
+test('🔞 S0 Discord: Tor prüft nach den Abfragen noch einmal', async () => {
+    const w = ready(), go = slow(w, 'verify18');
+    const p = w.A.check(G, { channel: C_NSFW, user: V18 }); await tickle();
+    await w.A.H.ampel(w.it(V18, C_NSFW, 'ampel'), { farbe: 'rot' });
+    go();
+    assert.match(await p, /rot/);
+});
+
+test('🔞 S0 Discord: Safeword während /verifizieren oder Ping-Rolle → keine Rolle', async () => {
+    let w = ready(), go = slow(w, 'verify18');
+    let p = w.A.H.verifizieren(w.it(V18, C_SFW, 'verifizieren')); await tickle();
+    await w.A.H.safeword(w.it(V18, C_SFW, 'safeword'), {}); go(); await p;
+    assert.strictEqual(put(w, R_18), 0);
+    w = ready(); go = slow(w, 'verify18');
+    p = w.A.H['18plus-ping'](w.it(V18, C_NSFW, '18plus-ping'), { rolle: R_PING }); await tickle();
+    await w.A.H.safeword(w.it(V18, C_NSFW, 'safeword'), {}); go(); await p;
+    assert.strictEqual(put(w, R_PING), 0);
+});
+
+test('🔞 S0 Discord: /nsfw – Safeword während der Bild-Abfrage → Antwort trägt die Sperre bis zum Senden', async () => {
+    const w = ready(), go = slow(w, 'img_random');
+    const p = w.W.H.nsfw(w.it(V18, C_NSFW, 'nsfw'), {}); await tickle();
+    await w.A.H.safeword(w.it(V18, C_NSFW, 'safeword'), {}); go();
+    const d = await p;
+    assert.strictEqual(typeof d.still, 'function'); assert.match(d.still(), /Safeword/);
+});
+
+test('🔞 S0: Speichern mit „an“ während „Alles 18+ aus“ schaltet nicht wieder ein', async () => {
+    const w = ready(), go = slow(w, 'nsfw_state');
+    const hp = { w: { gid: G }, b: { on: true }, s: w.sess(MGR, true), who: 'x' };
+    const p = w.A.actions(w.S.helpers).adult_save(hp).catch(e => e.message); await tickle();
+    await w.A.actions(w.S.helpers).adult_panic({ w: { gid: G }, who: 'y' });
+    go(); await p;
+    assert.strictEqual(w.A.cfg(G).on, false);
+});
+
+test('🔞 S0: 18+-Auto-Post – Not-Aus während das Bild geholt wird → nichts wird gepostet', async () => {
+    const w = ready(), go = slow(w, 'img_random');
+    w.store.get(G).autoposts = [{ id: 'a1', name: 'x', kind: 'images', channel: C_NSFW, provider: 'e621', rating: 'nsfw', interval: 60 }];
+    const p = w.W.runAutoposts(Date.now()); await tickle();
+    await w.A.sitePanic(); go(); await p;
+    assert.strictEqual(w.posted.filter(x => x.channel === C_NSFW).length, 0);
 });

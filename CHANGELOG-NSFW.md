@@ -3,6 +3,15 @@
 This file holds the details of the 18+ area. The public README only says "🔞 ***".
 The bot never generates sexual content itself. Images only come from the image sources the website already offered (the website keeps its filters, forced blacklist and API keys). Minors are never involved: every member without website "Verified 18+" is excluded everywhere.
 
+### Unreleased – 🔞 Whoever waited checks again
+
+- **Old bug:** `/ampel gruen` (Discord and Telegram) waited for the website and then overwrote a `/ampel rot`, `aus`, `gelb`, safeword or panic that had arrived meanwhile. Now every change counts per person (and per server / panic); a late result only applies if nothing changed. The own red light is no longer removed while the check is still running.
+- The same rule for: the gate itself (`check`, `tgCheck` look again after their queries), `/verifizieren` and the 18+ ping roles (not given, or taken back), Telegram join requests, the website panic state (a late older answer no longer switches 18+ back on), the verify caches, dashboard save "on" versus "all 18+ off", announcements, the light board, 18+ auto posts (also resume/save in the dashboard).
+- **Right before sending:** `/nsfw`, "one more", `/reddit` 18+ posts, `/ghoststrip` and auto posts are checked once more without waiting (also before every rate-limit retry). On Discord a blocked reply is only visible to the person.
+- Telegram: red and off take effect the moment they arrive; `/nsfw` and `/ampel gruen` in the fast lane are limited (8 at a time, one per person, nothing is queued); safeword, red, yellow and off are never limited.
+- Fixed on the way: the per-server 18+ settings object was copied on every read, so values written after a query could be lost.
+- Tests: `test/telegram18.test.js`, `test/onebot.test.js` (mocked).
+
 ### 2.18.1 – 🔞 Log in plain text in age-restricted channels (owner, 2026-12-20)
 
 - `siteapi` action `log` (`sitemod.js` → `siteLog`): the website may add a `klartext` part to each 18+ entry. The bot posts it as real text **only** when the request is a 18+ send (`nsfw: true`) and the target channel is confirmed age-restricted by a live `GET /channels/<id>` at send time. Otherwise the entry stays „🔞 ***“; a channel without the flag is refused (`kanal_nicht_18`, nothing posted); a failing channel check is an error (nothing posted, the website retries). `klartext` is dropped for every normal stream.

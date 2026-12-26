@@ -122,11 +122,13 @@ function create(core) {
     // ---------------- Befehl + Knopf ----------------
     async function pick(it, sub, sort, t) {
         if (!SUB.test(sub)) return { content: '⚠ Ungültiger Subreddit-Name.', flags: 64 };
+        const A = adult(), still = it.guild_id && A && A.sendGate ? A.sendGate(it.guild_id, userOf(it).id) : null;
         try {
             const nsfw = await nsfwOk(it);
             const j = await single(sub, sort, t, it.guild_id || userOf(it).id, nsfw, isOwner(it));
             if (!j.item || (j.item.nsfw && !nsfw)) return { content: '🔍 Keine passenden Beiträge in r/' + sub + '.', flags: 64 };
-            return postMessage(j.item, sub, sort, t);
+            const out = postMessage(j.item, sub, sort, t);
+            return j.item.nsfw && still ? Object.defineProperty(out, 'still', { value: still, configurable: true }) : out;
         } catch (e) { return { content: '⚠ ' + (e.user ? e.message : 'Reddit gerade nicht möglich.'), flags: 64 }; }
     }
     const H = {
@@ -164,12 +166,16 @@ function create(core) {
     /** Ein Durchlauf für einen Auto-Post; gibt die Zahl gesendeter Beiträge zurück, wirft bei Fehlern (website.js trägt sie ein). */
     async function autopost(gid, a) {
         const n18 = a.rating && a.rating !== 'safe';
+        const still = n18 && adult().sendGate ? adult().sendGate(gid) : null;
         if (n18) { const why = await adult().check(gid, { channel: a.channel }); if (why) { a.paused = true; throw new Error(why.replace(/^🔞 /, '') + ' – 18+-Auto-Post pausiert.'); } }
         const items = await feed(a.platform, a.source, a.sort, !!n18), seen = a.seen || [];
         let fresh = items.filter(x => !seen.includes(x.id)); if (!seen.length) fresh = fresh.slice(0, 1);
         let sent = 0;
         for (const p of fresh.slice(0, 3).reverse()) {
             const body = a.template ? { content: fill(a.template, p), allowed_mentions: { parse: [] } } : { embeds: [embedOf(p, '📡 ' + clip(a.name, 100))], allowed_mentions: { parse: [] } };
+            const late = still && still();   // Not-Aus oder 18+ aus, während geholt oder gesendet wurde
+            if (late) { a.paused = true; throw new Error(late.replace(/^(🔞|⏸) /, '') + ' – 18+-Auto-Post pausiert.'); }
+            if (still) Object.defineProperty(body, 'still', { value: still });
             const m = await rest('POST', '/channels/' + a.channel + '/messages', body);
             if (n18) adult().remember(gid, a.channel, m && m.id);
             sent++;
