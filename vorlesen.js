@@ -31,7 +31,8 @@ const MAX_AUDIO = 8 * 1024 * 1024, RETRY_MS = 1500;
 const AUDIO_TTL = 60000, AUDIO_USES = 6;   // Lavalink holt die Adresse beim Laden und beim Abspielen (ggf. mit Range)
 const CACHE_MS = 60000, CHANNEL_MS = 30000;
 const THREADS = [10, 11, 12], STAGE = 13;
-const O = { STR: 3 };
+const O = { STR: 3, USER: 6 };
+const MARK_MS = 3600000, MARK_WAIT = 60000, MARK_NO = 1800000;   // andere Person vormerken: gilt 1 h; je Person eine Vormerkung pro min; nach „Nein“ 30 min Ruhe
 
 /** Sprachen mit Stimme: Name, „sagt“, „gekürzt“, Ersatzwörter für Erwähnungen (in der Eingangssprache, werden mit übersetzt) */
 const LANGS = {
@@ -50,7 +51,8 @@ const CODES = Object.keys(LANGS);
 
 const COMMANDS = [
     { name: 'ttts', description: 'Vorlese-Übersetzer: deine Nachrichten übersetzt im Sprachkanal vorlesen lassen', dm_permission: false, options: [
-        { type: O.STR, name: 'sprachen', description: 'z. B. de-en (deine Sprache – vorgelesene Sprache), aus, status, skip, stopp', required: true, max_length: 10, autocomplete: true }] },
+        { type: O.STR, name: 'sprachen', description: 'z. B. de-en (deine Sprache – vorgelesene Sprache), aus, status, skip, stopp', required: true, max_length: 10, autocomplete: true },
+        { type: O.USER, name: 'person', description: 'Nachrichten dieser Person vorlesen (an, sobald sie in den Text-Chat des Sprachkanals schreibt)' }] },
     { name: 'vorlesen', description: 'Einen Text übersetzt in deinem Sprachkanal vorlesen', dm_permission: false, options: [
         { type: O.STR, name: 'text', description: 'Der Text (höchstens 300 Zeichen werden vorgelesen)', required: true, max_length: 1000 },
         { type: O.STR, name: 'sprachen', description: 'z. B. de-en oder de-de (ohne Übersetzung)', required: true, max_length: 10, autocomplete: true }] },
@@ -100,10 +102,11 @@ function create(core) {
     const G = new Map();       // guildId → { people: Map(userId → {from,to,ch}), queue: [], cur, running, speaker, times }
     const deleted = new Map(); // Nachrichten-ID → Zeit (gelöscht, während sie noch nicht in der Warteschlange war)
     const chCache = new Map();
+    const markTimes = new Map(), refused = new Map();   // guildId:userId → Zeit: letzte Vormerkung, „Nein“
     let langCache = null, server = null, serverReady = null;
     const audio = new Map();   // Token → { buf, uses, timer }
 
-    const guild = gid => { if (!G.has(gid)) G.set(gid, { gid, people: new Map(), queue: [], cur: null, running: false, speaker: '', times: [], userTimes: new Map() }); return G.get(gid); };
+    const guild = gid => { if (!G.has(gid)) G.set(gid, { gid, people: new Map(), queue: [], cur: null, running: false, marks: new Map(), speaker: '', times: [], userTimes: new Map() }); return G.get(gid); };
     const stateOf = (gid, uid) => { const m = VS.get(gid); return (m && m.get(uid)) || null; };
 
     // ---------------- Dienste ----------------
@@ -221,7 +224,7 @@ function create(core) {
     }
     function stopGuild(gid) {
         const g = G.get(gid); if (!g) return;
-        g.people.clear(); g.queue = []; g.speaker = '';
+        g.people.clear(); g.marks.clear(); g.queue = []; g.speaker = '';
         if (g.cur) { g.cur.gone = true; music.abortAnnounce(gid); }
         idle(g);
     }
@@ -353,6 +356,7 @@ function create(core) {
             if (v.channel_id) { for (const [uid, p] of [...g.people]) if (p.ch !== v.channel_id) personOff(v.guild_id, uid); dropItems(g, x => x.vc !== v.channel_id); }
             return;
         }
+        const k = g.marks.get(v.user_id); if (k && k.ch !== v.channel_id) g.marks.delete(v.user_id);
         const p = g.people.get(v.user_id);
         if (p && p.ch !== v.channel_id) personOff(v.guild_id, v.user_id);
         else if (g.queue.concat(g.cur || []).some(x => x.uid === v.user_id && (x.vc !== v.channel_id || v.mute || v.suppress))) { dropItems(g, x => x.uid === v.user_id); idle(g); }
@@ -361,14 +365,21 @@ function create(core) {
     /** Nur für Nachrichten, die AutoMod durchgelassen hat (features.js) */
     function onMessage(m) {
         if (!m.guild_id || !m.author || m.author.bot || m.webhook_id || (m.type && m.type !== 19)) return false;
-        const g = G.get(m.guild_id), p = g && g.people.get(m.author.id);
+        const g = G.get(m.guild_id), k = g && g.marks.get(m.author.id), p = g && (g.people.get(m.author.id) || k);
         if (!p || deleted.has(m.id)) return false;
         const c = cfg(m.guild_id), v = stateOf(m.guild_id, m.author.id);
+        if (p.by && m.channel_id !== p.ch) return false;   // von jemand anderem vorgemerkt: nur der Text-Chat des Sprachkanals, um den es im Hinweis ging
         if (!c.on || !listed(c, m.channel_id, p.ch) || !v || v.ch !== p.ch || v.mute || v.suppress || timedOut(m.member)) return false;
+        if (p === k) {
+            if (!k.ready) return false;
+            if (now() > k.until) { g.marks.delete(m.author.id); return false; }
+            if (missing() || music.busyElsewhere(m.guild_id, k.ch)) return false;
+        }
         const roles = (m.member && m.member.roles) || [];
         const names = new Map((m.mentions || []).map(u => [u.id, speakable(m.guild_id, cleanName((u.member && u.member.nick) || u.global_name || u.username, ''), roles)]).filter(x => x[1]));
         const s = sanitize(m.content, { lang: p.from, names });
         if (!s.text || blocked(m.guild_id, s.text, roles) || limit(g, m.author.id)) return false;
+        if (p === k) { g.marks.delete(m.author.id); g.people.set(m.author.id, { from: k.from, to: k.to, ch: k.ch, by: k.by }); }   // erste eigene Nachricht nach dem Hinweis: an
         g.queue.push({ id: m.id, uid: m.author.id, roles, text_ch: m.channel_id, vc: p.ch, from: p.from, to: p.to, body: s.text, cut: s.cut, raw: m.content, name: speakable(m.guild_id, authorName(m), roles), live: true, at: now() });
         pump(g);
         return true;
@@ -398,7 +409,7 @@ function create(core) {
     async function control(it, what) {
         const gid = it.guild_id, uid = it.member.user.id, g = guild(gid), mod = isMod(it.member);
         if (what === 'aus') {
-            const was = personOff(gid, uid);
+            const was = refuse(gid, uid);
             if (dropItems(g, x => x.uid === uid)) idle(g);
             return say(was ? 'Vorlesen ist für dich aus.' : 'Vorlesen war für dich nicht eingeschaltet.');
         }
@@ -422,19 +433,79 @@ function create(core) {
         return say(had ? 'Deine wartenden Ansagen sind gestoppt.' : 'Von dir wartet nichts. Alles anhalten geht nur mit dem Recht „Mitglieder stummschalten“.');
     }
 
+    /** Was auf dem Server fehlt, damit Nachrichten vorgelesen werden können */
+    function serverReason(c) {
+        if (core.contentIntent && !core.contentIntent()) throw new Error('Der Bot darf Nachrichtentexte nicht lesen („Message Content Intent“ im Discord-Portal ist aus). `/vorlesen` geht trotzdem.');
+        if (!c.channels.length && !c.voicechat) throw new Error('Auf diesem Server ist kein Textkanal freigegeben.');
+    }
+    /** Für die Person einschalten, von der dieser Befehl bzw. Knopfdruck kommt */
+    async function turnOn(it, p, ch) {
+        const gid = it.guild_id, uid = it.member.user.id, g = guild(gid), before = g.people.get(uid), mine = { from: p.from, to: p.to, ch };
+        g.marks.delete(uid); g.people.set(uid, mine);
+        try { await music.acquire(gid, ch); }
+        catch (e) { if (g.people.get(uid) === mine) { if (before) g.people.set(uid, before); else g.people.delete(uid); } throw e; }
+    }
+
+    // ---------------- /ttts … person: vormerken ----------------
+    // An ist es erst, wenn die Person NACH dem sichtbaren Hinweis selbst in den Text-Chat des Sprachkanals schreibt; gelesen wird dann nur von dort.
+    // Ohne zugestellten Hinweis gibt es keine Vormerkung. Ausschalten kann sie es jederzeit (Knopf, /ttts aus, Kanal verlassen).
+    async function mark(it, p, ch, who) {
+        const gid = it.guild_id, uid = it.member.user.id, t = now(), g = guild(gid), key = gid + ':' + uid;
+        const user = ((it.data && it.data.resolved && it.data.resolved.users) || {})[who];
+        if (!user || user.bot) throw new Error('Das geht nur mit Personen, nicht mit Bots.');
+        if (!cfg(gid).voicechat) throw new Error('Dafür muss der Text-Chat des Sprachkanals freigegeben sein (Dashboard → „Vorlesen“).');
+        const v = stateOf(gid, who);
+        if (!v || v.ch !== ch) throw new Error('<@' + who + '> ist nicht in deinem Sprachkanal.');
+        if (v.mute || v.suppress) throw new Error('<@' + who + '> ist stummgeschaltet – Vorlesen geht dann nicht.');
+        if (g.people.has(who)) throw new Error('Für <@' + who + '> ist Vorlesen schon an. Ändern kann es nur die Person selbst.');
+        for (const m of [markTimes, refused]) for (const [k, x] of m) if (x <= t) m.delete(k);
+        if (refused.has(gid + ':' + who)) throw new Error('<@' + who + '> möchte gerade nicht vorgelesen werden.');
+        if (g.marks.has(who)) throw new Error('<@' + who + '> ist schon vorgemerkt.');
+        if (markTimes.has(key)) throw new Error('Du hast gerade erst jemanden vorgemerkt – bitte kurz warten.');
+        markTimes.set(key, t + MARK_WAIT);
+        const a = { from: p.from, to: p.to, ch, by: uid, ready: false, until: t + MARK_MS };
+        g.marks.set(who, a);   // schon vor dem Senden: zwei Hinweise zugleich gibt es nicht
+        try {
+            await rest('POST', '/channels/' + ch + '/messages', {
+                content: '<@' + who + '>, <@' + uid + '> hat Vorlesen für dich vorgemerkt: **' + pairLabel(p) + '**.\n**Sobald du hier in diesen Chat schreibst, ist es an** und deine Nachrichten von hier werden im Sprachkanal vorgelesen. '
+                    + 'Gespeichert wird nichts. Du möchtest das nicht? Drück „Nein“ oder nimm `/ttts aus`.',
+                allowed_mentions: { parse: [], users: [who] },
+                components: [{ type: 1, components: [{ type: 2, style: 4, label: 'Nein, nicht vorlesen', custom_id: 'tt:n:' + who }] }] });
+        } catch (e) { if (g.marks.get(who) === a) g.marks.delete(who); throw new Error('Ich kann im Text-Chat dieses Sprachkanals nicht schreiben. Ohne Hinweis an die Person geht es nicht.'); }
+        if (g.marks.get(who) !== a) throw new Error('<@' + who + '> hat den Sprachkanal verlassen oder abgelehnt.');
+        a.ready = true;
+        return say('<@' + who + '> ist vorgemerkt: **' + pairLabel(p) + '**. Vorgelesen wird, sobald die Person in den Text-Chat von <#' + ch + '> schreibt.');
+    }
+    /** Die gefragte Person will nicht (mehr): Vormerkung und Vorlesen aus, eine Weile keine neue Vormerkung */
+    function refuse(gid, uid) {
+        const g = guild(gid), p = g.people.get(uid), had = g.marks.delete(uid);
+        if (had || (p && p.by)) refused.set(gid + ':' + uid, now() + MARK_NO);
+        return personOff(gid, uid) || had;
+    }
+    async function onComponent(it) {
+        const m = /^tt:n:(\d{1,20})$/.exec(it.data.custom_id || ''), uid = it.member && it.member.user.id;
+        if (!m || !it.guild_id || uid !== m[1]) return { type: 4, data: say('Das kann nur die angesprochene Person entscheiden.') };
+        refuse(it.guild_id, uid);
+        refused.set(it.guild_id + ':' + uid, now() + MARK_NO);
+        return { type: 7, data: { content: 'Vorlesen ist für <@' + uid + '> aus.', components: [], allowed_mentions: { parse: [] } } };
+    }
+
     const H = {
         async ttts(it, o) {
             const v = String(o.sprachen || '').trim().toLowerCase();
+            const who = o.person && String(o.person) !== it.member.user.id ? String(o.person) : '';
+            if (who && v === 'aus') {
+                const g = guild(it.guild_id), x = g.marks.get(who) || g.people.get(who);
+                if (!isMod(it.member) && !(x && x.by === it.member.user.id)) throw new Error('Für andere ausschalten geht nur, wenn du sie vorgemerkt hast, oder mit dem Recht „Mitglieder stummschalten“.');
+                const had = g.marks.delete(who);
+                return say(personOff(it.guild_id, who) || had ? 'Vorlesen ist für <@' + who + '> aus.' : 'Für <@' + who + '> war Vorlesen nicht eingeschaltet.');
+            }
             if (['aus', 'status', 'skip', 'stopp'].includes(v)) return control(it, v);
-            const { gid, uid, ch, c } = await precheck(it);
+            const { gid, ch, c } = await precheck(it);
             const p = await checkPair(gid, v);
-            if (core.contentIntent && !core.contentIntent()) throw new Error('Der Bot darf Nachrichtentexte nicht lesen („Message Content Intent“ im Discord-Portal ist aus). `/vorlesen` geht trotzdem.');
-            if (!c.channels.length && !c.voicechat) throw new Error('Auf diesem Server ist kein Textkanal freigegeben.');
-            const g = guild(gid), before = g.people.get(uid);
-            const mine = { from: p.from, to: p.to, ch };
-            g.people.set(uid, mine);
-            try { await music.acquire(gid, ch); }
-            catch (e) { if (g.people.get(uid) === mine) { if (before) g.people.set(uid, before); else g.people.delete(uid); } throw e; }
+            serverReason(c);
+            if (who) return mark(it, p, ch, who);
+            await turnOn(it, p, ch);
             return say('Vorlesen ist für dich an: **' + pairLabel(p) + '** in <#' + ch + '>.\nGelesen wird aus: ' + allowedText(c) + '.\n'
                 + 'Deine Texte werden auf dem GhostNode-Server ' + (p.from === p.to ? '' : 'übersetzt und ') + 'vorgelesen, nichts wird gespeichert. Aus: `/ttts aus`.');
         },
@@ -503,7 +574,7 @@ function create(core) {
     }
     function stop() { for (const t of [...audio.keys()]) unpublish(t); if (server) server.close(); server = null; serverReady = null; }
 
-    return { COMMANDS, H, EPH, autocomplete, onGuild, onVoiceState, onMessage, onDelete, onUpdate, onMemberUpdate, status, saveSettings, stop,
+    return { COMMANDS, H, EPH, autocomplete, onComponent, onGuild, onVoiceState, onMessage, onDelete, onUpdate, onMemberUpdate, status, saveSettings, stop,
         _test: { guild, available, pairs, listen, publish, unpublish, audio } };
 }
 

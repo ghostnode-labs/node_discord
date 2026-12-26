@@ -637,6 +637,67 @@ test('Musik: ein zweites oder verspätetes Ende-Ereignis überspringt keinen Tit
     } finally { h.close(); }
 });
 
+test('Vorlesen: andere Person vormerken – Hinweis, an mit der ersten eigenen Nachricht im Sprachkanal-Chat, Nein, Ausschalten', async () => {
+    const h = await setup();
+    const T = h.T, rest0 = h.sent;
+    try {
+        h.on(); h.state('10', 'V');
+        const cmd = (uid, sprachen, person, extra, user = {}) => T.H.ttts(Object.assign(h.it(uid, extra), { data: { resolved: { users: { [person]: Object.assign({ id: person }, user) } } } }), { sprachen, person });
+        const notices = () => rest0.filter(x => x[0] === 'POST' && x[1] === '/channels/V/messages').length;
+        await fails(cmd('7', 'de-en', '8'), /Text-Chat des Sprachkanals freigegeben/);
+        T.saveSettings('G', { voicechat: true }, ['T']);
+        await fails(cmd('7', 'de-en', '8', {}, { bot: true }), /nicht mit Bots/);
+        await fails(cmd('7', 'de-en', '9'), /nicht in deinem Sprachkanal/);
+        h.state('8', 'V', { mute: true }); await fails(cmd('7', 'de-en', '8'), /stummgeschaltet/); h.state('8', 'V');
+        assert.strictEqual(T.onMessage(h.msg('8', 'vorher', { channel_id: 'V' })), false);
+        assert.match((await cmd('7', 'de-en', '8')).content, /vorgemerkt: \*\*Deutsch → Englisch/);
+        assert.strictEqual(notices(), 1);
+        assert.strictEqual(T._test.guild('G').people.size, 0, 'nur vorgemerkt'); assert.strictEqual(h.voice.length, 0);
+        await fails(cmd('10', 'de-en', '8'), /schon vorgemerkt/);
+        await fails(cmd('7', 'de-en', '10'), /bitte kurz warten/);
+        assert.strictEqual(T.onMessage(h.msg('8', 'anderer Kanal')), false, 'Textkanal schaltet nicht ein');
+        assert.strictEqual(T.onMessage(h.msg('8', 'Hallo', { channel_id: 'V' })), true);
+        await wait(() => h.S.translated.length === 1 && h.L.fetched.length);
+        assert.strictEqual(h.S.translated[0].q, 'Hallo');
+        assert.strictEqual(T.onMessage(h.msg('8', 'privat', {})), false, 'auch danach nur der Sprachkanal-Chat');
+        await fails(cmd('10', 'de-en', '8'), /schon an/);
+        // fremde Knöpfe wirken nicht, der eigene schaltet aus und hält eine Weile Ruhe
+        const press = (uid, who) => T.onComponent(Object.assign(h.it(uid), { data: { custom_id: 'tt:n:' + who } }));
+        assert.match((await press('7', '8')).data.content, /nur die angesprochene Person/); assert.ok(T._test.guild('G').people.has('8'));
+        assert.strictEqual((await press('8', '8')).type, 7); assert.ok(!T._test.guild('G').people.has('8'));
+        assert.strictEqual(T.onMessage(h.msg('8', 'nichts mehr', { channel_id: 'V' })), false);
+        await fails(cmd('10', 'de-en', '8'), /möchte gerade nicht/);
+        // ausschalten für andere: nur wer vorgemerkt hat oder Moderation; Kanalwechsel löscht die Vormerkung
+        assert.match((await cmd('8', 'de-en', '10')).content, /vorgemerkt/);
+        await fails(cmd('7', 'aus', '10'), /nur, wenn du sie vorgemerkt hast/);
+        assert.match((await cmd('8', 'aus', '10')).content, /ist Vorlesen|Vorlesen ist für <@10> aus/);
+        assert.strictEqual(T.onMessage(h.msg('10', 'x', { channel_id: 'V' })), false);
+        assert.match((await cmd('10', 'de-en', '7')).content, /vorgemerkt/);
+        h.state('7', 'W'); h.state('7', 'V');
+        assert.strictEqual(T.onMessage(h.msg('7', 'x', { channel_id: 'V' })), false, 'Kanalwechsel löscht');
+        assert.match((await ask(h, '10', 'aus')).content, /nicht eingeschaltet/);
+    } finally { h.close(); }
+});
+test('Vorlesen: ohne zugestellten Hinweis keine Vormerkung; Vormerkung läuft ab', async () => {
+    let t = Date.now(), fail = true;
+    const h = await setup({ now: () => t, rest: async (m, route) => {
+        if (m === 'POST' && fail) throw Object.assign(new Error('?'), { status: 403 });
+        if (/^\/channels\/V$/.test(route)) return { id: 'V', type: 2 };
+        return { id: 'x' };
+    } });
+    try {
+        h.T.saveSettings('G', { on: true, voicechat: true }, []);
+        const cmd = () => h.T.H.ttts(Object.assign(h.it('7'), { data: { resolved: { users: { 8: { id: '8' } } } } }), { sprachen: 'de-en', person: '8' });
+        await fails(cmd(), /Ohne Hinweis an die Person geht es nicht/);
+        assert.strictEqual(h.T.onMessage(h.msg('8', 'x', { channel_id: 'V' })), false);
+        fail = false; t += 61000;
+        assert.match((await cmd()).content, /vorgemerkt/);
+        t += 3600001;
+        assert.strictEqual(h.T.onMessage(h.msg('8', 'x', { channel_id: 'V' })), false);
+        assert.strictEqual(h.T._test.guild('G').marks.size, 0);
+    } finally { h.close(); }
+});
+
 test('Vorlesen: im Bot eingebunden (Befehle, Autovervollständigung)', async () => {
     process.env.BOT_NO_AUTOSTART = '1';
     process.env.BOT_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'gn-vlb-'));

@@ -185,6 +185,9 @@ The image is Node.js 22, and no npm packages are installed. The console shows `W
   - *no "Manage Server" right* → you need "Manage Server", "Administrator" or be the owner.
   After inviting the bot or changing roles, click **⟳ Server neu prüfen** – no new sign-in needed.
 
+### New in 2.23.0 – read-aloud for someone else
+- `/ttts de-en @person`: marks a person in your voice channel. The bot posts a notice in the voice channel's text chat; reading starts with the first message the person writes there after the notice, and only messages from that chat are read. "Nein" or `/ttts aus` ends it and blocks new marks for 30 minutes.
+
 ### New in 2.22.0 – read-aloud translator
 - `/ttts` and `/vorlesen`: text messages translated and read out in the voice channel, with the server's own translator and speech service; per-server switch in the dashboard (off by default).
 - Music: two `/play` at the same time both end up in the queue, player buttons answer in time (Stop also ends a running announcement), and the voice connection is restored after a restart of the music service even without a track.

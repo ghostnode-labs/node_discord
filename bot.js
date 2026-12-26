@@ -275,6 +275,7 @@ async function onInteraction(it) {
         if (cid.startsWith('m|')) return answer(it, 'noch-eins', async () => (await W.onComponent(it)).data, false);   // Bild holen kann dauern → ggf. aufschieben
         if (cid.startsWith('sr|')) return answer(it, 'reddit', async () => (await SO.onComponent(it)).data, false);
         if (cid.startsWith('ly:')) return LY.onComponent(it).catch(e => log('Layout:', e.message));   // antwortet selbst (aufgeschoben)
+        if (cid.startsWith('tt:')) return rest('POST', '/interactions/' + it.id + '/' + it.token + '/callback', await T.onComponent(it));
         if (cid.startsWith('ck:')) { try { res = await CK.onComponent(it); } catch (e) { log('Check-in:', e.message); res = { type: 4, data: { content: '⚠ Check-in gerade nicht möglich.', flags: 64 } }; } return rest('POST', '/interactions/' + it.id + '/' + it.token + '/callback', res); }
         if (cid.startsWith('mu:')) return require('./music').answerComponent((...a) => rest(...a), CFG.app, it, () => M.onComponent(it)).catch(e => log('Knopf:', e.message));
         try { res = cid.startsWith('gx:') ? await X.onComponent(it) : cid.startsWith('rp:') ? await W.onComponent(it) : cid.startsWith('ad:') ? await A.onComponent(it) : await F.onComponent(it); } catch (e) { log('Knopf:', e.message); res = { type: 4, data: { content: '⚠ ' + e.message.replace(/^Discord \S+ \S+: /, ''), flags: 64 } }; }
