@@ -14,7 +14,7 @@ Your **GhostID** is your permanent account number across GhostNode services.
 
 Run `node scripts/export-commands.js` offline to rebuild [the public slash command list](docs/commands.json). It includes built-in commands and their Discord options. Server-specific commands are excluded.
 
-Files: `bot.js` (gateway, REST, VRC Nexus commands), `features.js` (community features), `server.js` (server management in the dashboard), `siteapi.js` (signed calls to and from the website), `website.js` (functions of the former website bot), `adult.js` (🔞 ***), `music.js` (music via Lavalink), `vorlesen.js` (read-aloud translator), `netsafe.js` (checks for foreign addresses), `relay.js` (fetches own radio links), `localaudio.js` (shared 127.0.0.1 audio server), `extras.js` (info, reminders, suggestions, starboard, temp voice, fun), `clubs.js` (VRC Nexus club sync), `store.js` (storage), `dashboard.js` + `dashboard.html` (web dashboard), `test/` (`npm test`, no dependencies).
+Files: `bot.js` (gateway, REST, VRC Nexus commands), `features.js` (community features), `server.js` (server management in the dashboard), `siteapi.js` (signed calls to and from the website), `website.js` (functions of the former website bot), `adult.js` (🔞 ***), `music.js` (music via Lavalink), `rooms.js`, `moderation.js` and `plattform-ui.js` (GhostChat and Telegram in the dashboard), `vorlesen.js` (read-aloud translator), `netsafe.js` (checks for foreign addresses), `relay.js` (fetches own radio links), `localaudio.js` (shared 127.0.0.1 audio server), `extras.js` (info, reminders, suggestions, starboard, temp voice, fun), `clubs.js` (VRC Nexus club sync), `store.js` (storage), `dashboard.js` + `dashboard.html` (web dashboard), `test/` (`npm test`, no dependencies).
 
 | Area | Commands / behaviour |
 |---|---|
@@ -108,6 +108,7 @@ Every change on `main` is tested and published as a ZIP: **[latest release](http
 
 | Variable | Required | Meaning |
 |---|---|---|
+| `HOME_GUILD_ID`, `OWNER_ID` | – | Discord server ID and your own Discord user ID: enables managing GhostChat and Telegram in the dashboard, only there and only for you (GhostNode server: `ghostnode bot heimserver <server-id> --besitzerin=<your-id>`) |
 | `DISCORD_TOKEN` | yes | bot token |
 | `DISCORD_APP_ID` | yes | application ID |
 | `DISCORD_GUILD_ID` | no | your server ID – commands appear instantly (otherwise global, up to an hour) |
@@ -184,6 +185,16 @@ The image is Node.js 22, and no npm packages are installed. The console shows `W
   - *your Discord account is not a member* → check which Discord account is linked on the GhostNode website (Mein Bereich),
   - *no "Manage Server" right* → you need "Manage Server", "Administrator" or be the owner.
   After inviting the bot or changing roles, click **⟳ Server neu prüfen** – no new sign-in needed.
+
+### New in 2.24.0 – GhostChat and Telegram in the dashboard
+- On **one home server** (`HOME_GUILD_ID`) the bot owner (`OWNER_ID`) can switch the dashboard between **Discord, GhostChat and Telegram**. Other servers and other people see no difference; without `HOME_GUILD_ID` nothing changes.
+- **Messages:** send, schedule and repeat messages and polls, also to several rooms at once. A target that already received the message is never sent to twice; if it is unclear whether a message arrived, the dashboard says so.
+- **Per room:** own commands, welcome message, `/regeln`, automatic posts (releases, calendar, status, RSS/Atom).
+- **Members and moderation:** `/warnen`, `/stumm`, `/kick`, `/bann` and their reverse (GhostChat: `!warnen` …) for room admins who hold that right themselves, or from the dashboard; never against admins or the bot. Telegram gives bots no member list, so only admins and people the bot has seen are shown.
+- **AutoMod per room** (off by default): words, links with allowed domains, flooding; deletes, optionally warns or mutes, never bans. When it is on, messages sent in the name of a foreign Telegram channel are deleted.
+- **For everyone in these rooms:** `/erinnere` and `/meinedaten` (shows what is stored; `loeschen` removes reminders and the "seen" entry).
+- **Stored data** (`data/rooms.json`): reminders until delivered; warnings, moderation log and people seen on Telegram 90 days; settings and commands up to 30 days after the bot left a room. Other messages are not stored. Encrypted rooms are not supported.
+- Telegram updates now also include `my_chat_member` and `edited_message`.
 
 ### New in 2.23.0 – read-aloud for someone else, own links fetched by the bot
 - `/ttts de-en @person`: marks a person in your voice channel. The bot posts a notice in the voice channel's text chat; reading starts with the first message the person writes there after the notice, and only messages from that chat are read. "Nein" or `/ttts aus` ends it and blocks new marks for 6 hours.

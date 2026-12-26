@@ -133,8 +133,8 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
     }
     /** erstes <mx-reply>…</mx-reply> entfernen; ohne Muster, damit viele „<mx-reply>“ den Bot nicht aufhalten */
     function noQuote(h) {
-        const l = h.toLowerCase(), a = l.indexOf('<mx-reply>'), b = a < 0 ? -1 : l.indexOf('</mx-reply>', a);
-        return b < 0 || l.length !== h.length ? h : h.slice(0, a) + h.slice(b + 11);
+        const a = h.search(/<mx-reply>/i), n = a < 0 ? -1 : h.slice(a).search(/<\/mx-reply>/i);
+        return n < 0 ? h : h.slice(0, a) + h.slice(a + n + 11);
     }
     /** sichtbarer Text der formatierten Fassung (Clients zeigen sie statt body); [^<>] statt [^>]: sonst wächst die Zeit bei vielen „<“ quadratisch */
     const visible = h => String(h || '').replace(/<(br|\/p|\/div|\/li|\/h\d|\/blockquote)[^<>]*>/gi, ' ').replace(/<[^<>]*>/g, '')
@@ -219,7 +219,7 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
                     continue;
                 }
                 if (e.type !== 'm.room.message') continue;
-                if (wanted()) vet(id).then(v => { if (v.ok) hook('seen', id); }).catch(() => {});   // erst nach der Freigabe merken
+                if (wanted()) vet(id).then(v => { if (v.ok && joined.has(id)) hook('seen', id); }).catch(() => {});   // erst nach der Freigabe merken
                 if (active >= 8) { log('GhostChat: zu viele Befehle gleichzeitig – übersprungen'); continue; }
                 active++; screen(id, e).then(gone => (gone ? null : onMessage(id, e))).catch(er => log('GhostChat: Befehl:', er.message)).finally(() => { active--; });
             }
