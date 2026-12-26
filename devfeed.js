@@ -263,7 +263,12 @@ function create(core) {
         };
     }
 
-    return { tick, actions, cfg, FEEDS, DEFAULT_REPOS, _test: { gh, eventEmbed, releaseEmbed, ciEmbed, statusEmbed, reset: () => { lastGh = -Infinity; lastStatus = -Infinity; etags.clear(); cache.clear(); ghBlockedUntil = 0; } } };
+    /** neueste Releases eines Repos (auch für GhostChat/Telegram, community.js) – nur Titel und Link, nie 18+ */
+    async function releases(repo) {
+        const list = await gh('/repos/' + repo + '/releases?per_page=5');
+        return (Array.isArray(list) ? list : []).filter(r => r && !r.draft && !/🔞|nsfw|18\+/i.test(String(r.name) + ' ' + r.tag_name)).map(r => ({ id: String(r.id), name: clip(r.name || r.tag_name, 120), url: /^https:\/\/github\.com\//.test(r.html_url || '') ? r.html_url : '' }));
+    }
+    return { tick, actions, cfg, releases, FEEDS, DEFAULT_REPOS, _test: { gh, eventEmbed, releaseEmbed, ciEmbed, statusEmbed, reset: () => { lastGh = -Infinity; lastStatus = -Infinity; etags.clear(); cache.clear(); ghBlockedUntil = 0; } } };
 }
 
 module.exports = { create, FEEDS, DEFAULT_REPOS, statusStep };

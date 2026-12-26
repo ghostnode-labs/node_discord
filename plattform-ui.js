@@ -35,7 +35,7 @@ window.PLAT = (() => {
     // ---- Bereiche, die es (noch) nicht gibt: sichtbar mit Begründung ----
     const LATER = 'Kommt in einer späteren Ausbaustufe.';
     const NONE = {
-        chans: LATER, sevents: LATER, emojis: LATER, layout: LATER, devfeed: LATER, levels: LATER, leader: LATER, extras: LATER,
+        chans: LATER, emojis: LATER, layout: LATER,
         roles: t => LATER + (t ? ' Rollen zum Selbstwählen gibt es in Telegram nicht.' : ''),
         music: t => (t ? 'Telegram-Bots können keinem Sprach-Chat beitreten.' : 'GhostBot nimmt an GhostChat-Anrufen nicht teil.'),
         tts: t => (t ? 'Telegram-Bots können keinem Sprach-Chat beitreten.' : 'GhostBot nimmt an GhostChat-Anrufen nicht teil.'),
@@ -55,7 +55,7 @@ window.PLAT = (() => {
             ? 'Noch keine Gruppe gesehen. Telegram nennt Bots keine Liste: eine Gruppe erscheint, sobald der Bot dort hinzugefügt wird oder eine Nachricht bzw. einen Befehl bekommt.'
             : 'Der Bot ist in keinem freigegebenen Raum. Lade ihn in GhostChat in einen unverschlüsselten Raum ein.') + '</p>');
         if (C.tab === 'msgs') return compose(false, [key()]);
-        if (C.tab === 'events') return compose(true, [key()]) + h2('🎁 Giveaways', '<p class="muted">' + LATER + '</p>');
+        if (C.tab === 'events') return slot('detail', h2('🎁 Gewinnspiele', loadingP)) + compose(true, [key()]);
         return slot('detail', h2(title(), loadingP));
     }
 
@@ -125,6 +125,12 @@ window.PLAT = (() => {
                 + [0, 1, 2].map(i => '<label class="f"><span>RSS-/Atom-Feed ' + (i + 1) + ' (optional)</span><input type="url" data-rss maxlength="500" value="' + esc(a.rss[i] || '') + '"></label>').join('')
                 + (S.plat === 'matrix' ? '<p class="hint">⚠ Die Webseite hat bereits einen eigenen GhostChat-Ankündigungs-Bot – prüfe dort, was er schon postet, sonst erscheint es doppelt.</p>' : '')
                 + hint('Gemeldet wird nur, was nach dem Einschalten bzw. nach einem Neustart neu dazukommt.') + '<p><button class="btn gold" data-pa="autosave">Speichern</button></p>'); }
+        if (C.tab === 'sevents') return eventsView(d);
+        if (C.tab === 'levels') return levelsView(d);
+        if (C.tab === 'leader') return leaderView(d);
+        if (C.tab === 'events') return giveawayView(d);
+        if (C.tab === 'extras') return extrasView(d);
+        if (C.tab === 'devfeed') return devView(d);
         if (C.tab === 'members') return membersView(d);
         if (C.tab === 'mod') return modView(d);
         if (C.tab === 'automod') return automodView(d);
@@ -155,6 +161,37 @@ window.PLAT = (() => {
             + '<div class="row"><label class="f"><span>Zusätzlich zum Löschen</span><select id="pAmAct">' + [['delete', 'nichts'], ['warn', 'verwarnen'], ['mute', 'befristet stumm']].map(([v, l]) => '<option value="' + v + '"' + (a.action === v ? ' selected' : '') + '>' + l + '</option>').join('') + '</select></label><label class="f"><span>Stumm für Minuten</span><input type="number" id="pAmMute" min="1" max="1440" value="' + esc(a.mute) + '"></label></div>'
             + hint('Admins und Moderation sind ausgenommen. Es wird nie automatisch gebannt.') + '<p><button class="btn gold" data-pa="amsave">Speichern</button></p>') + rightsCard(d);
     }
+    // ---- Termine, Level, Gewinnspiele, Extras, Entwickler-Feeds ----
+    const check = (id, on, t) => '<label class="sw"><input type="checkbox" id="' + id + '"' + (on ? ' checked' : '') + '> ' + t + '</label>';
+    const saveBtn = (a, t) => '<p><button class="btn gold" data-pa="' + a + '">' + (t || 'Speichern') + '</button></p>';
+    const cmd = n => '<code>' + (S.plat === 'telegram' ? '/' : '!') + n + '</code>';
+    function eventsView(d) {
+        const list = d.events || [];
+        return h2('📅 Nächste Termine', d.error ? '<p class="muted">⚠ ' + esc(d.error) + '</p>' : list.length ? wide('<table><tr><th>Wann</th><th>Was</th><th>Wo</th></tr>' + list.map(e => '<tr><td>' + esc(dtl(e.start * 1000)) + '</td><td>' + esc(e.title) + '</td><td>' + esc(e.location || '') + '</td></tr>').join('') + '</table>') : '<p class="muted">Keine Termine in den nächsten 90 Tagen.</p>')
+            + h2('🔔 In diesem Raum ankündigen', check('pEvRemind', d.cfg.remind, 'Erinnerung vor Beginn') + '<label class="f"><span>Minuten vorher (10 bis 10080)</span><input type="number" id="pEvMin" min="10" max="10080" value="' + esc(d.cfg.minutes) + '"></label>'
+                + check('pEvCancel', d.cfg.cancel, 'Absage oder Verschiebung melden') + hint('Neue Termine meldet der Bereich „Auto-Posts“. Quelle ist der öffentliche Kalender der Webseite.') + saveBtn('evsave'));
+    }
+    const rankTable = (rows, reset) => rows.length ? wide('<table><tr><th>Platz</th><th>Name</th><th>Level</th><th>XP</th><th>Gewertet</th><th></th></tr>' + rows.map(r => '<tr><td>' + r.rank + '</td><td>' + esc(r.name) + '<div class="hint">' + esc(r.id) + '</div></td><td>' + r.level + '</td><td>' + r.xp + '</td><td>' + r.msgs + '</td><td>' + (reset ? '<button class="btn sm red" data-pa="xpreset" data-u="' + esc(r.id) + '" data-n="' + esc(r.name) + '">zurücksetzen</button>' : '') + '</td></tr>').join('') + '</table>') : '<p class="muted">Noch keine Punkte.</p>';
+    function levelsView(d) {
+        return h2('📈 Levels', check('pLvOn', d.cfg.on, 'Levels in diesem Raum zählen') + check('pLvSay', d.cfg.announce, 'Level-Aufstiege im Raum melden') + hint('Höchstens eine gewertete Nachricht je Minute und Person; gespeichert werden nur Zähler und Name, nie Inhalte. Ohne Aktivität wird der Stand nach 180 Tagen gelöscht. Befehle: ' + cmd('rang') + ', ' + cmd('rangliste') + '.' + (S.plat === 'telegram' ? ' Telegram zeigt dem Bot alle Nachrichten nur, wenn er Admin ist oder der Privacy Mode aus ist.' : '')) + saveBtn('lvsave'));
+    }
+    const leaderView = d => h2('🏆 Rangliste', rankTable(d.ranking, true) + '<p><button class="btn sm red" data-pa="xpreset">Alle Punkte dieses Raums löschen</button></p>' + (d.cfg.on ? '' : hint('Levels sind in diesem Raum ausgeschaltet.')));
+    function giveawayView(d) {
+        const rows = d.giveaways.map(g => '<tr><td>' + esc(g.prize) + '<div class="hint">' + g.winners + ' Gewinn(e)</div></td><td>' + (g.done ? 'beendet' : 'bis ' + esc(dtl(g.end))) + '</td><td>' + g.count + '</td><td>' + esc(g.drawn.join(', ') || '–') + '</td><td>'
+            + [g.done ? ['gwredraw', 'neu ziehen'] : ['gwend', 'jetzt auslosen'], ['gwdel', 'löschen']].map(([a, l]) => '<button class="btn sm' + (a === 'gwdel' ? ' red' : '') + '" data-pa="' + a + '" data-id="' + esc(g.id) + '">' + l + '</button>').join(' ') + '</td></tr>').join('');
+        return h2('🎁 Gewinnspiele', (rows ? wide('<table><tr><th>Preis</th><th>Stand</th><th>Dabei</th><th>Gezogen</th><th></th></tr>' + rows + '</table>') : '<p class="muted">Noch keines.</p>')
+            + '<div class="row"><label class="f"><span>Preis</span><input type="text" id="pGwPrize" maxlength="150"></label><label class="f"><span>Gewinne</span><input type="number" id="pGwWin" min="1" max="20" value="1"></label><label class="f"><span>Dauer in Minuten</span><input type="number" id="pGwMin" min="1" max="43200" value="1440"></label></div>'
+            + hint((S.plat === 'telegram' ? 'Teilnahme per Knopf unter der Nachricht oder mit ' : 'Teilnahme mit 🎉 als Reaktion oder mit ') + cmd('teilnehmen') + '. Die Liste wird 30 Tage nach dem Ende gelöscht. Die veröffentlichte Zufallszahl macht die Auslosung nachrechenbar.') + saveBtn('gwstart', 'Gewinnspiel starten'), 'sz-xl');
+    }
+    function extrasView(d) {
+        const rows = d.suggestions.map(s => '<tr><td>#' + s.n + '</td><td>' + esc(s.text) + '<div class="hint">' + esc(s.name) + ' · ' + esc(dtl(s.at)) + (S.plat === 'telegram' ? ' · 👍 ' + s.up + ' 👎 ' + s.down : '') + '</div></td><td>' + ({ yes: 'angenommen', no: 'abgelehnt' }[s.state] || 'offen') + '</td><td>'
+            + [['yes', 'annehmen'], ['no', 'ablehnen'], ['delete', 'löschen']].map(([w, l]) => '<button class="btn sm' + (w === 'delete' ? ' red' : '') + '" data-pa="sg" data-id="' + esc(s.id) + '" data-op="' + w + '">' + l + '</button>').join(' ') + '</td></tr>').join('');
+        return h2('✨ Extras', check('pFun', d.fun, 'Spaß-Befehle (' + cmd('8ball') + ', ' + cmd('auswahl') + ', ' + cmd('zufall') + ')') + check('pSg', d.suggest, 'Vorschläge (' + cmd('vorschlag') + ')') + saveBtn('exsave'))
+            + h2('💡 Vorschläge', rows ? wide('<table>' + rows + '</table>') : '<p class="muted">Noch keine.</p>')
+            + h2('Gibt es hier nicht', '<p class="muted">Starboard und eigene Sprachkanäle hängen an Discord-Funktionen (Reaktions-Ränge, Kanäle anlegen) und bleiben dort.</p>');
+    }
+    const devView = d => h2('🤖 Automatik: Entwickler-Feeds', [0, 1, 2].map(i => '<label class="f"><span>GitHub-Repository ' + (i + 1) + ' (besitzer/name)</span><input type="text" data-repo maxlength="140" value="' + esc(d.repos[i] || '') + '"></label>').join('')
+        + hint('Neue Releases werden mit Titel und Link gemeldet; nach einem Neustart wird nichts nachgeholt. CI- und Status-Kanäle bleiben Discord vorbehalten (Status gibt es unter „Auto-Posts“).') + saveBtn('devsave'));
     function drawDetail() { if (S.detail) put('detail', detail()); }
 
     function schedTable(list) {
@@ -167,7 +204,7 @@ window.PLAT = (() => {
         preview();
         if (!S.data) return refresh();
         if (C.tab === 'sched') return call('sched').then(r => fill('#pSched', schedTable(r.sched))).catch(fail);
-        if ($('#pane [data-slot="detail"]') && current()) { const k = key(); return call(C.tab === 'members' ? 'members' : C.tab === 'mod' || C.tab === 'automod' ? 'mod_info' : 'room', { key: k }).then(r => { if (k !== key()) return; S.detail = r; drawDetail(); }).catch(e => put('detail', h2(title(), errHtml(e)))); }
+        if ($('#pane [data-slot="detail"]') && current()) { const k = key(); return call(({ members: 'members', mod: 'mod_info', automod: 'mod_info', sevents: 'events', levels: 'levels', leader: 'levels', events: 'giveaways', extras: 'extras', devfeed: 'devfeed' })[C.tab] || 'room', { key: k }).then(r => { if (k !== key()) return; S.detail = r; drawDetail(); }).catch(e => put('detail', h2(title(), errHtml(e)))); }
     }
     let loading = null;
     function refresh() {
@@ -199,6 +236,16 @@ window.PLAT = (() => {
         if (a === 'mod') { const op = b.dataset.op;
             if ((op === 'kick' || op === 'ban') && !confirm((op === 'ban' ? 'Wirklich bannen?' : 'Wirklich aus dem Raum entfernen?') + ' ' + (b.dataset.n ? '„' + b.dataset.n.replace(/\p{C}/gu, '') + '“ ' : '') + '(' + b.dataset.u + ')')) return;
             return call('mod_do', { key: key(), action: op, user: b.dataset.u, reason: ($('#pReason') || {}).value || '', minutes: ($('#pMin') || {}).value || 0, confirm: true }).then(r => { toast('✅ ' + r.msg); load(); }).catch(fail); }
+        const send = (op, body) => { b.disabled = true; return call(op, Object.assign({ key: key() }, body)).then(done).catch(fail).finally(() => { b.disabled = false; }); };
+        if (a === 'evsave') return send('events_set', { remind: $('#pEvRemind').checked, cancel: $('#pEvCancel').checked, minutes: Number($('#pEvMin').value) }).then(load);
+        if (a === 'lvsave') return send('levels_set', { on: $('#pLvOn').checked, announce: $('#pLvSay').checked });
+        if (a === 'xpreset') { if (!confirm(b.dataset.u ? 'Punkte von „' + b.dataset.n + '“ löschen?' : 'Wirklich alle Punkte dieses Raums löschen?')) return; return send('xp_reset', { user: b.dataset.u || '', confirm: true }); }
+        if (a === 'gwstart') return send('gw_start', { prize: $('#pGwPrize').value, winners: Number($('#pGwWin').value), minutes: Number($('#pGwMin').value) });
+        if (a === 'gwend' || a === 'gwredraw') return send(a === 'gwend' ? 'gw_end' : 'gw_redraw', { id: b.dataset.id });
+        if (a === 'gwdel') { if (!confirm('Gewinnspiel samt Teilnehmerliste löschen?')) return; return send('gw_delete', { id: b.dataset.id }); }
+        if (a === 'exsave') return send('extras_set', { fun: $('#pFun').checked, suggest: $('#pSg').checked });
+        if (a === 'sg') { if (b.dataset.op === 'delete' && !confirm('Vorschlag löschen?')) return; return send('sg_do', { id: b.dataset.id, what: b.dataset.op }); }
+        if (a === 'devsave') return send('devfeed_set', { repos: [...document.querySelectorAll('[data-repo]')].map(i => i.value.trim()).filter(Boolean) });
         if (a === 'amsave') { const lines = id => $(id).value.split('\n').map(x => x.trim()).filter(Boolean); return call('automod_set', { key: key(), on: $('#pAmOn').checked, words: lines('#pAmWords'), links: $('#pAmLinks').checked, domains: lines('#pAmDom'), flood: $('#pAmFlood').checked, action: $('#pAmAct').value, mute: Number($('#pAmMute').value) }).then(done).catch(fail); }
         if (a === 'autosave') return call('auto_set', { key: key(), release: $('#pRel').checked, events: $('#pEv').checked, status: $('#pStat').checked, rss: [...document.querySelectorAll('[data-rss]')].map(i => i.value.trim()).filter(Boolean) }).then(done).catch(fail);
     });

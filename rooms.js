@@ -14,6 +14,7 @@ const { parseIn } = require('./extras');
 const { parseWhen } = require('./website');
 const { statusStep } = require('./devfeed');
 const moderation = require('./moderation');
+const community = require('./community');
 const netsafe = require('./netsafe');
 
 const SNOWFLAKE = /^\d{17,20}$/;
@@ -37,7 +38,7 @@ function create(core) {
 
     // Datei mit falschem Aufbau (auch gültiges JSON mit falschen Typen) darf den Bot nicht am Start hindern: je Feld Typ prüfen, sonst Vorgabe
     const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
-    const SHAPE = { chats: 'o', rooms: 'o', seen: 'o', gone: 'o', modlog: 'o', warns: 'o', members: 'o', sched: 'a', reminders: 'a', audit: 'a', unmutes: 'a', hadAdult: 'b' };
+    const SHAPE = { chats: 'o', rooms: 'o', seen: 'o', gone: 'o', modlog: 'o', warns: 'o', members: 'o', sched: 'a', reminders: 'a', audit: 'a', unmutes: 'a', hadAdult: 'b', xp: 'o', giveaways: 'a', suggestions: 'a', marks: 'o' };
     const data = Object.fromEntries(Object.entries(SHAPE).map(([k, t]) => [k, t === 'a' ? [] : t === 'b' ? false : {}]));
     const keepCopy = why => { log('Raumdaten unlesbar, Kopie wird behalten:', why); try { fs.copyFileSync(file, file + '.defekt-' + now()); } catch (x) { /* nichts zu kopieren */ } };
     let oldAdult = [];
@@ -51,6 +52,8 @@ function create(core) {
             data.sched = data.sched.filter(x => isObj(x) && Array.isArray(x.targets) && isObj(x.content));
             data.reminders = data.reminders.filter(r => isObj(r) && typeof r.key === 'string');
             data.audit = data.audit.filter(isObj); data.unmutes = data.unmutes.filter(isObj);
+            data.giveaways = data.giveaways.filter(g => isObj(g) && typeof g.key === 'string' && isObj(g.entrants) && Array.isArray(g.drawn));
+            data.suggestions = data.suggestions.filter(s => isObj(s) && typeof s.key === 'string' && Array.isArray(s.up) && Array.isArray(s.down));
             for (const [k, r] of Object.entries(data.rooms)) if (!isObj(r) || !isObj(r.welcome) || !isObj(r.auto)) delete data.rooms[k];
             for (const k of ['modlog', 'warns', 'members']) for (const [key, v] of Object.entries(data[k])) if (k === 'modlog' ? !Array.isArray(v) : !isObj(v)) delete data[k][key];
             if (wrong) keepCopy('falscher Aufbau');
@@ -119,12 +122,18 @@ function create(core) {
     function purge(key) {
         delete data.rooms[key]; delete data.gone[key]; delete data.seen[key];
         data.reminders = data.reminders.filter(r => r.key !== key);
-        mod.purge(key); platform.admin.forget(key); save();
+        mod.purge(key); com.purge(key); platform.admin.forget(key); save();
     }
     const back = key => { if (data.gone[key]) { delete data.gone[key]; save(); } };
     const hooks = plat => ({
         wanted: () => !!homeId(),
-        message: (id, m) => mod.message(plat + ':' + id, m),
+        async message(id, m) {
+            const gone = await mod.message(plat + ':' + id, m);
+            if (!gone) com.message(plat + ':' + id, m).catch(e => log('Level:', e.message));
+            return gone;
+        },
+        callback: (id, q) => com.callback(plat + ':' + id, q).catch(e => { log('Knopf:', e.message); return 'Das hat nicht geklappt.'; }),
+        reaction: (id, r) => com.reaction(plat + ':' + id, r),
         /** die Webseite lehnt die Gruppe ab: Gemerktes sofort weg */
         refused(id) { const key = plat + ':' + id; if (plat === 'telegram') delete data.chats[id]; delete data.seen[key]; mod.unsee(key); cache.delete(key); save(); },
         /** Bot ist (wieder) im Raum */
@@ -140,13 +149,13 @@ function create(core) {
             data.seen[plat + ':' + id] = now(); save();
         },
         /** aus der Oberfläche nehmen (18+) – Befehle und Erinnerungen der Gruppe bleiben */
-        hide(id) { if (plat === 'telegram') delete data.chats[id]; delete data.rooms[plat + ':' + id]; mod.purge(plat + ':' + id); dropTargets(plat + ':' + id, true); },
+        hide(id) { if (plat === 'telegram') delete data.chats[id]; delete data.rooms[plat + ':' + id]; mod.purge(plat + ':' + id); com.purge(plat + ':' + id); dropTargets(plat + ':' + id, true); },
         mark(id) { if (!adultIds.has(String(id))) { adultIds.add(String(id)); delete data.chats[id]; writeAdult(); save(); } },
         isAdult: id => adultIds.has(String(id)),
         /** Gruppe wurde zur Supergruppe (neue ID): Befehle, Einstellungen, Erinnerungen und Pläne mitnehmen */
         moved(from, to) {
             const a = plat + ':' + from, b = plat + ':' + to;
-            platform.admin.move(a, b); mod.move(a, b);
+            platform.admin.move(a, b); mod.move(a, b); com.move(a, b);
             if (data.rooms[a]) { data.rooms[b] = data.rooms[a]; delete data.rooms[a]; }
             for (const r of data.reminders) if (r.key === a) r.key = b;
             for (const x of data.sched) { x.targets = x.targets.map(t => (t === a ? b : t)); if (x.left) x.left = x.left.map(t => (t === a ? b : t)); for (const e of x.errors || []) if (e.key === a) e.key = b; }
@@ -172,6 +181,9 @@ function create(core) {
     const welcomes = new Map();
     const mod = moderation.create({ platform, data: () => data, save, flush, now, log, homeId, active, roomCfg, roomW, batchMs: core.batchMs, blocked: plat => plat === 'telegram' && adultBroken,
         adapters: plat => (plat === 'telegram' ? tg() : mx()) });
+    const com = community.create({ platform, data: () => data, save, flush, now, log, homeId, active, roomCfg, roomW, sources: core.sources || {},
+        adapters: plat => (plat === 'telegram' ? tg() : mx()), deliver: (key, c) => deliver(key, c),
+        ref: key => { const t = split(key); return t.plat === 'telegram' ? (adultBroken ? null : data.chats[t.id]) : t.id; } });
     if (tg()) tg().bind(hooks('telegram'));
     if (mx()) mx().bind(hooks('matrix'));
 
@@ -338,9 +350,10 @@ function create(core) {
     }
     platform.register('erinnere', { desc: 'Erinnerung in diesem Raum: 2h Text · liste · loeschen Nr.', usage: 'Zeit Text', when: () => !!homeId(), run: (t, c) => remind(t, c) });
     platform.register('meinedaten', { desc: 'Was der Bot über dich gespeichert hat (hier) – „loeschen“ entfernt es', usage: '[loeschen]', when: () => !!homeId(), run: (t, c) => {
-        const list = mine(c), erase = /^(loeschen|löschen)$/i.test(t), p = mod.personal(c.room, c.user.id, erase);
-        if (erase) { data.reminders = data.reminders.filter(r => !list.includes(r)); save(); return { content: 'Gelöscht: ' + list.length + ' Erinnerungen in diesem Raum' + (p.seen ? ' und „zuletzt gesehen“' : '') + '.' + (p.warns ? ' Verwarnungen verfallen nach 90 Tagen.' : '') }; }
-        return { content: 'In diesem Raum gespeichert: ' + list.length + ' offene Erinnerungen (`' + c.prefix + 'erinnere liste`), ' + p.warns + ' Verwarnungen' + (p.seen ? ', Name und „zuletzt gesehen“' : '') + '. Nachrichteninhalte speichert der Bot nicht.'
+        const list = mine(c), erase = /^(loeschen|löschen)$/i.test(t), p = mod.personal(c.room, c.user.id, erase), q = com.personal(c.room, c.user.id, erase);
+        const more = (q.has ? ', Level ' + q.level + ' (' + q.xp + ' XP)' : '') + (q.giveaways ? ', ' + q.giveaways + ' Gewinnspiel-Teilnahmen' : '') + (q.suggestions ? ', ' + q.suggestions + ' Vorschläge' : '');
+        if (erase) { data.reminders = data.reminders.filter(r => !list.includes(r)); save(); return { content: 'Gelöscht: ' + list.length + ' Erinnerungen in diesem Raum' + (p.seen ? ' und „zuletzt gesehen“' : '') + (more ? ', außerdem gelöscht: ' + more.slice(2) : '') + '.' + (p.warns ? ' Verwarnungen verfallen nach 90 Tagen.' : '') }; }
+        return { content: 'In diesem Raum gespeichert: ' + list.length + ' offene Erinnerungen (`' + c.prefix + 'erinnere liste`), ' + p.warns + ' Verwarnungen' + (p.seen ? ', Name und „zuletzt gesehen“' : '') + more + '. Nachrichteninhalte speichert der Bot nicht.'
             + (p.about.length ? '\nModerations-Protokoll über dich:\n' + p.about.slice(0, 10).map(e => '• ' + when(e.at) + ' – ' + e.label + (e.reason ? ': ' + e.reason : '')).join('\n') : '') };
     } });
     async function runReminders() {
@@ -416,6 +429,7 @@ function create(core) {
             if (young.length !== data.audit.length) { data.audit = young; save(); }
             for (const [key, at] of Object.entries(data.gone)) if (now() - at > KEEP_GONE) purge(key);
             await mod.tick();
+            await com.tick();
             await runReminders();
             if (!active()) { cursor = { release: null, events: null, status: {}, rss: new Map() }; welcomes.clear(); return; }
             for (const x of data.sched.filter(s => !s.paused && s.at <= now())) {
@@ -529,6 +543,11 @@ function create(core) {
     };
     async function handle(b, who, discord) {
         const op = String((b && b.op) || '');
+        if (Object.prototype.hasOwnProperty.call(com.OPS, op)) {   // Termine, Level, Gewinnspiele, Extras: immer nur für sichtbare Räume
+            const v = await need(b.key), r = await com.OPS[op](v.key, b);
+            if (/_set$|_do$|^gw_|^xp_/.test(op)) audit(who, 'Gemeinschaft: ' + op, v.key);
+            return Object.assign({ room: v }, r);
+        }
         if (!Object.prototype.hasOwnProperty.call(OPS, op)) bad('Unbekannte Aktion.');
         return OPS[op](b, who, discord);
     }

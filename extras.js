@@ -269,4 +269,4 @@ function create(core) {
     return { COMMANDS, H, EPH, onComponent, tick, onReaction, onGuild, onVoiceState, voiceCount, settingsOf, saveSettings, _test: { parseIn, suggEmbed } };
 }
 
-module.exports = { create, parseIn };
+module.exports = { create, parseIn, BALL };

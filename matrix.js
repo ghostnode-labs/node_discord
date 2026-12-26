@@ -181,6 +181,7 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
         if (!parents.has(k)) {
             if (parents.size > 200) parents.clear();
             parents.set(k, hs('GET', '/rooms/' + rid(roomId) + '/event/' + encodeURIComponent(id)).catch(() => { parents.delete(k); return null; }));
+            const t = setTimeout(() => parents.delete(k), 30000); if (t.unref) t.unref();   // Inhalt nicht länger als nötig im Speicher
         }
         return parents.get(k);
     }

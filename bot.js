@@ -225,6 +225,7 @@ const R = require('./rooms').create({ platform: PL, tg: TG, mx: MX, log: (...a) 
     status: () => platformStatus(), adminUrl: CFG.nexus + '/admin.php?tab=ghostchat',
     sources: {
         release: () => latestRelease(),
+        releases: repo => DF.releases(repo),
         events: async () => (SITE ? (await SITE.call('svc_calendar', { count: 10 })).items || [] : []),
         status: async () => { const r = await fetch(CFG.nexus + '/status.php?format=json', { signal: AbortSignal.timeout(10000), headers: { 'User-Agent': 'ghostnode-bot' } }); const j = r.ok ? await r.json() : null; return j && !j.stale ? j.services || [] : []; },
         rss: async u => { const r = await require('./netsafe').safeFetch(u, { timeout: 15000, headers: { 'User-Agent': 'ghostnode-bot (RSS)' } }); if (!r.ok) throw new Error('Feed nicht erreichbar (HTTP ' + r.status + ').'); return require('./website').rssParse(await r.text()); },
