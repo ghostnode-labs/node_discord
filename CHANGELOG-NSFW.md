@@ -3,7 +3,7 @@
 This file holds the details of the 18+ area. The public README only says "🔞 ***".
 The bot never generates sexual content itself. Images only come from the image sources the website already offered (the website keeps its filters, forced blacklist and API keys). Minors are never involved: every member without website "Verified 18+" is excluded everywhere.
 
-### Unreleased – 🔞 Whoever waited checks again
+### 2.25.0 – 🔞 Whoever waited checks again
 
 - **Old bug:** `/ampel gruen` (Discord and Telegram) waited for the website and then overwrote a `/ampel rot`, `aus`, `gelb`, safeword or panic that had arrived meanwhile. Now every change counts per person (and per server / panic); a late result only applies if nothing changed. The own red light is no longer removed while the check is still running.
 - The same rule for: the gate itself (`check`, `tgCheck` look again after their queries), `/verifizieren` and the 18+ ping roles (not given, or taken back), Telegram join requests, the website panic state (a late older answer no longer switches 18+ back on), the verify caches, dashboard save "on" versus "all 18+ off", announcements, the light board, 18+ auto posts (also resume/save in the dashboard).

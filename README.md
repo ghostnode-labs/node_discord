@@ -14,7 +14,7 @@ Your **GhostID** is your permanent account number across GhostNode services.
 
 Run `node scripts/export-commands.js` offline to rebuild [the public slash command list](docs/commands.json). It includes built-in commands and their Discord options. Server-specific commands are excluded.
 
-Files: `bot.js` (gateway, REST, VRC Nexus commands), `features.js` (community features), `server.js` (server management in the dashboard), `siteapi.js` (signed calls to and from the website), `website.js` (functions of the former website bot), `adult.js` (🔞 ***), `music.js` (music via Lavalink), `rooms.js`, `moderation.js` and `plattform-ui.js` (GhostChat and Telegram in the dashboard), `vorlesen.js` (read-aloud translator), `netsafe.js` (checks for foreign addresses), `relay.js` (fetches own radio links), `localaudio.js` (shared 127.0.0.1 audio server), `extras.js` (info, reminders, suggestions, starboard, temp voice, fun), `clubs.js` (VRC Nexus club sync), `store.js` (storage), `dashboard.js` + `dashboard.html` (web dashboard), `test/` (`npm test`, no dependencies).
+Files: `bot.js` (gateway, REST, VRC Nexus commands), `features.js` (community features), `server.js` (server management in the dashboard), `siteapi.js` (signed calls to and from the website), `website.js` (functions of the former website bot), `adult.js` (🔞 ***), `music.js` (music via Lavalink), `rooms.js`, `moderation.js`, `community.js` and `plattform-ui.js` (GhostChat and Telegram in the dashboard), `vorlesen.js` (read-aloud translator), `netsafe.js` (checks for foreign addresses), `relay.js` (fetches own radio links), `localaudio.js` (shared 127.0.0.1 audio server), `extras.js` (info, reminders, suggestions, starboard, temp voice, fun), `clubs.js` (VRC Nexus club sync), `store.js` (storage), `dashboard.js` + `dashboard.html` (web dashboard), `test/` (`npm test`, no dependencies).
 
 | Area | Commands / behaviour |
 |---|---|
@@ -185,6 +185,19 @@ The image is Node.js 22, and no npm packages are installed. The console shows `W
   - *your Discord account is not a member* → check which Discord account is linked on the GhostNode website (Mein Bereich),
   - *no "Manage Server" right* → you need "Manage Server", "Administrator" or be the owner.
   After inviting the bot or changing roles, click **⟳ Server neu prüfen** – no new sign-in needed.
+
+### New in 2.25.0 – community features for GhostChat and Telegram
+- Per room on the home server, **off by default**:
+  - **Events:** reminders before events from the website calendar, and a notice when an event is cancelled or moved.
+  - **Giveaways:** join by button (Telegram), reaction or `teilnehmen` (GhostChat). A check value is posted at the start and the random number at the end, so everyone can verify the draw. People who left the room are skipped and counted.
+  - **Levels:** `rang` and `rangliste`; at most one counted message per minute, never any content.
+  - **Extras:** suggestions with voting, `8ball`, `auswahl`, `zufall`.
+  - **Developer feeds:** new GitHub releases (US provider, CLOUD Act; only queried when a repository is entered).
+- `/termine` marks cancelled events; posts about new events skip them.
+- `/meinedaten` also shows and deletes points, giveaway entries, suggestions and votes. Kept: points 180 days without activity, giveaways 30 days after the end, suggestions and votes 90 days.
+- AutoMod in GhostChat reads formatted messages more thoroughly; quotes are only ignored if they match the original message. Groups and rooms no longer wait for each other.
+- 🔞 ***
+- Telegram updates now also include `callback_query`; GhostChat also reads reactions.
 
 ### New in 2.24.0 – GhostChat and Telegram in the dashboard
 - On **one home server** (`HOME_GUILD_ID`) the bot owner (`OWNER_ID`) can switch the dashboard between **Discord, GhostChat and Telegram**. Other servers and other people see no difference; without `HOME_GUILD_ID` nothing changes.
