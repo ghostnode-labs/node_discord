@@ -925,6 +925,11 @@
         "required": true,
         "max_length": 10,
         "autocomplete": true
+      },
+      {
+        "type": 6,
+        "name": "person",
+        "description": "Nachrichten dieser Person vorlesen (an, sobald sie in den Text-Chat des Sprachkanals schreibt)"
       }
     ]
   },

@@ -98,7 +98,7 @@ async function setup(opts = {}) {
         if (x && m === 'GET') { if (!channels[x[1]]) throw Object.assign(new Error('?'), { status: 404 }); return Object.assign({ id: x[1] }, channels[x[1]]); }
         x = /^\/guilds\/G\/members\/(\d+)$/.exec(route);
         if (x) { if (!members[x[1]]) throw Object.assign(new Error('?'), { status: 404 }); return members[x[1]]; }
-        return { id: 'm' + sent.length };
+        return { id: m === 'POST' && route === '/channels/V/messages' ? '5000' : 'm' + sent.length };
     };
     const log = (...a) => logs.push(a.join(' '));
     let T;
@@ -655,8 +655,9 @@ test('Vorlesen: andere Person vormerken – Hinweis, an mit der ersten eigenen N
         assert.strictEqual(T._test.guild('G').people.size, 0, 'nur vorgemerkt'); assert.strictEqual(h.voice.length, 0);
         await fails(cmd('10', 'de-en', '8'), /schon vorgemerkt/);
         await fails(cmd('7', 'de-en', '10'), /bitte kurz warten/);
-        assert.strictEqual(T.onMessage(h.msg('8', 'anderer Kanal')), false, 'Textkanal schaltet nicht ein');
-        assert.strictEqual(T.onMessage(h.msg('8', 'Hallo', { channel_id: 'V' })), true);
+        assert.strictEqual(T.onMessage(h.msg('8', 'anderer Kanal', { id: '6000' })), false, 'Textkanal schaltet nicht ein');
+        for (const id of ['4999', '5000', 'x']) assert.strictEqual(T.onMessage(h.msg('8', 'vor dem Hinweis geschrieben', { channel_id: 'V', id })), false, 'nur Nachrichten nach dem Hinweis');
+        assert.strictEqual(T.onMessage(h.msg('8', 'Hallo', { channel_id: 'V', id: '5001' })), true);
         await wait(() => h.S.translated.length === 1 && h.L.fetched.length);
         assert.strictEqual(h.S.translated[0].q, 'Hallo');
         assert.strictEqual(T.onMessage(h.msg('8', 'privat', {})), false, 'auch danach nur der Sprachkanal-Chat');
@@ -671,29 +672,35 @@ test('Vorlesen: andere Person vormerken – Hinweis, an mit der ersten eigenen N
         assert.match((await cmd('8', 'de-en', '10')).content, /vorgemerkt/);
         await fails(cmd('7', 'aus', '10'), /nur, wenn du sie vorgemerkt hast/);
         assert.match((await cmd('8', 'aus', '10')).content, /ist Vorlesen|Vorlesen ist für <@10> aus/);
-        assert.strictEqual(T.onMessage(h.msg('10', 'x', { channel_id: 'V' })), false);
+        assert.strictEqual(T.onMessage(h.msg('10', 'x', { channel_id: 'V', id: '6001' })), false);
         assert.match((await cmd('10', 'de-en', '7')).content, /vorgemerkt/);
         h.state('7', 'W'); h.state('7', 'V');
-        assert.strictEqual(T.onMessage(h.msg('7', 'x', { channel_id: 'V' })), false, 'Kanalwechsel löscht');
+        assert.strictEqual(T.onMessage(h.msg('7', 'x', { channel_id: 'V', id: '6002' })), false, 'Kanalwechsel löscht');
         assert.match((await ask(h, '10', 'aus')).content, /nicht eingeschaltet/);
+        await fails(cmd('8', 'de-en', '10'), /möchte gerade nicht/);   // vorsorgliches „aus“ zählt
+        assert.match((await ask(h, '10', 'de-en')).content, /für dich an/); await ask(h, '10', 'stopp');
     } finally { h.close(); }
 });
 test('Vorlesen: ohne zugestellten Hinweis keine Vormerkung; Vormerkung läuft ab', async () => {
-    let t = Date.now(), fail = true;
+    let t = Date.now(), fail = true, noId = true;
     const h = await setup({ now: () => t, rest: async (m, route) => {
         if (m === 'POST' && fail) throw Object.assign(new Error('?'), { status: 403 });
         if (/^\/channels\/V$/.test(route)) return { id: 'V', type: 2 };
-        return { id: 'x' };
+        return { id: noId ? undefined : '5000' };
     } });
     try {
         h.T.saveSettings('G', { on: true, voicechat: true }, []);
         const cmd = () => h.T.H.ttts(Object.assign(h.it('7'), { data: { resolved: { users: { 8: { id: '8' } } } } }), { sprachen: 'de-en', person: '8' });
         await fails(cmd(), /Ohne Hinweis an die Person geht es nicht/);
         assert.strictEqual(h.T.onMessage(h.msg('8', 'x', { channel_id: 'V' })), false);
-        fail = false; t += 61000;
+        fail = false; t += 61000; await fails(cmd(), /gerade erst angesprochen/);
+        t += 600000; await fails(cmd(), /Ohne Hinweis/);   // Antwort ohne ID zählt nicht als zugestellt
+        noId = false; t += 600000;
         assert.match((await cmd()).content, /vorgemerkt/);
+        h.M.hooks.gone('G'); assert.strictEqual(h.T._test.guild('G').marks.size, 0, 'Bot entfernt: keine Vormerkung mehr');
+        t += 600000; assert.match((await cmd()).content, /vorgemerkt/);
         t += 3600001;
-        assert.strictEqual(h.T.onMessage(h.msg('8', 'x', { channel_id: 'V' })), false);
+        assert.strictEqual(h.T.onMessage(h.msg('8', 'x', { channel_id: 'V', id: '6000' })), false);
         assert.strictEqual(h.T._test.guild('G').marks.size, 0);
     } finally { h.close(); }
 });
