@@ -610,6 +610,18 @@ test('🔞 S6: schon vorhandene Ping-Rollen werden beim ersten Abschalten einmal
     assert.ok(w.A.cfg(G).audit.some(x => /Mitgliederliste/.test(x.what)));
 });
 
+test('🔞 Not-Aus: je Server nur ein Entzugs-Durchlauf zugleich – der Takt wartet auf den laufenden', async () => {
+    const w = ready(), c = w.A.cfg(G); c.pings = [R_PING]; const ids = Array.from({ length: 12 }, (_, i) => '5000000000000000' + (10 + i));
+    for (const id of ids) { c.granted[id] = Date.now(); w.members[id] = [R_18]; }
+    const go = holdRole(w, 'DELETE');
+    w.calls.length = 0;
+    const p = w.A.stripAll(G, 'Not-Aus'); await tickle();
+    const takte = [1, 2, 3].map(() => w.A.stripAll(G, 'Takt', Date.now())); await tickle();
+    go(); await Promise.all([p, ...takte]);
+    for (const id of ids) for (const r of [R_18, R_PING]) assert.strictEqual(w.calls.filter(x => x.m === 'DELETE' && x.route === '/guilds/' + G + '/members/' + id + '/roles/' + r).length, 1, id + ' ' + r);
+    assert.deepStrictEqual(ids.filter(id => c.granted[id]), []);
+});
+
 test('🔞 M2: ein spät zu Ende kommender Entzug vergisst eine neuere Vergabe nicht', async () => {
     const w = world(); const c = w.A.cfg(G); c.on = true; c.role = R_18;
     const site = { call: async a => (a === 'nsfw_state' ? { on: true } : { verified: [V18] }) };

@@ -3,7 +3,7 @@
 This file holds the details of the 18+ area. The public README only says "🔞 ***".
 The bot never generates sexual content itself. Images only come from the image sources the website already offered (the website keeps its filters, forced blacklist and API keys). Minors are never involved: every member without website "Verified 18+" is excluded everywhere.
 
-### Unreleased (2.25.1) – 🔞 Protection follow-up
+### 2.25.1 – 🔞 Protection follow-up
 
 - **Removing roles:** the note about a given role is only deleted once the role is really gone (or role/member no longer exist); otherwise the tick tries again with a growing pause (1 to 60 minutes). A role is noted before it is given. Self-taken 18+ ping roles are noted too and removed on panic, switch-off or lost verification, even if they were since removed from the settings.
 - **Right before sending** (also after a rate-limit wait): website posts, own 18+ commands, `/grenzen` shown in the channel (the shown person is checked too), announcements and their buttons. Tag suggestions are checked again after the query. Applying a layout with 18+ channels stops at panic or switch-off.
@@ -13,6 +13,7 @@ The bot never generates sexual content itself. Images only come from the image s
 - **Role changed in the dashboard:** the role ID is noted per person; removal takes every noted role (also after the setting was changed or cleared).
 - A retried removal keeps the role if 18+ is on again and the person is verified. A newly taken ping role cancels an old pending ping removal. Pending removals appear in the data export; leftovers are cleaned up; only the first failure and the success are logged. An RSVP stopped by a safeword is taken back. At the first panic or switch-off, people who already hold a configured 18+ ping role are read once from the member list (needs the members intent; otherwise noted in the log).
 - A broken settings entry falls back to the default (never "on") and no longer stops the tick for other servers.
+- Only one removal run per server at a time: with several hundred members the runs no longer slow each other down.
 - Tests: `test/onebot.test.js`, `test/telegram18.test.js`, `test/layout.test.js` (mocked).
 
 ### 2.25.0 – 🔞 Whoever waited checks again

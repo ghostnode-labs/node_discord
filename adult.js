@@ -272,7 +272,13 @@ function create(core) {
         store.save(gid);
     }
     /** alle vom Bot vergebenen 18+-Rollen entfernen (Not-Aus / Server aus); mit t (Takt) nur, was fällig ist */
-    async function stripAll(gid, why, t) {
+    const stripping = new Map();   // je Server nur ein Durchlauf zugleich
+    function stripAll(gid, why, t) {
+        if (t !== undefined && stripping.has(gid)) return stripping.get(gid);   // der Takt wartet auf den laufenden
+        const p = stripRun(gid, why, t).finally(() => { if (stripping.get(gid) === p) stripping.delete(gid); });
+        stripping.set(gid, p); return p;
+    }
+    async function stripRun(gid, why, t) {
         await stripRecall(m => m.gid === String(gid)).catch(() => {});   // 🔞 *** gezeigte Antworten zurücknehmen
         await scanPings(gid);
         const a = cfg(gid);
