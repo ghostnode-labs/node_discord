@@ -10,6 +10,7 @@ const { parseIn } = require('./extras');
 
 const KEEP = 90 * 86400000, MAX_LOG = 300, MAX_SEEN = 500, MAX_SEEN_ROOMS = 200, MAX_WARNS = 20, FLOOD_N = 6, FLOOD_MS = 5000;
 const MIN_MUTE = 60000, MAX_MUTE = 28 * 86400000;
+const MUTED = -4213;   // eigener, ungewöhnlicher Wert: an ihm erkennt der Bot sein Stumm wieder (ein von Hand gesetztes -1 bleibt unberührt)
 const ACTIONS = { warn: 'Verwarnung', unwarn: 'Verwarnungen gelöscht', mute: 'Stumm', unmute: 'Stumm aufgehoben', kick: 'Entfernt', ban: 'Gebannt', unban: 'Bann aufgehoben', delete: 'Nachricht gelöscht' };
 /** was der Bot je Funktion braucht (Anzeige im Dashboard und Doku) */
 const NEEDS = {
@@ -104,6 +105,8 @@ function create(core) {
         if (!t.bot[action]) bad('Dem Bot fehlt: ' + missing(c.plat, action) + '.');
         const reason = clean(o.reason, 200), name = t.name || o.name || uid;
         if ((action === 'kick' || action === 'mute') && (c.plat === 'telegram' ? t.status === 'kicked' : (await c.a.membership(c.room, uid)) === 'ban')) bad('Diese Person ist gebannt – nur „entbannen“ ändert das.');
+        // eine dauerhafte Einschränkung ginge beim Entfernen verloren (die Person käme ohne sie zurück)
+        if (action === 'kick' && c.plat === 'telegram' && c.room.type === 'supergroup' && t.status === 'restricted' && (!t.until || t.until * 1000 > now() + 366 * 86400000)) bad('Diese Person ist dauerhaft eingeschränkt – „kick“ würde das aufheben. Nimm „bann“ oder ändere es in Telegram.');
         let ms = 0, note = '';
         if (action === 'warn') note = ' (' + addWarn(key, uid, o.by, reason) + '. Verwarnung)';
         else if (action === 'unwarn') { const r = d().warns[key]; if (r) delete r[uid]; }
@@ -162,7 +165,7 @@ function create(core) {
         const s = await levelNow(c, uid), old = noteOf(key, uid), ours = !!old && old.set === s.cur;
         if (s.level >= 50 || s.level >= s.bot) bad('Gegen Admins/Moderation dieses Raums geht das nicht.');
         if (s.muted && !ours) bad(ALREADY);
-        const set = Math.min(-1, s.send - 1);
+        const set = Math.min(MUTED, s.send - 1);
         await noted(key, uid, { at: now() + ms, prev: ours ? old.prev : s.cur, set }, () => c.a.setLevel(c.room, uid, set));
     }
     async function unmuteMatrix(c, key, uid) {
@@ -306,7 +309,7 @@ function create(core) {
     async function tick() {
         const x = d();
         x.unmutes = x.unmutes.filter(u => u && typeof u.key === 'string' && typeof u.user === 'string');
-        for (const u of x.unmutes.filter(y => y.at <= now())) {
+        for (const u of x.unmutes.filter(y => y.at <= now() && !(y.next > now()))) {
             try {
                 if (u.tg) { forget(u); continue; }   // Telegram hebt selbst auf
                 await locked(u.key, async () => {
@@ -316,7 +319,10 @@ function create(core) {
                     if (s.cur === u.set) { await c.a.setLevel(c.room, u.user, u.prev); record(u.key, 'unmute', u.user, u.user, 'Zeit abgelaufen', ''); }
                     forget(u);
                 });
-            } catch (e) { log('Stumm aufheben wartet:', e.message); }
+            } catch (e) {   // z. B. Recht entzogen: mit wachsendem Abstand erneut (30 s … 6 h), nicht alle 15 s
+                u.tries = (u.tries || 0) + 1; u.next = now() + Math.min(15000 * 2 ** u.tries, 6 * 3600000); save();
+                log('Stumm aufheben wartet (Versuch ' + u.tries + '):', e.message);
+            }
         }
         let n = 0;
         const cut = now() - KEEP;

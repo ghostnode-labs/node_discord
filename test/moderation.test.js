@@ -41,7 +41,8 @@ function fakes(o = {}) {
         if (/\/state\/[^/]+\/$/.test(p)) return res(404, { errcode: 'M_NOT_FOUND' });
         if (/\/state$/.test(p)) return res(200, (opt.createVersion ? [{ type: 'm.room.create', state_key: '', sender: '@gruender:x', content: { room_version: opt.createVersion } }] : []).concat({ type: 'm.room.power_levels', state_key: '', content: pl() }));
         if (/joined_members$/.test(p)) return res(200, { joined: { '@bot:x': {}, '@mod:x': {}, '@mia:x': { display_name: 'Mia' } } });
-        if (/\/event\//.test(p)) return res(200, { sender: '@mia:x' });
+        if (/\/event\//.test(p) && opt.noEvent) return res(404, { errcode: 'M_NOT_FOUND' });
+        if (/\/event\//.test(p)) return res(200, { sender: '@mia:x', content: opt.parent || { body: 'x' } });
         mx.push([p.replace(/^\/rooms\/[^/]+\//, '').replace(/\/[0-9a-f-]{36}$/, ''), body]);
         return res(200, {});
     };
@@ -109,7 +110,7 @@ test('GhostChat: Power-Level entscheiden; stumm befristet und zurück; Rechteanz
     await f.mxSay('@mod:x', '!bann @bot:x'); assert.match(f.mx.at(-1)[1].body, /Bot/);
     assert.ok(!f.mx.some(c => ['ban', 'kick', 'levels'].includes(c[0])));
     await f.mxSay('@mod:x', '!stumm 10m Ruhe', { 'm.relates_to': { 'm.in_reply_to': { event_id: '$x' } } });
-    assert.strictEqual(f.levels['@mia:x'], -1);
+    assert.strictEqual(f.levels['@mia:x'], -4213);
     const list = await f.R.handle({ op: 'members', key: mxk }, 'x');
     assert.deepStrictEqual(list.members.map(m => [m.name, m.role, m.protected]), [['bot', 'Moderation (50)', true], ['mod', 'Moderation (50)', true], ['Mia', 'stumm', false]]);
     f.step(11 * 60000); await f.R.tick();
@@ -195,14 +196,14 @@ test('M2: GhostChat-Stumm setzt nur den eigenen Wert zurück, hintereinander, au
     }
     const g = fakes(); g.opt.gap = 20;
     await Promise.all([stumm(g.R, '@mia:x'), stumm(g.R, '@tom:x')]);
-    assert.deepStrictEqual([g.levels['@mia:x'], g.levels['@tom:x'], g.R._data().unmutes.length], [-1, -1, 2]);
+    assert.deepStrictEqual([g.levels['@mia:x'], g.levels['@tom:x'], g.R._data().unmutes.length], [-4213, -4213, 2]);
     const h = fakes(); h.levels['@mia:x'] = -50;
     assert.match(await stumm(h.R, '@mia:x'), /schon eingeschränkt/); assert.strictEqual(h.levels['@mia:x'], -50);
     const i = fakes(); let gemerkt = -1;
     i.opt.onPut = () => { gemerkt = fs.existsSync(i.file) ? (JSON.parse(fs.readFileSync(i.file, 'utf8')).unmutes || []).length : 0; };
     await stumm(i.R, '@mia:x'); assert.strictEqual(gemerkt, 1, 'vor dem Aufruf auf der Platte');
     i.R.flush(); i.step(2 * 86400000);
-    const R = i.again(); i.M._t.joined.clear(); await R.tick(); i.M._t.joined.add('!ok:x'); await R.tick();
+    const R = i.again(); i.M._t.joined.clear(); await R.tick(); i.M._t.joined.add('!ok:x'); i.step(60000); await R.tick();
     assert.deepStrictEqual([i.levels['@mia:x'], R._data().unmutes.length], [undefined, 0]);
 });
 
@@ -255,6 +256,7 @@ test('S1/S2: Umgehungen des AutoMod greifen nicht; Zitate zählen nicht als eige
     await f.R.handle({ op: 'automod_set', key: mxk, on: true, words: ['pfui'], links: true }, 'x');
     const geloescht = async (body, c) => { f.mx.length = 0; await f.mxSay('@mia:x', body, c); return f.mx.some(x => /^redact/.test(x[0])); };
     assert.strictEqual(await geloescht('harmlos', { format: 'org.matrix.custom.html', formatted_body: '<b>pf</b>ui' }), true);
+    f.opt.parent = { body: 'siehe https://doku.example', formatted_body: 'pfui' };
     assert.strictEqual(await geloescht('> <@admin:x> siehe https://doku.example\n\ndanke @mod:server.de!', { 'm.relates_to': { 'm.in_reply_to': { event_id: '$a' } }, format: 'org.matrix.custom.html', formatted_body: '<mx-reply><blockquote><a href="https://doku.example">pfui</a></blockquote></mx-reply>danke' }), false);
 });
 
@@ -342,4 +344,82 @@ test('Telegram: eine langsame Webseite hält andere Nachrichten nicht auf, fragt
     assert.ok(!f.R._data().chats['-100'] && !f.R._data().members[tg], 'nach dem Verlassen nichts mehr eintragen');
     const g = fakes(); await g.say(TG.MIA, 'x'); await g.say(136817688, 'Werbung', { msg: { sender_chat: { id: -900, type: 'channel', title: 'Kanal X' } } });
     assert.deepStrictEqual(Object.keys(g.R._data().members[tg]), [String(TG.MIA)]);
+});
+
+// ---------------- Reste aus der Prüfung von 2.24.0 ----------------
+const automodMx = async (f, extra) => f.R.handle(Object.assign({ op: 'automod_set', key: mxk, on: true, words: ['pfui', 'böses'], links: true }, extra), 'x');
+const weg = async (f, body, content) => { f.mx.length = 0; await f.mxSay('@mia:x', body, content); return f.mx.some(c => /^redact/.test(c[0])); };
+const fmt = formatted_body => ({ format: 'org.matrix.custom.html', formatted_body });
+
+test('R1: formatierte Fassung wird richtig gelesen; bösartige Muster kosten wenig Zeit', async () => {
+    const f = fakes(); await automodMx(f);
+    for (const h of ['<span title=">">pfui</span> <span title="<">x</span>', 'p<!-- > -->fui', 'pf&shy;ui', 'b&ouml;ses', '<a href=\'https://evil.com\' title=">">hier</a>']) assert.strictEqual(await weg(f, 'harmlos', fmt(h)), true, 'FALL ' + h);
+    assert.strictEqual(await weg(f, 'harmlos', fmt('<span data-x="pfui">gut</span><!-- pfui -->')), false);
+    for (const muster of ['<', '<a href="', '<!--', '<a ', '&', '<mx-reply>', '<a href=', '<a b="', '<x y=\'>'].map(m => m.repeat(60000 / m.length))) {
+        const start = Date.now(); await weg(f, 'x', fmt(muster)); assert.ok(Date.now() - start < 130, muster.slice(0, 12) + ' ' + (Date.now() - start));
+    }
+});
+
+test('R2: selbst gebaute oder nicht ladbare Zitate zählen als eigener Text', async () => {
+    const f = fakes(); await automodMx(f); const antwort = { 'm.relates_to': { 'm.in_reply_to': { event_id: '$echt' } } };
+    f.opt.parent = { body: 'Guten Morgen' };
+    assert.strictEqual(await weg(f, '> <@admin:x> pfui\n\nhallo', antwort), true, 'erfundenes Zitat');
+    assert.strictEqual(await weg(f, 'hallo', Object.assign(fmt('<mx-reply><blockquote>pfui</blockquote></mx-reply>hallo'), antwort)), true);
+    assert.strictEqual(await weg(f, '> <@admin:x> Guten Morgen\n\nhallo', antwort), false, 'echtes Zitat');
+    f.opt.parent = null; f.opt.noEvent = true;
+    assert.strictEqual(await weg(f, '> <@admin:x> pfui\n\nhallo', { 'm.relates_to': { 'm.in_reply_to': { event_id: '$weg' } } }), true, 'nicht ladbar');
+});
+
+test('R3: GhostChat überspringt bei Andrang nichts; Telegram: Gruppen nebeneinander, /safeword wartet nie', async () => {
+    const f = fakes(); await automodMx(f);
+    const events = Array.from({ length: 20 }, (_, i) => ({ type: 'm.room.message', event_id: '$v' + i, sender: '@mia:x', origin_server_ts: f.now(), content: { msgtype: 'm.text', body: 'pfui ' + i } }));
+    await f.M._t.handleSync({ rooms: { join: { '!ok:x': { timeline: { events } } } } }, false);
+    for (let i = 0; i < 50 && f.mx.filter(c => /^redact/.test(c[0])).length < 20; i++) await settle();
+    assert.strictEqual(f.mx.filter(c => /^redact/.test(c[0])).length, 20);
+
+    let frei; const haengt = new Promise(r => { frei = r; }); const gesehen = [];
+    const PL = platform.create({ H: {}, WH: {}, log: () => {} });
+    const adult = { tgChatOk: () => false, tgKnows: n => n === 'safeword', tgRun: async (n, a, c) => { gesehen.push('safeword ' + c.chat.id); return { content: 'Pause' }; }, tgSeen: async () => {}, tgJoinRequest: async () => haengt };
+    const site = { call: async (a, d) => { if (d.chat_id === '-1') await haengt; return { allowed: true }; } };
+    const T = telegram.create({ cfg: { token: '123456:' + 'a'.repeat(35) }, adult, site, platform: PL, log: () => {}, fetchFn: async (u, o) => { const p = JSON.parse(o.body); if (u.endsWith('sendMessage')) gesehen.push('an ' + p.chat_id); return { ok: true, status: 200, json: async () => ({ ok: true, result: {} }) }; } });
+    PL.register('ping', { desc: 'x', run: () => ({ content: 'pong' }) });
+    const m = (chat, text, user = 5) => ({ update_id: 1, message: { message_id: 1, date: Math.floor(Date.now() / 1000), chat: { id: chat, type: 'supergroup' }, from: { id: user, first_name: 'M' }, text } });
+    const fertig = T._t.handle([m(-1, '/ping'), { update_id: 2, chat_join_request: { chat: { id: -1 } } }, m(-2, '/ping'), m(-1, '/safeword', 6)]);
+    for (let i = 0; i < 20; i++) await settle();
+    assert.ok(gesehen.includes('an -2'), 'andere Gruppe läuft weiter: ' + gesehen.join());
+    frei(); await fertig;
+});
+
+test('R3b: /safeword wartet nicht hinter anderen Nachrichten derselben Gruppe', async () => {
+    let frei; const haengt = new Promise(r => { frei = r; }); const gesehen = [];
+    const PL = platform.create({ H: {}, WH: {}, log: () => {} });
+    PL.register('langsam', { desc: 'x', run: async () => { await haengt; return { content: 'spät' }; } });
+    const adult = { tgChatOk: () => false, tgKnows: n => n === 'safeword', tgRun: async () => { gesehen.push('safeword'); return null; }, tgSeen: async () => {} };
+    const T = telegram.create({ cfg: { token: '123456:' + 'a'.repeat(35) }, adult, site: { call: async () => ({ allowed: true }) }, platform: PL, log: () => {}, fetchFn: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, result: {} }) }) });
+    const m = (text, user) => ({ update_id: 1, message: { message_id: 1, date: Math.floor(Date.now() / 1000), chat: { id: -1, type: 'supergroup' }, from: { id: user, first_name: 'M' }, text } });
+    const fertig = T._t.handle([m('/langsam', 5), m('/safeword', 6)]);
+    for (let i = 0; i < 10; i++) await settle();
+    assert.deepStrictEqual(gesehen, ['safeword']);
+    frei(); await fertig;
+});
+
+test('R4/R5: eigener Stumm-Wert, alte Vermerke mit -1 gelten weiter; ohne Recht wächst der Abstand', async () => {
+    const f = fakes(); await stumm(f.R, '@mia:x', 1);
+    assert.strictEqual(f.levels['@mia:x'], -4213);
+    f.levels['@mia:x'] = -1; f.step(2 * 60000); await f.R.tick(); assert.strictEqual(f.levels['@mia:x'], -1, 'von Hand gesetztes -1 bleibt');
+    f.levels['@mia:x'] = -1; f.R._data().unmutes.push({ key: mxk, user: '@mia:x', at: f.now(), prev: null, set: -1 });
+    await f.R.tick(); assert.strictEqual(f.levels['@mia:x'], undefined, 'alter Vermerk');
+    const g = fakes(); await stumm(g.R, '@mia:x', 1); g.M._t.joined.clear(); g.logs.length = 0;
+    g.step(2 * 60000);
+    for (let i = 0; i < 40; i++) { await g.R.tick(); g.step(15000); }
+    const n = g.logs.filter(l => /Stumm aufheben/.test(l)).length;
+    assert.ok(n >= 2 && n <= 7, String(n));
+    g.M._t.joined.add('!ok:x'); g.step(7 * 3600000); await g.R.tick(); assert.strictEqual(g.levels['@mia:x'], undefined);
+});
+
+test('R6: /kick hebt keine dauerhafte Einschränkung auf', async () => {
+    const f = fakes(); await f.say(TG.CHEF, 'x');
+    f.members[TG.MIA] = { status: 'restricted', until_date: 0 };
+    await f.say(TG.CHEF, '/kick', { reply: TG.MIA });
+    assert.deepStrictEqual(f.acted(), []); assert.match(f.replies().at(-1), /dauerhaft eingeschränkt/);
 });

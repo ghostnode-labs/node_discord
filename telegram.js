@@ -27,7 +27,7 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
     /** das Token steht in der Adresse – aus jeder Fehlermeldung entfernen, bevor sie protokolliert oder angezeigt wird */
     const hide = t => String(t || '').split(token).join('<token>');
 
-    let stopped = false, running = null, offset = 0, backoff = 1000, botName = '', active = 0;
+    let stopped = false, running = null, offset = 0, backoff = 1000, botName = '';
     const cache = new Map(), chats = new Set();
     // Verwaltung (rooms.js): gesehene Gruppen merken, Beitritte melden. Gruppen der 18+-Liste werden nie weitergegeben.
     let hooks = {}, botId = 0;
@@ -160,12 +160,40 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
         const out = await platform.dispatch({ platform: 'telegram', room, private: m.chat.type === 'private', adult: adultChat(m.chat), roomName: m.chat.title || '', user, prefix: '/', reply: async () => reply, isAdmin: () => isAdmin(m.chat, m.from.id) }, r[1], r[3] || '');
         if (out) await send(m.chat, out.text, out.html, m.message_id);
     }
-    async function handle(updates) {
+    // je Chat nacheinander, Chats nebeneinander: eine langsame Freigabe oder AutoMod in einer Gruppe hält keine andere auf
+    const chains = new Map(), QUEUE = 200;
+    function queue(id, job) {
+        let q = chains.get(id);
+        if (!q) chains.set(id, q = { p: Promise.resolve(), n: 0 });
+        if (q.n >= QUEUE) { if (!q.full) log('Telegram: Warteschlange eines Chats voll – Nachrichten werden übersprungen'); q.full = true; return q.p; }
+        q.n++;
+        q.p = q.p.then(job).catch(e => log('Telegram: Nachricht:', e.message)).finally(() => { if (!--q.n) chains.delete(id); });
+        return q.p;
+    }
+    /** /safeword und alle Befehle aus adult.js warten nie hinter anderen Nachrichten (Schutz) */
+    function urgent(m) {
+        const r = adult && adult.tgKnows && typeof m.text === 'string' && /^\/([A-Za-z0-9_]{1,32})(?:@([A-Za-z0-9_]{3,64}))?(?:\s|$)/.exec(m.text.trim());
+        return !!r && adult.tgKnows(r[1]) && !(r[2] && botName && r[2].toLowerCase() !== botName.toLowerCase());
+    }
+    async function adultSeen(m) {
+        if (!(adult && m.chat && adult.tgChatOk(m.chat))) return;
+        const who = [m.from].concat(Array.isArray(m.new_chat_members) ? m.new_chat_members : []).filter(Boolean);
+        for (const p of who) await adult.tgSeen(m.chat, p).catch(e => log('Telegram: Mitglied:', e.message));
+    }
+    async function onCallback(q) {
+        const m = q.message, ok = text => call('answerCallbackQuery', Object.assign({ callback_query_id: q.id }, text ? { text: String(text).slice(0, 190) } : {})).catch(() => {});
+        if (!hooks.callback || !wanted() || !m || !group(m.chat) || adultChat(m.chat) || !q.from || q.from.is_bot || !(await approved(m.chat))) return ok();
+        return ok(await hooks.callback(String(m.chat.id), { data: String(q.data || ''), message: m.message_id, user: { id: String(q.from.id), name: q.from.first_name || q.from.username || '' } }));
+    }
+    /** → fertig, wenn alles aus diesem Abruf abgearbeitet ist (der Abruf selbst wartet nicht darauf) */
+    function handle(updates) {
+        const waits = [];
         for (const u of updates) {
             offset = Math.max(offset, Number(u.update_id) + 1);
             // 🔞 *** Beitrittsanfragen und Mitglieder der 18+-Gruppen: entschieden wird nur in adult.js (Webseite fragen), hier nur ausgeführt
-            if (adult && u.chat_join_request) { await adult.tgJoinRequest(u.chat_join_request).catch(e => log('Telegram: Beitrittsanfrage:', e.message)); continue; }
-            if (adult && u.chat_member) { await adult.tgMemberUpdate(u.chat_member).catch(e => log('Telegram: Mitglied:', e.message)); continue; }
+            if (adult && u.chat_join_request) { const r = u.chat_join_request; waits.push(queue(String(r.chat && r.chat.id), () => adult.tgJoinRequest(r))); continue; }
+            if (adult && u.chat_member) { const r = u.chat_member; waits.push(queue(String(r.chat && r.chat.id), () => adult.tgMemberUpdate(r))); continue; }
+            if (u.callback_query) { const q = u.callback_query; waits.push(queue('knopf ' + (q.message && q.message.chat && q.message.chat.id), () => onCallback(q))); continue; }
             if (u.my_chat_member) {   // Bot hinzugefügt oder entfernt
                 const c = u.my_chat_member.chat, now2 = u.my_chat_member.new_chat_member;
                 if (group(c)) {
@@ -174,24 +202,25 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
                 }
                 continue;
             }
-            if (u.edited_message) { await screen(u.edited_message, true).catch(e => log('Telegram: AutoMod:', e.message)); continue; }
+            if (u.edited_message) { const m = u.edited_message; waits.push(queue(String(m.chat && m.chat.id), () => screen(m, true))); continue; }
             if (!u.message) continue;
-            await track(u.message).catch(e => log('Telegram: Verwaltung:', e.message));
-            if (await screen(u.message).catch(e => { log('Telegram: AutoMod:', e.message); return false; })) continue;
-            if (adult && u.message.chat && adult.tgChatOk(u.message.chat)) {
-                const who = [u.message.from].concat(Array.isArray(u.message.new_chat_members) ? u.message.new_chat_members : []).filter(Boolean);
-                for (const p of who) await adult.tgSeen(u.message.chat, p).catch(e => log('Telegram: Mitglied:', e.message));
-            }
-            if (active >= 8) { log('Telegram: zu viele Befehle gleichzeitig – übersprungen'); continue; }
-            active++; onMessage(u.message).catch(e => log('Telegram: Befehl:', e.message)).finally(() => { active--; });
+            const m = u.message;
+            if (urgent(m)) { waits.push((async () => { await track(m); await onMessage(m); await adultSeen(m); })().catch(e => log('Telegram: Befehl:', e.message))); continue; }
+            waits.push(queue(String(m.chat && m.chat.id), async () => {
+                await track(m).catch(e => log('Telegram: Verwaltung:', e.message));
+                if (await screen(m).catch(e => { log('Telegram: AutoMod:', e.message); return false; })) return;
+                await adultSeen(m);
+                await onMessage(m).catch(e => log('Telegram: Befehl:', e.message));
+            }));
         }
+        return Promise.all(waits);
     }
     async function loop() {
         while (!stopped) {
             try {
-                const ups = await call('getUpdates', { offset: offset || undefined, timeout: 30, allowed_updates: ['message', 'edited_message', 'chat_join_request', 'chat_member', 'my_chat_member'] }, { timeout: 45000 });
+                const ups = await call('getUpdates', { offset: offset || undefined, timeout: 30, allowed_updates: ['message', 'edited_message', 'chat_join_request', 'chat_member', 'my_chat_member', 'callback_query'] }, { timeout: 45000 });
                 st.connected = true; st.lastError = ''; st.lastPoll = clock(); backoff = 1000;
-                await handle(ups || []);
+                handle(ups || []).catch(e => log('Telegram:', e.message));
             } catch (e) {
                 st.connected = false; st.lastError = e.message;
                 if (e.status === 401 || e.status === 404) { log('Telegram: Token ungültig – Telegram bleibt aus.'); st.enabled = false; st.reason = 'Token ungültig'; return; }
@@ -291,8 +320,16 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
         unban: (chat, uid) => call('unbanChatMember', Object.assign(who(chat, uid), { only_if_banned: true })),
         remove: (chat, msgId) => call('deleteMessage', { chat_id: chat.id, message_id: msgId }),
     };
+    const keyboard = rows => ({ inline_keyboard: (rows || []).map(r => r.map(b => ({ text: b.text, callback_data: b.data }))) });
     const admin = {
         mod,
+        /** Nachricht mit Knöpfen → { ok, id } */
+        async post(ref, msg, buttons) {
+            let id = 0;
+            const r = await guarded(ref, async chat => { const m = await call('sendMessage', Object.assign({ chat_id: chat.id, text: msg.html, parse_mode: 'HTML', link_preview_options: { is_disabled: true } }, buttons ? { reply_markup: keyboard(buttons) } : {})); id = m && m.message_id; });
+            return Object.assign(r, { id });
+        },
+        buttons: (ref, messageId, rows) => guarded(ref, chat => call('editMessageReplyMarkup', { chat_id: chat.id, message_id: messageId, reply_markup: keyboard(rows) })),
         bind(h) { hooks = h || {}; },
         /** frischer Stand einer Gruppe oder null (dann nicht anzeigen) */
         async info(ref) {

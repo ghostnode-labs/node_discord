@@ -115,19 +115,20 @@ function create({ H, WH, file, log = () => {}, now = () => Date.now() }) {
     let gate = () => true;
     const isOff = (room, name) => gate() && Array.isArray(roomOf(room).off) && roomOf(room).off.includes(name);
     const builtin = n => Object.prototype.hasOwnProperty.call(T, n) && (!T[n].when || !!T[n].when());
+    const roomHas = (n, room) => builtin(n) && (!T[n].roomOn || !!T[n].roomOn(room));
     const rulesOf = room => (gate() ? roomOf(room).rules : '');
     const canon = n => { n = String(n || '').toLowerCase(); return Object.prototype.hasOwnProperty.call(ALIAS, n) ? ALIAS[n] : n; };
     /** kennt der Bot den Befehl (eingebaut oder eigener des Raums)? – steuert, ob überhaupt geantwortet/geprüft wird */
     function knows(room, name) {
         name = canon(name);
         if (name === 'hilfe' || name === 'befehl') return true;
-        if (builtin(name)) return !isOff(room, name);
+        if (roomHas(name, room)) return !isOff(room, name);
         return typeof name === 'string' && ((name === 'regeln' && !!rulesOf(room)) || own(room, name) !== undefined);
     }
 
     function help(ctx) {
         const p = ctx.prefix || '!';
-        const on = names().filter(n => !isOff(ctx.room, n));
+        const on = names().filter(n => roomHas(n, ctx.room) && !isOff(ctx.room, n));
         const l = ['**GhostBot**', ...['hilfe', ...on].map(n => '`' + p + n + (n === 'hilfe' ? '' : T[n].usage ? ' ' + T[n].usage : '') + '` – ' + (n === 'hilfe' ? 'Diese Übersicht' : T[n].desc)),
             '`' + p + 'befehl liste|neu|entfernen` – eigene Befehle dieses Raums'];
         if (rulesOf(ctx.room)) l.push('`' + p + 'regeln` – Regeln dieses Raums');
@@ -196,7 +197,7 @@ function create({ H, WH, file, log = () => {}, now = () => Date.now() }) {
         if (seen.size > 2000) for (const [x, v] of seen) if (v < t - 60000) seen.delete(x);
         if (t - win >= 60000) { win = t; used = 0; }
         if (++used > RATE_MAX) { if (used === RATE_MAX + 1) log('Plattform-Befehle: Minuten-Kontingent erreicht – weitere werden übersprungen'); return null; }
-        const bi = builtin(name) ? T[name] : null;
+        const bi = roomHas(name, ctx.room) ? T[name] : null;
         try {
             let msg;
             if (name === 'hilfe') msg = help(ctx);
