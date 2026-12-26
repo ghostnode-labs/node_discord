@@ -149,7 +149,9 @@ function create(core) {
         const raw = it.data.options || [], focused = String((raw.find(x => x.focused) || {}).value || '').replace(/^\/?r\//i, '').trim();
         if (focused.length < 2) return [];
         try {
+            const A = adult(), still = it.guild_id && A && A.sendGate ? A.sendGate(it.guild_id, userOf(it).id) : null;
             const nsfw = await nsfwOk(it), j = await suggest(focused, nsfw, isOwner(it));
+            if (nsfw && still && still()) return [];
             return (j.items || []).filter(s => s && s.value && (nsfw || !s.nsfw)).slice(0, 25).map(s => ({ name: clip(s.label || 'r/' + s.value, 90) + (s.followers ? ' (' + s.followers + ')' : ''), value: String(s.value).slice(0, 100) }));
         } catch (e) { return []; }
     }

@@ -254,7 +254,11 @@ async function answer(it, name, run, eph) {
     const note = why => ({ content: why, flags: 64, allowed_mentions: { parse: [] } });
     const keep = (body, d) => d && d.still ? Object.defineProperty(body, 'still', { value: d.still }) : body;
     const quick = await Promise.race([job, new Promise(r => setTimeout(() => r(null), 1500))]);
-    if (quick) { const why = halted(quick); return rest('POST', cb, why ? { type: 4, data: note(why) } : keep({ type: 4, data: fix(quick) }, quick)); }
+    if (quick) {
+        const why = halted(quick);
+        if (why) return rest('POST', cb, { type: 4, data: note(why) });
+        return rest('POST', cb, keep({ type: 4, data: fix(quick) }, quick)).catch(e => { if (!e.halted) throw e; return rest('POST', cb, { type: 4, data: note(e.message) }); });
+    }
     await rest('POST', cb, { type: 5, data: { flags: eph ? 64 : 0 } });
     const raw = await job, d = fix(raw); delete d.flags;   // Sichtbarkeit steht nach dem Aufschieben fest
     const hook = '/webhooks/' + CFG.app + '/' + it.token, why = halted(raw);

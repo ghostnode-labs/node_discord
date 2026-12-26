@@ -263,3 +263,42 @@ test('Telegram 🔞 S5: höchstens 8 gleichzeitig, je Person eines; safeword, ro
     go(); await Promise.all([p, q]);
     assert.strictEqual(max, 8); assert.strictEqual(images, 8);
 });
+
+// ---------------- 2.25.1 ----------------
+test('Telegram 🔞 B2: bei rot, gelb, aus genügt das erste Wort; gruen nur genau', async () => {
+    const w = world();
+    await w.say('/ampel rot bitte sofort'); assert.strictEqual(w.A._test.tgs().lights[V18], 'rot');
+    await w.say('/ampel gruen bitte'); assert.strictEqual(w.A._test.tgs().lights[V18], 'rot');
+    await w.say('/ampel aus jetzt'); assert.strictEqual(w.A._test.tgs().lights[V18], undefined);
+});
+
+test('Telegram 🔞 B3: verspätetes rot/aus wirkt wie Safeword, verspätetes grün nie', async () => {
+    const old = text => ({ message_id: 9, date: 1e9 - 11 * 60, from: { id: V18, first_name: 'X' }, chat: { id: GRP, type: 'supergroup' }, text });
+    for (const t of ['/ampel rot', '/ampel aus']) {
+        const w = world(); await w.bot._t.onMessage(old(t));
+        assert.ok(w.A._test.tgs().safe[V18] > Date.now(), t);
+    }
+    const w = world(); await w.say('/ampel rot'); await w.bot._t.onMessage(old('/ampel gruen')); await w.bot._t.onMessage(old('/ampel gelb'));
+    assert.strictEqual(w.A._test.tgs().lights[V18], 'rot'); assert.ok(!w.A._test.tgs().safe[V18]);
+});
+
+test('Telegram 🔞 B4: /ampel gruen während des eigenen /nsfw bekommt eine kurze Antwort', async () => {
+    const w = world(), go = hold(w, 'img_random');
+    const p = w.bot._t.handle([upd('/nsfw fox')]); await later();
+    const q = w.bot._t.handle([upd('/ampel gruen')]); await later();
+    assert.ok(w.sent.some(m => /läuft noch/.test(m.text)));
+    go(); await Promise.all([p, q]);
+});
+
+test('Telegram 🔞 A3: ein spätes altes Ja überschreibt kein neueres Nein', async () => {
+    const w = world();
+    const real = w.site.call; let go; const gate = new Promise(r => { go = r; }); let first = true;
+    w.site.call = async (a, d) => { const res = await real(a, d); if (a === 'telegram.verify18' && first) { first = false; await gate; } return res; };
+    const old = w.A.tgCheck({ chat: { id: GRP, type: 'supergroup' }, user: V18 }); await later();
+    w.web.links[V18] = { v: false };
+    w.A._test.tgvcache.clear();
+    assert.ok(await w.A.tgCheck({ chat: { id: GRP, type: 'supergroup' }, user: V18 }));
+    go();
+    assert.ok(await old);
+    assert.ok(await w.A.tgCheck({ chat: { id: GRP, type: 'supergroup' }, user: V18 }));
+});

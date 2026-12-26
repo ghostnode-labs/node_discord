@@ -28,6 +28,7 @@ function world(opts = {}) {
     let mid = 900000000000000000n;
     const rest = async (m, route, body) => {
         calls.push({ m, route, body });
+        if (w0.fail) w0.fail(m, route);
         const r = route.split('?')[0];
         if (r === '/guilds/' + G) return { id: G, name: 'Test', owner_id: OWNER, roles };
         let x = /^\/guilds\/\d+\/members\/(\w+)$/.exec(r);
@@ -58,7 +59,7 @@ function world(opts = {}) {
     S.extend(W.actions(S.helpers)); S.extend(A.actions(S.helpers));
     const sess = (uid, n18) => ({ user: { id: uid, name: 'Tester' }, via: 'ghostnode', site: n18 ? ['discord.manage', 'nsfw18'] : ['discord.manage'] });
     const it = (uid, ch, name, options = [], extra = {}) => Object.assign({ id: 'I', token: 'T', type: 2, guild_id: G, channel_id: ch, channel: channels.find(c => c.id === ch), member: { user: { id: uid, username: 'u' + uid.slice(-2) }, roles: members[uid] || [], permissions: '0' }, data: { name, options } }, extra);
-    return { set hook(f) { w0.hook = f; }, calls, posted, site, store, S, A, W, rest, sess, it, members, channels, roles };
+    return { set hook(f) { w0.hook = f; }, set fail(f) { w0.fail = f; }, calls, posted, site, store, S, A, W, rest, sess, it, members, channels, roles };
 }
 
 test('Signierte Gegenrichtung Webseite → Bot: Signatur, Zeitstempel, Einmal-Nummer', async () => {
@@ -423,4 +424,96 @@ test('🔞 S0: 18+-Auto-Post – Not-Aus während das Bild geholt wird → nicht
     const p = w.W.runAutoposts(Date.now()); await tickle();
     await w.A.sitePanic(); go(); await p;
     assert.strictEqual(w.posted.filter(x => x.channel === C_NSFW).length, 0);
+});
+
+// ---------------- 2.25.1 ----------------
+const boom = status => { throw Object.assign(new Error('Discord x: HTTP ' + status + (status === 404 ? ' – Unknown Member' : ' – kaputt')), { status }); };
+const roleDel = (w, role) => w.calls.filter(c => c.m === 'DELETE' && c.route.endsWith('/roles/' + role)).length;
+
+test('🔞 A1: Entzug erst vergessen, wenn die Rolle weg ist; sonst neuer Versuch mit Abstand', async () => {
+    const w = ready();
+    await w.A.H.verifizieren(w.it(V18, C_SFW, 'verifizieren'));
+    w.fail = (m, r) => { if (m === 'DELETE' && r.endsWith('/roles/' + R_18)) boom(500); };
+    await w.W.siteHandle('nsfw_off', {});
+    assert.ok(w.A.cfg(G).granted[V18], 'bleibt gemerkt');
+    const n = roleDel(w, R_18);
+    w.site.on = false; w.A._test.reset();
+    await w.A.tick(); assert.strictEqual(roleDel(w, R_18), n, 'noch nicht fällig');
+    w.fail = null; await w.A.tick(Date.now() + 3600000);
+    assert.strictEqual(roleDel(w, R_18), n + 1); assert.strictEqual(w.A.cfg(G).granted[V18], undefined);
+    // gibt es nicht mehr → vergessen
+    w.site.on = true; w.A._test.reset();
+    await w.A.H.verifizieren(w.it(V18, C_SFW, 'verifizieren'));
+    w.fail = (m, r) => { if (m === 'DELETE') boom(404); };
+    await w.W.siteHandle('nsfw_off', {});
+    assert.strictEqual(w.A.cfg(G).granted[V18], undefined);
+});
+
+test('🔞 A1: die Vergabe wird vor dem Aufruf gemerkt', async () => {
+    const w = ready();
+    w.fail = (m, r) => { if (m === 'PUT' && r.endsWith('/roles/' + R_18)) boom(500); };
+    await w.A.H.verifizieren(w.it(V18, C_SFW, 'verifizieren')).catch(() => {});
+    assert.ok(w.A.cfg(G).granted[V18], 'unklar, ob angekommen → gemerkt, damit sie entfernt werden kann');
+});
+
+test('🔞 A2: Webseiten-Beitrag, eigener Befehl, /grenzen öffentlich und Ankündigung prüfen direkt vor dem Senden', async () => {
+    let w = ready();
+    await w.W.siteHandle('send', { nsfw: true, channel: C_NSFW, payload: { content: 'x' } });
+    const send = w.posted.at(-1).body;
+    w.store.get(G).slash = [{ name: 'eigen', nsfw: true, response: 'y' }];
+    const own = await w.W.custom(w.it(V18, C_NSFW, 'eigen'));
+    w.A.cfg(G).cards[U2] = { text: 'KARTE', at: Date.now() };
+    const card = await w.A.H.grenzen(w.it(V18, C_NSFW, 'grenzen'), { nutzer: U2, oeffentlich: true }, {}, 'anzeigen');
+    assert.strictEqual(card.still(), ''); assert.strictEqual(own.still(), '');
+    w.A.cfg(G).lights[U2] = 'rot'; assert.match(card.still(), /pausiert/);
+    await w.A.H.safeword(w.it(V18, C_NSFW, 'safeword'), {}); assert.match(own.still(), /Safeword/);
+    await w.W.siteHandle('nsfw_off', {}); assert.ok(send.still());
+    w = ready();
+    await w.A.actions(Object.assign({}, w.S.helpers, { needCh: async () => w.channels.find(c => c.id === C_PRIV) })).adult_event({ w: { gid: G }, b: { channel: C_PRIV, title: 'T' }, s: w.sess(MGR, true), who: 'x' });
+    const ev = w.posted.at(-1).body;
+    assert.strictEqual(ev.still(), '');
+    await w.W.siteHandle('nsfw_off', {}); assert.ok(ev.still());
+});
+
+test('🔞 A3: ein spätes altes Ja überschreibt kein neueres Nein', async () => {
+    const w = ready();
+    let go; const gate = new Promise(r => { go = r; }); let first = true;
+    const real = w.site.verified;
+    w.hook = async a => { if (a === 'verify18' && first) { first = false; await gate; w.site.verified = real; } };
+    const old = w.A.verified(V18); await tickle();
+    w.site.verified = new Set();
+    assert.strictEqual(await w.A.verified(V18, true), false);
+    go();
+    assert.strictEqual(await old, false);
+    assert.strictEqual(await w.A.verified(V18), false);
+});
+
+test('🔞 B1: selbst genommene Ping-Rolle wird gemerkt und beim Not-Aus entfernt, auch wenn sie nicht mehr eingestellt ist', async () => {
+    const w = ready();
+    await w.A.H['18plus-ping'](w.it(V18, C_NSFW, '18plus-ping'), { rolle: R_PING });
+    w.A.cfg(G).pings = [];
+    await w.W.siteHandle('nsfw_off', {});
+    assert.strictEqual(roleDel(w, R_PING), 1);
+    assert.deepStrictEqual(w.A.cfg(G).pinged, {});
+});
+
+test('🔞 C1: kaputte Einträge stoppen den Takt anderer Server nicht; falscher Typ zählt nicht als „an“', async () => {
+    const w = ready();
+    await w.A.H.verifizieren(w.it(V18, C_SFW, 'verifizieren'));
+    const bad = '333333333333333333';
+    for (const v of [null, 5, 'x', { on: 'false', lights: null, events: { a: null }, pings: 'x' }]) {
+        w.store.get(bad).adult = v; w.store.save(bad); w.store.flush(bad);
+        assert.strictEqual(w.A.cfg(bad).on, false);
+    }
+    w.store.get(bad).adult = { on: true, lights: null, events: { a: null }, granted: 7 }; w.store.flush(bad);
+    w.site.on = false; w.A._test.reset();
+    await w.A.tick();
+    assert.strictEqual(roleDel(w, R_18), 1);
+});
+
+test('🔞 C3: Vorschläge nach Safeword während der Abfrage → leere Liste', async () => {
+    const w = ready(), go = slow(w, 'img_tags');
+    const p = w.W.autocomplete(w.it(V18, C_NSFW, 'nsfw', [{ name: 'tags', value: 'f', focused: true }])); await tickle();
+    await w.A.H.safeword(w.it(V18, C_NSFW, 'safeword'), {}); go();
+    assert.deepStrictEqual(await p, []);
 });

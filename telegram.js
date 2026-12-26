@@ -142,14 +142,18 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
     const CONTENT = ['text', 'caption', 'photo', 'video', 'audio', 'voice', 'document', 'sticker', 'animation', 'video_note', 'poll', 'location', 'contact', 'dice', 'venue', 'story', 'game', 'paid_media'];
     async function onMessage(m) {
         if (!m || !m.chat || !m.from || m.from.is_bot || typeof m.text !== 'string') return;
-        if (m.date && clock() - m.date * 1000 > MAX_AGE) return;
         const r = /^\/([A-Za-z0-9_]{1,32})(?:@([A-Za-z0-9_]{3,64}))?(?:\s+([\s\S]*))?$/.exec(m.text.trim());
         if (!r) return;
         if (r[2] && botName && r[2].toLowerCase() !== botName.toLowerCase()) return;   // gilt einem anderen Bot
+        if (m.date && clock() - m.date * 1000 > MAX_AGE) {
+            // verspätetes rot/aus schützt trotzdem (wie Safeword, hebt nie etwas auf); verspätetes grün/gelb und alles andere nie
+            if (adult && adult.tgKnows(r[1]) && r[1].toLowerCase() === 'ampel' && /^(rot|aus)(\s|$)/i.test(String(r[3] || '').trim())) return safeword(m);
+            return;
+        }
         const room = 'telegram:' + m.chat.id;
         if (adult && adult.tgKnows(r[1])) {   // 🔞 *** / Ampel / Safeword: nur über adult.js
             // Schutz (rot/aus) wirkt sofort beim Eintreffen; alles andere merkt sich den Stand, bevor auf die Gruppen-Freigabe gewartet wird
-            const off = r[1].toLowerCase() === 'ampel' && /^(rot|aus)$/i.test(String(r[3] || '').trim());
+            const off = r[1].toLowerCase() === 'ampel' && /^(rot|aus)(\s|$)/i.test(String(r[3] || '').trim());
             const since = !off && adult.watch ? adult.watch('', 't:' + m.from.id) : null;
             if (!off && !(await chatOk(m.chat)).ok) return;
             const res = await adult.tgRun(r[1], r[3] || '', { chat: m.chat, user: String(m.from.id), userName: String(m.from.username || ''), since });
@@ -186,15 +190,16 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
     const HEAVY = /^\/(?:nsfw(?:@\S+)?(?:\s|$)|ampel(?:@\S+)?\s+(?:gruen|grün)\s*$)/i, MAX_HEAVY = 8, running18 = new Set(), told = new Map();
     async function heavy(m) {
         const who = String(m.from.id);
-        if (running18.has(who)) return;
-        if (running18.size >= MAX_HEAVY) {
+        const tell = t => {   // kurze Antwort, je Person höchstens alle 10 s
             const k = m.chat.id + ':' + who;
             if (told.get(k) > clock() - 10000 || !(m.chat.type === 'private' || adult.tgChatOk(m.chat))) return;
             if (told.size > 5000) told.clear();
             told.set(k, clock());
-            const t = '⏳ Gerade viel los – bitte gleich noch einmal.';
             return send(m.chat, t, t, m.message_id);
-        }
+        };
+        // doppelte /nsfw bleiben still; eine Ampel, die nicht gesetzt wird, muss man aber erfahren
+        if (running18.has(who)) return /^\/ampel/i.test(m.text.trim()) ? tell('⏳ Dein letzter Befehl läuft noch – Ampel nicht geändert, bitte gleich noch einmal.') : undefined;
+        if (running18.size >= MAX_HEAVY) return tell('⏳ Gerade viel los – bitte gleich noch einmal.');
         running18.add(who);
         try { await onMessage(m); } finally { running18.delete(who); }
     }

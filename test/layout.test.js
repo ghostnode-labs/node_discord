@@ -83,7 +83,7 @@ function rig(opts = {}) {
     const L = LY.create({ rest: m.rest, form: async (...a) => { forms.push(a); return {}; }, log: () => {}, store, site, adult, roleGuard: guard, server: S, botId: () => BOT, app: '123', pause: 0, sleep: async () => {},
         fetch: opts.fetch, voiceCount: (g, c) => (opts.voice && opts.voice[c]) || 0 });
     S.extend(L.actions(S.helpers));
-    return Object.assign(m, { store, S, L, guard, forms, marketCalls, adultSet: v => { adultOn = v; } });
+    return Object.assign(m, { store, S, L, guard, forms, marketCalls, adult, adultSet: v => { adultOn = v; } });
 }
 const owner = m => m.S.helpers.whoami(G, OWNER, true);
 const asUser = (m, uid) => m.S.helpers.whoami(G, uid, true);
@@ -567,4 +567,19 @@ test('eingebaute Layouts GhostNode Dev (jugendfrei) und GhostNode Dev 🔞 sind 
     const cat = l.categories.find(c => /AFTER DARK/.test(c.name));
     assert.ok(cat.channels.every(c => c.nsfw === true), 'alle 18+-Kanäle altersbeschränkt');
     assert.ok(cat.overwrites.some(o => o.role === '@everyone' && o.deny.includes('ViewChannel')) && !cat.overwrites.some(o => o.role === '@everyone' && (o.allow || []).includes('ViewChannel')), '18+ für @everyone unsichtbar');
+});
+
+test('🔞 C2: Not-Aus während des Anwendens → kein weiterer Schritt', async () => {
+    const m = rig({ channels: ghostGuild() });
+    let off = false;
+    m.adult.open = () => (off ? '🔞 aus' : '');
+    const w = await owner(m);
+    const lay = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'layouts', 'ghostnode.json'), 'utf8'));
+    const plan = await m.L.preview(G, w, lay);
+    assert.ok(plan.actions.length > 1);
+    m.adult.open = () => (off || m.mut().length >= 1 ? '🔞 aus' : '');
+    const r = await m.L.applyLayout(G, w, lay, { confirm: true, who: 'x', adultAllowed: true, confirmDangerous: true });
+    assert.strictEqual(r.ok, false);
+    assert.match(r.record.error, /abgebrochen/);
+    assert.strictEqual(m.mut().length, 1);
 });

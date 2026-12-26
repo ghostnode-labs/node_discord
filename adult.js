@@ -38,7 +38,10 @@ const COMMANDS = [
 ];
 const EPH = new Set(['verifizieren', 'safeword', 'grenzen', '18plus-ping', 'ampel']);
 
-const DEF = () => ({ on: false, role: '', board: '', board_msg: '', modch: '', care_role: '', safe_min: 60, pings: [], lights: {}, safe: {}, cards: {}, granted: {}, posts: [], audit: [], events: {}, checked: 0, strip_preview: false });
+const DEF = () => ({ on: false, role: '', board: '', board_msg: '', modch: '', care_role: '', safe_min: 60, pings: [], lights: {}, safe: {}, cards: {}, granted: {}, posts: [], audit: [], events: {}, checked: 0, strip_preview: false, pinged: {}, retry: {} });
+const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
+/** Antwort/Nachricht mit Prüfung „direkt vor dem Senden“ (bot.js ruft still() vor jedem Versuch auf) */
+const gated = (o, still) => Object.defineProperty(o, 'still', { value: still, configurable: true });
 
 function create(core) {
     const { rest, log, store } = core;
@@ -46,8 +49,14 @@ function create(core) {
     const guard = core.roleGuard || createRoleGuard({ rest, log, botId: core.botId });
     const now = () => Date.now();
     // immer dasselbe Objekt: eine neue Kopie je Aufruf verlor, was nach einer Abfrage in die alte geschrieben wurde
-    const cfg = gid => { const d = store.get(gid), a = d.adult || (d.adult = {}); for (const [k, v] of Object.entries(DEF())) if (a[k] === undefined) a[k] = v; return a; };
+    // falscher Typ (kaputte oder alte Datei) → Standardwert, im Zweifel aus
+    const cfg = gid => {
+        const d = store.get(gid), a = isObj(d.adult) ? d.adult : (d.adult = {});
+        for (const [k, v] of Object.entries(DEF())) if (Array.isArray(v) ? !Array.isArray(a[k]) : isObj(v) ? !isObj(a[k]) : typeof a[k] !== typeof v) a[k] = v;
+        return a;
+    };
     const vcache = new Map(), chcache = new Map();
+    let looked = 0; const vdone = new Map();   // je Person die neueste schon eingetroffene Abfrage: eine spätere alte Antwort zählt nicht
     const stripApi = () => core.strip || null;   // 🔞 *** geschlossene Schnittstelle der Webseite (siteapi.js createStripApi, Schlüssel GN_STRIP_KEY)
     /**
      * Review 2026-12-13: gezeigte /ghoststrip-Antworten (nur für die Person sichtbar) – solange Discord den Interaktions-Token annimmt (15 min), nimmt
@@ -101,7 +110,7 @@ function create(core) {
         return state;
     }
     /** Sofort-Abschaltung von der Webseite (siteapi „nsfw_off“) */
-    async function sitePanic(why) { panics++; applied = ++asked; state = { at: now(), on: false, why: why || '18+ ist auf der GhostNode-Webseite abgeschaltet (Not-Aus).' }; tgvcache.clear(); let n = 0; for (const g of store.guilds()) n += await stripAll(g, 'Not-Aus der Webseite'); await tgRemoveAll('Not-Aus der Webseite').catch(e => log('Telegram 18+: Entfernen beim Not-Aus:', e.message)); return n; }
+    async function sitePanic(why) { panics++; applied = ++asked; state = { at: now(), on: false, why: why || '18+ ist auf der GhostNode-Webseite abgeschaltet (Not-Aus).' }; tgvcache.clear(); let n = 0; for (const g of store.guilds()) n += await stripAll(g, 'Not-Aus der Webseite').catch(e => { log('18+ Not-Aus:', g, e.message); return 0; }); await tgRemoveAll('Not-Aus der Webseite').catch(e => log('Telegram 18+: Entfernen beim Not-Aus:', e.message)); return n; }
     async function verified(uid, fresh) {
         uid = String(uid || '');
         if (!ID.test(uid)) return false;
@@ -109,8 +118,10 @@ function create(core) {
         if (!fresh && c && now() - c.at < VERIFY_MS) return c.ok;
         const s = site();
         let ok = false;
-        const p = panics;
+        const p = panics, seq = ++looked;
         if (s) { try { const r = await s.call('verify18', { ids: [uid] }); ok = !!(r && Array.isArray(r.verified) && r.verified.some(x => String(x) === uid)); } catch (e) { ok = false; } }
+        if (seq < (vdone.get(uid) || 0)) return !!(vcache.get(uid) || {}).ok;
+        vdone.set(uid, seq);
         if (p === panics) vcache.set(uid, { at: now(), ok });
         return ok;
     }
@@ -155,31 +166,77 @@ function create(core) {
     function remember(gid, channel, message) { if (!message) return; const a = cfg(gid); a.posts.unshift({ c: String(channel), m: String(message), at: now() }); a.posts = a.posts.slice(0, 500); store.save(gid); }
 
     // ---------- Rolle ----------
+    /* Rollen: erst merken, dann vergeben; den Merkeintrag erst löschen, wenn die Rolle wirklich weg ist (oder es sie bzw. die Person nicht
+     * mehr gibt). Sonst versucht es der Takt wieder, mit wachsendem Abstand (a.retry). a.pinged merkt die selbst genommenen Ping-Rollen. */
+    const missing = e => !!e && (e.status === 404 || /HTTP 404|Unknown (Member|Role|Guild)/.test(String(e.message)));
+    const refused = e => !!e && e.status >= 400 && e.status < 500;   // sicher nicht vergeben
+    const roleRoute = (gid, uid, r) => '/guilds/' + gid + '/members/' + uid + '/roles/' + r;
+    async function unrole(gid, uid, r, hdr) {
+        try { await rest('DELETE', roleRoute(gid, uid, r), undefined, 0, hdr); return true; }
+        catch (e) { if (missing(e)) return true; log('18+-Rolle:', e.message); return false; }
+    }
+    /** nach einem Entzug: alles weg → nichts offen; sonst nächsten Versuch merken (1, 2, 4 … höchstens 60 Minuten) */
+    function settle(gid, uid, why, ok, role) {
+        const a = cfg(gid);
+        if (ok) delete a.retry[uid];
+        else { const n = ((a.retry[uid] || {}).n || 0) + 1; a.retry[uid] = { n, next: now() + Math.min(60, 2 ** (n - 1)) * 60000, why: String(why).slice(0, 100), role: !!role }; }
+        store.save(gid);
+    }
+    /** die Rolle ist wieder gewollt: kein offener Entzug der 18+-Rolle mehr */
+    const wanted = (a, uid) => { if (a.retry[uid]) { if (a.pinged[uid]) a.retry[uid].role = false; else delete a.retry[uid]; } };
+    function pingNoted(a, uid, r, on) {
+        const l = (Array.isArray(a.pinged[uid]) ? a.pinged[uid] : []).filter(x => x !== r);
+        if (on) l.push(r);
+        if (l.length) a.pinged[uid] = l; else delete a.pinged[uid];
+    }
     async function grant(gid, uid, why, w) {
         const a = cfg(gid); if (!a.role) return false;
         const no = await guard.canApply(gid, a.role, store);   // 9.4: auch beim Vergeben prüfen
         if (w && w.stopped()) return 'halt';
         if (no) { audit(gid, 'Bot', '18+-Rolle NICHT vergeben an ' + uid + ': ' + no); return false; }
-        await rest('PUT', '/guilds/' + gid + '/members/' + uid + '/roles/' + a.role, undefined, 0, { 'X-Audit-Log-Reason': encodeURIComponent('Verified 18+ (' + why + ')') });
-        a.granted[uid] = now(); store.save(gid); audit(gid, 'Bot', '18+-Rolle vergeben an ' + uid + ' (' + why + ')');
-        if (w && w.stopped()) { await revoke(gid, uid, 'während der Vergabe angehalten'); return 'halt'; }
+        const had = a.granted[uid];
+        a.granted[uid] = had || now(); wanted(a, uid); store.save(gid);
+        try { await rest('PUT', roleRoute(gid, uid, a.role), undefined, 0, { 'X-Audit-Log-Reason': encodeURIComponent('Verified 18+ (' + why + ')') }); }
+        catch (e) { if (had === undefined && refused(e)) { delete a.granted[uid]; store.save(gid); } throw e; }
+        audit(gid, 'Bot', '18+-Rolle vergeben an ' + uid + ' (' + why + ')');
+        if (w && w.stopped()) { a.granted[uid] = a.granted[uid] || now(); await revoke(gid, uid, 'während der Vergabe angehalten'); return 'halt'; }
         return true;
     }
+    /** → true, wenn alles entfernt ist */
     async function revoke(gid, uid, why) {
         const a = cfg(gid);
         mark('d:' + uid, true);
-        if (a.role) await rest('DELETE', '/guilds/' + gid + '/members/' + uid + '/roles/' + a.role, undefined, 0, { 'X-Audit-Log-Reason': encodeURIComponent('18+ entzogen (' + why + ')') }).catch(e => log('18+-Rolle:', e.message));
-        for (const r of a.pings) await rest('DELETE', '/guilds/' + gid + '/members/' + uid + '/roles/' + r).catch(() => {});
-        delete a.granted[uid]; store.save(gid); audit(gid, 'Bot', '18+-Rolle entzogen bei ' + uid + ' (' + why + ')');
+        const roleOk = a.granted[uid] === undefined || !a.role || await unrole(gid, uid, a.role, { 'X-Audit-Log-Reason': encodeURIComponent('18+ entzogen (' + why + ')') });
+        const pingsOk = await removePings(gid, uid);
+        if (roleOk) delete a.granted[uid];
+        settle(gid, uid, why, roleOk && pingsOk, !roleOk);
+        audit(gid, 'Bot', (roleOk && pingsOk ? '18+-Rolle entzogen bei ' : '18+-Rolle noch NICHT entzogen (neuer Versuch folgt) bei ') + uid + ' (' + why + ')');
+        return roleOk && pingsOk;
     }
-    /** alle vom Bot vergebenen 18+-Rollen entfernen (Not-Aus / Server aus) */
-    async function stripAll(gid, why) {
+    /** alle vom Bot vergebenen 18+-Rollen entfernen (Not-Aus / Server aus); mit t (Takt) nur, was fällig ist */
+    async function stripAll(gid, why, t) {
         await stripRecall(m => m.gid === String(gid)).catch(() => {});   // 🔞 *** gezeigte Antworten zurücknehmen
-        const a = cfg(gid), ids = Object.keys(a.granted);
-        for (const uid of ids) await revoke(gid, uid, why);
-        return ids.length;
+        const a = cfg(gid);
+        const ids = [...new Set([...Object.keys(a.granted), ...Object.keys(a.pinged)])].filter(u => t === undefined || !(a.retry[u] && a.retry[u].next > t));
+        let n = 0;
+        for (const uid of ids) if (await revoke(gid, uid, why)) n++;
+        return n;
     }
-    async function dropPings(gid, uid) { const a = cfg(gid); for (const r of a.pings) await rest('DELETE', '/guilds/' + gid + '/members/' + uid + '/roles/' + r).catch(() => {}); }
+    async function removePings(gid, uid) {
+        const a = cfg(gid);
+        let ok = true;
+        for (const r of [...new Set([...a.pings, ...(Array.isArray(a.pinged[uid]) ? a.pinged[uid] : [])])]) {
+            const gone = await unrole(gid, uid, r);
+            pingNoted(a, uid, r, !gone); ok = ok && gone;
+        }
+        store.save(gid);
+        return ok;
+    }
+    /** Ampel rot / Safeword: Ping-Rollen weg; klappt es nicht, holt der Takt es nach */
+    async function dropPings(gid, uid) {
+        const ok = await removePings(gid, uid), r = cfg(gid).retry[uid];
+        if (!ok) settle(gid, uid, 'Pause', false, r && r.role); else if (r && !r.role) settle(gid, uid, '', true);
+    }
 
     // ---------- Ampel-Tafel ----------
     function boardPayload(gid) {
@@ -214,7 +271,7 @@ function create(core) {
             const p = paused(a, uid); if (p) return eph('⏸ ' + p);
             const late = open(gid); if (late) return eph(late);
             if (w.stopped()) return eph('⏸ Inzwischen angehalten – keine Rolle vergeben.');
-            if (has) { if (!a.granted[uid]) { a.granted[uid] = now(); store.save(gid); } return eph('✅ Du bist verifiziert und hast die 18+-Rolle schon.'); }
+            if (has) { if (!a.granted[uid]) a.granted[uid] = now(); wanted(a, uid); store.save(gid); return eph('✅ Du bist verifiziert und hast die 18+-Rolle schon.'); }
             const got = await grant(gid, uid, '/verifizieren', w);
             if (got === 'halt') return eph('⏸ Inzwischen angehalten – keine Rolle vergeben.');
             if (!got) return eph('⚠ Die 18+-Rolle kann der Bot gerade nicht vergeben (Rolle über der Bot-Rolle oder mit Verwaltungsrechten). Bitte das Team, sie im Dashboard neu einzustellen.');
@@ -262,13 +319,16 @@ function create(core) {
                 return eph('✅ Gespeichert. Nur du kannst sie ändern oder löschen (`/grenzen loeschen`).');
             }
             const target = String(o.nutzer || uid), pub = !!o.oeffentlich;
+            const own = sendGate(gid, uid);
+            const held = () => own() || (target !== uid && (a.lights[target] === 'rot' || (a.safe[target] || 0) > now()) ? 'Diese Person ist gerade pausiert – die Karte wird nicht gezeigt.' : '')
+                || (a.cards[target] ? '' : 'Diese Karte gibt es nicht mehr.');
             const why = await check(gid, { user: uid, channel: pub ? it.channel_id : '', chHint: it.channel }); if (why) return eph(why);
             const c = a.cards[target];
             if (!c) return eph(target === uid ? 'Du hast noch keine Karte – `/grenzen setzen`.' : 'Diese Person hat keine Grenzen-Karte.');
             if (target !== uid && (a.lights[target] === 'rot' || (a.safe[target] || 0) > now())) return eph('Diese Person ist gerade pausiert – die Karte wird nicht gezeigt.');
             const out = { embeds: [{ title: '🧾 Grenzen von ' + ((res && res.users && res.users[target] && (res.users[target].global_name || res.users[target].username)) || 'Mitglied'), color: COLOR, description: c.text, footer: { text: 'Stand' }, timestamp: new Date(c.at).toISOString() }], allowed_mentions: { parse: [] } };
             if (!pub) out.flags = 64;
-            return out;
+            return gated(out, held);
         },
         async '18plus-ping'(it, o) {
             const gid = it.guild_id, uid = uidOf(it), a = cfg(gid), r = String(o.rolle || '');
@@ -278,8 +338,11 @@ function create(core) {
             const has = (it.member.roles || []).includes(r);
             if (!has) { const no = await guard.canApply(gid, r, store); if (no) return eph('⛔ Diese Ping-Rolle vergibt der Bot nicht (mehr): ' + no); }
             if (!has && w.stopped()) return halted();
-            await rest(has ? 'DELETE' : 'PUT', '/guilds/' + gid + '/members/' + uid + '/roles/' + r, undefined, 0, { 'X-Audit-Log-Reason': encodeURIComponent('18+-Ping-Rolle (selbst)') });
-            if (!has && w.stopped()) { await rest('DELETE', '/guilds/' + gid + '/members/' + uid + '/roles/' + r).catch(() => {}); return halted(); }
+            if (!has) { pingNoted(a, uid, r, true); store.save(gid); }
+            try { await rest(has ? 'DELETE' : 'PUT', roleRoute(gid, uid, r), undefined, 0, { 'X-Audit-Log-Reason': encodeURIComponent('18+-Ping-Rolle (selbst)') }); }
+            catch (e) { if (!has && refused(e)) { pingNoted(a, uid, r, false); store.save(gid); } throw e; }
+            if (has) { pingNoted(a, uid, r, false); store.save(gid); }
+            else if (w.stopped()) { pingNoted(a, uid, r, true); await dropPings(gid, uid); return halted(); }
             return eph(has ? '🔕 Ping-Rolle <@&' + r + '> entfernt.' : '🔔 Ping-Rolle <@&' + r + '> an.');
         },
     };
@@ -349,10 +412,11 @@ function create(core) {
         if (!m || !gid || !uid) return { type: 4, data: eph('Unbekannter Knopf.') };
         const a = cfg(gid), e = a.events[m[1]];
         if (!e) return { type: 4, data: eph('Diese Ankündigung ist abgelaufen.') };
+        const still = sendGate(gid, uid);
         const why = await check(gid, { channel: it.channel_id, chHint: it.channel, user: uid });
         if (why) return { type: 4, data: eph(why) };
         e.rsvp[uid] = m[2]; store.save(gid);
-        return { type: 7, data: eventPayload(gid, m[1]) };
+        return gated({ type: 7, data: eventPayload(gid, m[1]) }, still);
     }
 
     // ---------- Zeitsteuerung: Neu-Prüfung, Safeword-Ende, Not-Aus ----------
@@ -361,16 +425,22 @@ function create(core) {
         let tch = false; for (const [u, until] of Object.entries(tgs.safe)) if (until < t) { delete tgs.safe[u]; tch = true; }
         if (tch) tgSave();
         if (t - tgLastSync >= TG_SYNC_MS) { tgLastSync = t; await tgReconcile('Zeitplan').catch(e => log('Telegram 18+: Abgleich:', e.message)); }
-        for (const gid of store.guilds()) {
-            const d = store.get(gid); if (!d.adult) continue;
-            const a = cfg(gid);
-            for (const [u, until] of Object.entries(a.safe)) if (until < t) delete a.safe[u];
-            for (const [k, e] of Object.entries(a.events)) if ((e.start || e.at) < t - 7 * 86400000) delete a.events[k];
-            if (!st.on || !a.on) { if (Object.keys(a.granted).length) await stripAll(gid, !st.on ? 'Not-Aus der Webseite' : '18+ auf dem Server aus'); else await stripRecall(m => m.gid === String(gid)).catch(() => {}); continue; }
-            if (t - (a.checked || 0) < RECHECK_MS) continue;
-            a.checked = t; store.save(gid);
-            for (const uid of Object.keys(a.granted)) if (!(await verified(uid, true))) await revoke(gid, uid, 'Verifizierung abgelaufen oder widerrufen');
+        // je Server einzeln: ein kaputter Eintrag stoppt nie den Takt der anderen
+        for (const gid of store.guilds()) await tickServer(gid, st, t).catch(e => log('18+-Takt:', gid, e.message));
+    }
+    async function tickServer(gid, st, t) {
+        const d = store.get(gid); if (d.adult === undefined) return;
+        const a = cfg(gid);
+        for (const [u, until] of Object.entries(a.safe)) if (until < t) delete a.safe[u];
+        for (const [k, e] of Object.entries(a.events)) if (!e || (e.start || e.at) < t - 7 * 86400000) delete a.events[k];
+        if (!st.on || !a.on) {
+            if (Object.keys(a.granted).length || Object.keys(a.pinged).length) await stripAll(gid, !st.on ? 'Not-Aus der Webseite' : '18+ auf dem Server aus', t); else await stripRecall(m => m.gid === String(gid)).catch(() => {});
+            return;
         }
+        for (const [uid, r] of Object.entries(a.retry)) if (!r || !(r.next > t)) { if (r && r.role) await revoke(gid, uid, r.why); else await dropPings(gid, uid); }
+        if (t - a.checked < RECHECK_MS) return;
+        a.checked = t; store.save(gid);
+        for (const uid of new Set([...Object.keys(a.granted), ...Object.keys(a.pinged)])) if (!(await verified(uid, true))) await revoke(gid, uid, 'Verifizierung abgelaufen oder widerrufen');
     }
 
     // ---------- Dashboard ----------
@@ -435,6 +505,7 @@ function create(core) {
             },
             async adult_event({ w, b, s, who }) {
                 if (!(await mayConfigure(s))) refuse();
+                const still = sendGate(w.gid);
                 const why = await check(w.gid, {}); if (why) bad(why);
                 const ch = await needCh(w, b.channel, P.SEND | P.EMBED | P.EVENTS);
                 if (!(await channelNsfw(ch.id))) bad('Ankündigungen nur in altersbeschränkte Kanäle.');
@@ -446,7 +517,9 @@ function create(core) {
                 const late = open(w.gid); if (late) bad(late);   // Not-Aus während der Prüfungen
                 const id = Date.now().toString(36);
                 a.events[id] = { title, desc: String(b.desc || '').trim().slice(0, 1500), place: String(b.place || '').trim().slice(0, 100), start: Number(b.start) || 0, at: now(), rsvp: {}, channel: ch.id };
-                const m = await rest('POST', '/channels/' + ch.id + '/messages', eventPayload(w.gid, id));
+                let m;
+                try { m = await rest('POST', '/channels/' + ch.id + '/messages', gated(eventPayload(w.gid, id), still)); }
+                catch (e) { if (e.halted) { delete a.events[id]; store.save(w.gid); } throw e; }
                 remember(w.gid, ch.id, m && m.id); store.save(w.gid); audit(w.gid, who, 'Ankündigung „' + title + '“');
                 return { msg: 'Angekündigt.' };
             },
@@ -511,11 +584,13 @@ function create(core) {
         if (!fresh && c && now() - c.at < VERIFY_MS) return c.v;
         let v = { ok: false, linked: false };
         const s = site();
-        const n = panics;
+        const n = panics, seq = ++looked;
         if (s) {
             try { const r = await s.call('telegram.verify18', { tg_id: tid }); v = { ok: !!(r && r.verified === true), linked: !!(r && r.linked === true), discord: r && r.verified === true && ID.test(String(r.discord_id || '')) ? String(r.discord_id) : '' }; }
             catch (e) { v = { ok: false, linked: false, error: true }; }
         }
+        if (seq < (vdone.get('t:' + tid) || 0)) return (tgvcache.get(tid) || {}).v || { ok: false, linked: false };
+        vdone.set('t:' + tid, seq);
         if (n === panics) tgvcache.set(tid, { at: now(), v });
         return v;
     }
@@ -695,7 +770,8 @@ function create(core) {
         }
         if (name === 'ampel') {
             if (!TG_ID.test(tid) || (!priv && !tgChatOk(chat))) return null;
-            const f = arg.toLowerCase().replace('grün', 'gruen');
+            // rot, gelb, aus: das erste Wort genügt („/ampel rot bitte“); gruen nur genau so
+            const all = arg.toLowerCase().replace('grün', 'gruen'), first = all.split(/\s+/)[0], f = ['rot', 'gelb', 'aus'].includes(first) ? first : all;
             if (f === 'rot' || f === 'aus') { mark('t:' + tid, true); if (f === 'rot') tgs.lights[tid] = 'rot'; else delete tgs.lights[tid]; tgAudit('Ampel ' + f + ' (Telegram)'); tgSave(); return { content: f === 'rot' ? '🔴 Ampel auf rot – alle 18+-Funktionen des Bots sind für dich pausiert.' : 'Ampel ausgeblendet.' }; }
             if (!LIGHTS[f]) return { content: 'So geht es: `/ampel gruen|gelb|rot|aus`' };
             if ((tgs.safe[tid] || 0) > now()) return { content: '⏸ ' + tgPaused(tid, '') };

@@ -649,6 +649,7 @@ function create(core) {
         running.add(gid);
         let bgStarted = false;
         try {
+            const since = core.adult && core.adult.watch ? core.adult.watch(gid, '') : null;
             const st = await loadState(gid, w);
             const plan = planLayout(layout, st, { mode: b.mode });
             if (plan.needs.adult && b.adultAllowed === false) plan.errors.push('🔞 Layouts mit 18+-Bereichen können nur im Dashboard (mit Verified 18+ und NSFW-Recht) angewendet werden.');
@@ -673,8 +674,13 @@ function create(core) {
                     const hdr = reason(b.who);
                     // Geduldig bei Discord-Rate-Limits (z. B. Kanäle nur 2× je 10 min umbenennen): die verlangte Zeit abwarten (je Schritt höchstens 3×, je bis 11 min),
                     // Stand im Protokoll zeigen statt abzubrechen.
+                    // Layouts mit geschütztem Bereich: nach einem Not-Aus (oder „aus“) kein weiterer Schritt
+                    const stopCheck = () => {
+                        if (plan.adult && core.adult && core.adult.open && (core.adult.open(gid) || (since && since.stopped()))) throw new Error('🔞 18+ wurde abgeschaltet – Anwenden abgebrochen.');
+                    };
                     const rest = async (m, r, body, t, h) => {
                         for (let i = 0; ; i++) {
+                            stopCheck();
                             try { return await rest0(m, r, body, t, h); }
                             catch (e) {
                                 if (e && e.status === 429 && i < 3 && Number(e.retryAfter) > 0 && Number(e.retryAfter) <= 660) {

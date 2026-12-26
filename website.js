@@ -233,6 +233,7 @@ function create(core) {
         const gid = it.guild_id, name = String(it.data.name || ''), c = slash(gid).find(x => x.name === name);
         if (!c) return null;
         const u = userOf(it), raw = it.data.options || [], text = String((raw.find(x => x.name === 'text') || {}).value || '').slice(0, 500);
+        const still = c.nsfw ? gateFor(gid, u.id) : null;
         if (c.nsfw) { const why = await adult().check(gid, { channel: it.channel_id, chHint: it.channel, user: u.id }); if (why) return eph(why); }
         const fill = t => String(t || '').replace(/\{random:([^}]+)\}/g, (m, l) => { const o = l.split('|').map(s => s.trim()); return o[Math.floor(Math.random() * o.length)]; })
             .replace(/\{(user|name|channel|text|date|time|server)\}/g, (m, k) => ({ user: '<@' + u.id + '>', name: uname(u), channel: '<#' + it.channel_id + '>', text,
@@ -243,7 +244,7 @@ function create(core) {
             : { content: (fill(c.response) + (img ? '\n' + img : '')).slice(0, 2000) };
         out.allowed_mentions = { parse: ['users'] };
         if (c.ephemeral) out.flags = 64;
-        return out;
+        return gated(out, still);
     }
     const customDefs = gid => slash(gid).map(c => Object.assign({ name: c.name, type: 1, description: String(c.desc || 'Eigener Befehl').slice(0, 100), options: [opt(O.STR, 'text', 'Zusatz-Text (für {text})')] }, c.nsfw ? { nsfw: true } : {}));
 
@@ -251,12 +252,14 @@ function create(core) {
     async function autocomplete(it) {
         const raw = it.data.options || [], o = Object.fromEntries(raw.map(x => [x.name, x.value])), focused = String((raw.find(x => x.focused) || {}).value || '');
         const isN = it.data.name === 'nsfw', w = W(it.guild_id || '0');
+        const still = isN ? gateFor(it.guild_id, userOf(it).id) : null;
         if (isN && (await adult().check(it.guild_id, { channel: it.channel_id, chHint: it.channel, user: userOf(it).id }))) return [];
         const prov = String(o.quelle || (isN ? w.nsfw_default : w.sfw_default));
         if (!(isN ? NSFW : SFW).includes(prov)) return [];
         const words = focused.split(/\s+/), last = words.pop(), prefix = words.length ? words.join(' ') + ' ' : '';
         try {
             const r = await siteCall('img_tags', { provider: prov, term: last, nsfw: isN });
+            if (still && still()) return [];   // inzwischen Pause oder Not-Aus
             return (r.tags || []).slice(0, 25).map(t => { const v = (prefix + t.tag).slice(0, 100); return { name: (v + (t.count ? ' (' + t.count + ')' : '')).slice(0, 100), value: v }; });
         } catch (e) { return []; }
     }
@@ -467,10 +470,11 @@ function create(core) {
                 if (!ID.test(ch)) throw new Error('Im Bot-Dashboard ist kein Standard-Kanal für die Webseite eingestellt.');
                 const list = await rest('GET', '/guilds/' + gid + '/channels'), c = list.find(x => String(x.id) === ch && [0, 5].includes(x.type));
                 if (!c) throw new Error('Der Kanal gehört nicht zum Server der Webseite.');
+                const still = b.nsfw ? gateFor(gid) : null;
                 if (b.nsfw) { const why = await adult().check(gid, { channel: ch }); if (why) throw new Error(why.replace(/^🔞 /, '🔞 ')); }
                 const p = sanitize(b.payload || {}, false);
                 if (!p.content && !(p.embeds && p.embeds.length)) throw new Error('Leere Nachricht.');
-                const m = await rest('POST', '/channels/' + ch + '/messages', p);
+                const m = await rest('POST', '/channels/' + ch + '/messages', gated(p, still));
                 if (b.nsfw) adult().remember(gid, ch, m && m.id);
                 return { ok: true, channel: c.name };
             }

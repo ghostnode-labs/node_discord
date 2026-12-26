@@ -3,6 +3,15 @@
 This file holds the details of the 18+ area. The public README only says "🔞 ***".
 The bot never generates sexual content itself. Images only come from the image sources the website already offered (the website keeps its filters, forced blacklist and API keys). Minors are never involved: every member without website "Verified 18+" is excluded everywhere.
 
+### Unreleased (2.25.1) – 🔞 Protection follow-up
+
+- **Removing roles:** the note about a given role is only deleted once the role is really gone (or role/member no longer exist); otherwise the tick tries again with a growing pause (1 to 60 minutes). A role is noted before it is given. Self-taken 18+ ping roles are noted too and removed on panic, switch-off or lost verification, even if they were since removed from the settings.
+- **Right before sending** (also after a rate-limit wait): website posts, own 18+ commands, `/grenzen` shown in the channel (the shown person is checked too), announcements and their buttons. Tag suggestions are checked again after the query. Applying a layout with 18+ channels stops at panic or switch-off.
+- A late older "verified" answer no longer overwrites a newer "no".
+- Telegram: for red, yellow and off the first word is enough; a red/off older than 10 minutes acts like a safeword (old green/yellow never); `/ampel gruen` during the own `/nsfw` gets a short answer.
+- A broken settings entry falls back to the default (never "on") and no longer stops the tick for other servers.
+- Tests: `test/onebot.test.js`, `test/telegram18.test.js`, `test/layout.test.js` (mocked).
+
 ### 2.25.0 – 🔞 Whoever waited checks again
 
 - **Old bug:** `/ampel gruen` (Discord and Telegram) waited for the website and then overwrote a `/ampel rot`, `aus`, `gelb`, safeword or panic that had arrived meanwhile. Now every change counts per person (and per server / panic); a late result only applies if nothing changed. The own red light is no longer removed while the check is still running.
