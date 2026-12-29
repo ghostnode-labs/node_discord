@@ -38,15 +38,16 @@ const COMMANDS = [
 ];
 const EPH = new Set(['verifizieren', 'safeword', 'grenzen', '18plus-ping', 'ampel']);
 
-const DEF = () => ({ on: false, role: '', board: '', board_msg: '', modch: '', care_role: '', safe_min: 60, pings: [], lights: {}, safe: {}, cards: {}, granted: {}, posts: [], audit: [], events: {}, checked: 0, strip_preview: false, pinged: {}, retry: {}, grantedRoles: {}, pingsScanned: false });
+const DEF = () => ({ on: false, role: '', board: '', board_msg: '', modch: '', care_role: '', safe_min: 60, pings: [], lights: {}, safe: {}, cards: {}, granted: {}, posts: [], audit: [], events: {}, checked: 0, strip_preview: false, pinged: {}, retry: {}, grantedRoles: {}, pingScanDone: false });
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 /** Antwort/Nachricht mit Prüfung „direkt vor dem Senden“ (bot.js ruft still() vor jedem Versuch auf) */
 const gated = (o, still) => Object.defineProperty(o, 'still', { value: still, configurable: true });
-/** Ampel-Farbe aus freiem Text (Telegram): „rot“, „red“, „stop“, „stopp“ als eigenes Wort oder 🔴 irgendwo → rot; gelb, aus, gruen nur allein (Satzzeichen am Ende egal); sonst '' */
+/** Ampel-Farbe aus freiem Text (Telegram): „rot“, „red“, „stop“, „stopp“ als eigenes Wort oder 🔴 🛑 ⛔ 🟥 irgendwo → rot; gelb, aus, gruen
+ * nur allein (am Ende nur „.“ und „!“ – „aus?“ oder „gruen ❌“ lockert nichts); sonst '' */
 function tgLight(arg) {
     const s = String(arg || '').toLowerCase().replace(/grün/g, 'gruen').trim();
-    if (/🔴|(?<![\p{L}\p{N}])(?:rot|red|stopp?)(?![\p{L}\p{N}])/u.test(s)) return 'rot';
-    const one = s.replace(/[\p{P}\p{S}\s]+$/u, '');
+    if (/🔴|🛑|⛔|🟥|(?<![\p{L}\p{N}])(?:rot|red|stopp?)(?![\p{L}\p{N}])/u.test(s)) return 'rot';
+    const one = s.replace(/[.!\s]+$/u, '');
     return ['gelb', 'aus', 'gruen'].includes(one) ? one : '';
 }
 
@@ -119,9 +120,11 @@ function create(core) {
     /** Sofort-Abschaltung von der Webseite (siteapi „nsfw_off“) */
     async function sitePanic(why) { panics++; applied = ++asked; state = { at: now(), on: false, why: why || '18+ ist auf der GhostNode-Webseite abgeschaltet (Not-Aus).' }; tgvcache.clear();
         let n = 0;
+        // Telegram gleichzeitig: ein hängender Discord-Server verzögert es nicht (und umgekehrt)
+        const tg = tgRemoveAll('Not-Aus der Webseite').catch(e => log('Telegram 18+: Entfernen beim Not-Aus:', e.message));
         for (const g of store.guilds()) n += await stripSafe(g, 'known');
-        await tgRemoveAll('Not-Aus der Webseite').catch(e => log('Telegram 18+: Entfernen beim Not-Aus:', e.message));
         for (const g of store.guilds()) n += await stripSafe(g, 'rest');   // die langsame Listen-Suche erst, wenn überall alles Bekannte weg ist
+        await tg;
         return n;
     }
     const stripSafe = (g, part) => stripAll(g, 'Not-Aus der Webseite', undefined, part).catch(e => { log('18+ Not-Aus:', g, e.message); return 0; });
@@ -223,6 +226,12 @@ function create(core) {
     /** → true, wenn alles entfernt ist */
     const revoke = (gid, uid, why) => { mark('d:' + uid, true); return serial(gid, uid, () => revoke0(gid, uid, why)); };
     const dropPings = (gid, uid) => serial(gid, uid, () => dropPings0(gid, uid));
+    /** vor dem ersten DELETE (und vor jedem Warten) merken, welche Ping-Rollen weg müssen – nach einem Neustart holt der Takt es nach */
+    function pingsPending(gid, uid) {
+        const a = cfg(gid);
+        for (const r of a.pings) pingNoted(a, uid, r, true);
+        if (a.pinged[uid] && !a.retry[uid]) a.retry[uid] = { n: 0, next: now() + 60000, why: 'Pause', role: false };
+    }
     /** alle Rollen, die der Bot dieser Person als 18+-Rolle gegeben hat (alte Einträge ohne ID: die eingestellte) */
     const rolesOf = (a, uid) => (Array.isArray(a.grantedRoles[uid]) && a.grantedRoles[uid].length ? a.grantedRoles[uid] : a.role ? [a.role] : []);
     const noteRole = (a, uid) => { if (a.role) a.grantedRoles[uid] = [...new Set([...(Array.isArray(a.grantedRoles[uid]) ? a.grantedRoles[uid] : []), a.role])]; };
@@ -247,13 +256,15 @@ function create(core) {
         if (no) { audit(gid, 'Bot', '18+-Rolle NICHT vergeben an ' + uid + ': ' + no); return false; }
         const had = a.granted[uid];
         renewed(gid, uid);
+        const mine = gen(gid, uid);
         a.granted[uid] = had || now(); a.grantedRoles[uid] = [...new Set([...(had ? rolesOf(a, uid) : []), role])]; wanted(a, uid); store.save(gid);
         const noteAgain = () => { a.granted[uid] = a.granted[uid] || now(); a.grantedRoles[uid] = [...new Set([...(a.grantedRoles[uid] || []), role])]; };
         try {
             await watchedPut(gid, uid, 'role', w, () => rest('PUT', roleRoute(gid, uid, role), undefined, 0, { 'X-Audit-Log-Reason': encodeURIComponent('Verified 18+ (' + why + ')') }),
                 () => { noteAgain(); store.save(gid); return revoke0(gid, uid, 'Vergabe ohne Antwort, inzwischen angehalten'); });
         }
-        catch (e) { if (had === undefined && refused(e)) { delete a.granted[uid]; delete a.grantedRoles[uid]; store.save(gid); } throw e; }
+        // eine inzwischen neuere Vergabe (nach der Zeitgrenze) braucht den Vermerk: dann nicht löschen
+        catch (e) { if (had === undefined && refused(e) && gen(gid, uid) === mine) { delete a.granted[uid]; delete a.grantedRoles[uid]; store.save(gid); } throw e; }
         audit(gid, 'Bot', '18+-Rolle vergeben an ' + uid + ' (' + why + ')');
         if (w && w.stopped()) {
             noteAgain();
@@ -262,7 +273,7 @@ function create(core) {
         return true;
     }
     async function revoke0(gid, uid, why) {
-        const a = cfg(gid), first = !a.retry[uid], mine = gen(gid, uid);
+        const a = cfg(gid), first = !(a.retry[uid] && a.retry[uid].n), mine = gen(gid, uid);
         const left = [];
         if (a.granted[uid] !== undefined) for (const r of rolesOf(a, uid)) if (!(await unrole(gid, uid, r, { 'X-Audit-Log-Reason': encodeURIComponent('18+ entzogen (' + why + ')') }))) left.push(r);
         const roleOk = !left.length;
@@ -275,16 +286,17 @@ function create(core) {
         else if (first) audit(gid, 'Bot', '18+-Rolle noch NICHT entzogen (neuer Versuch folgt) bei ' + uid + ' (' + why + ')');
         return roleOk && pingsOk;
     }
+    /* Merker pingScanDone ersetzt „pingsScanned“ aus 2.25.1 (dort auch nach fehlgeschlagener Suche gesetzt) – so wird einmal neu gesucht. */
     /** Einmal nach dem Update bzw. nach geänderten Ping-Rollen: wer eine eingestellte 18+-Ping-Rolle schon trägt, wird mit erfasst (sonst
      * bliebe sie beim Not-Aus). Erledigt ist das nur bei Erfolg oder 403 (Liste nicht erlaubt); sonst neuer Versuch, im Takt mit Abstand. */
     const scanFail = new Map();
     async function scanPings(gid, t) {
         const a = cfg(gid);
-        if (a.pingsScanned || !a.pings.length) return;
+        if (a.pingScanDone || !a.pings.length) return;
         const f = scanFail.get(gid);
         if (t !== undefined && f && f.next > t) return;
         const wanted18 = a.pings.join();
-        const done = () => { scanFail.delete(gid); if (a.pings.join() === wanted18) a.pingsScanned = true; };
+        const done = () => { scanFail.delete(gid); if (a.pings.join() === wanted18) a.pingScanDone = true; };
         try {
             let after = '0';
             for (let page = 0; page < 50; page++) {
@@ -388,7 +400,7 @@ function create(core) {
             const gid = it.guild_id, uid = uidOf(it), a = cfg(gid), f = String(o.farbe || '');
             if (f === 'rot' || f === 'aus') {   // rot/aus geht immer (Schutz), sobald 18+ auf dem Server an ist
                 mark('d:' + uid, true);
-                if (f === 'rot') { a.lights[uid] = 'rot'; store.save(gid); await stripRecall(m => m.gid === String(gid) && m.uid === String(uid)).catch(() => {}); await dropPings(gid, uid); } else delete a.lights[uid];
+                if (f === 'rot') { a.lights[uid] = 'rot'; pingsPending(gid, uid); store.flush(gid); await stripRecall(m => m.gid === String(gid) && m.uid === String(uid)).catch(() => {}); await dropPings(gid, uid); } else delete a.lights[uid];
                 store.save(gid); updateBoard(gid).catch(e => log('Ampel:', e.message));
                 return eph(f === 'rot' ? '🔴 Ampel auf rot – alle 18+-Funktionen des Bots sind für dich pausiert. Ping-Rollen wurden entfernt.' : 'Ampel ausgeblendet.');
             }
@@ -406,7 +418,8 @@ function create(core) {
         async safeword(it, o) {
             const gid = it.guild_id, uid = uidOf(it), a = cfg(gid);
             mark('d:' + uid, true);
-            a.safe[uid] = now() + Math.max(5, Math.min(1440, a.safe_min || 60)) * 60000; store.save(gid);
+            a.safe[uid] = now() + Math.max(5, Math.min(1440, a.safe_min || 60)) * 60000;
+            pingsPending(gid, uid); store.flush(gid);   // sofort auf die Platte
             await stripRecall(m => m.uid === String(uid)).catch(() => {});   // 🔞 *** gezeigte Antworten dieser Person zurücknehmen (alle Server)
             await dropPings(gid, uid);
             audit(gid, uid, 'Safeword genutzt');
@@ -446,10 +459,12 @@ function create(core) {
             if (!has) { const no = await guard.canApply(gid, r, store); if (no) return eph('⛔ Diese Ping-Rolle vergibt der Bot nicht (mehr): ' + no); }
             const no2 = await serial(gid, uid, async () => {
             if (!has && w.stopped()) return halted();
+            const before = Array.isArray(a.pinged[uid]) && a.pinged[uid].includes(r);
             if (!has) { renewed(gid, uid); pingNoted(a, uid, r, true); store.save(gid); }
+            const mine = gen(gid, uid);
             const send = () => rest(has ? 'DELETE' : 'PUT', roleRoute(gid, uid, r), undefined, 0, { 'X-Audit-Log-Reason': encodeURIComponent('18+-Ping-Rolle (selbst)') });
             try { await (has ? send() : watchedPut(gid, uid, r, w, send, () => { pingNoted(a, uid, r, true); store.save(gid); return dropPings0(gid, uid); })); }
-            catch (e) { if (!has && refused(e)) { pingNoted(a, uid, r, false); store.save(gid); } throw e; }
+            catch (e) { if (!has && !before && refused(e) && gen(gid, uid) === mine) { pingNoted(a, uid, r, false); store.save(gid); } throw e; }
             if (has) { pingNoted(a, uid, r, false); store.save(gid); }
             else if (w.stopped()) { pingNoted(a, uid, r, true); await dropPings0(gid, uid); return halted(); }
             else if (a.retry[uid] && !a.retry[uid].role) { delete a.retry[uid]; store.save(gid); }   // neu genommen: kein alter Ping-Entzug mehr
@@ -545,7 +560,10 @@ function create(core) {
         if (tch) tgSave();
         if (t - tgLastSync >= TG_SYNC_MS) { tgLastSync = t; await tgReconcile('Zeitplan').catch(e => log('Telegram 18+: Abgleich:', e.message)); }
         // Not-Aus: erst auf allen Servern das Bekannte entziehen, danach je Server der Rest (samt Listen-Suche)
-        if (!st.on) for (const gid of store.guilds()) if (store.get(gid).adult !== undefined) await stripAll(gid, 'Not-Aus der Webseite', t, 'known').catch(e => log('18+-Takt:', gid, e.message));
+        if (!st.on) for (const gid of store.guilds()) {
+            try { if (store.get(gid).adult !== undefined) await stripAll(gid, 'Not-Aus der Webseite', t, 'known'); }
+            catch (e) { log('18+-Takt:', gid, e.message); }
+        }
         // je Server einzeln: ein kaputter Eintrag stoppt nie den Takt der anderen
         for (const gid of store.guilds()) await tickServer(gid, st, t).catch(e => log('18+-Takt:', gid, e.message));
     }
@@ -555,7 +573,7 @@ function create(core) {
         for (const [u, until] of Object.entries(a.safe)) if (until < t) delete a.safe[u];
         for (const [k, e] of Object.entries(a.events)) if (!e || (e.start || e.at) < t - 7 * 86400000) delete a.events[k];
         if (!st.on || !a.on) {
-            if (Object.keys(a.granted).length || Object.keys(a.pinged).length || (a.pings.length && !a.pingsScanned)) await stripAll(gid, !st.on ? 'Not-Aus der Webseite' : '18+ auf dem Server aus', t); else await stripRecall(m => m.gid === String(gid)).catch(() => {});
+            if (Object.keys(a.granted).length || Object.keys(a.pinged).length || (a.pings.length && !a.pingScanDone)) await stripAll(gid, !st.on ? 'Not-Aus der Webseite' : '18+ auf dem Server aus', t); else await stripRecall(m => m.gid === String(gid)).catch(() => {});
             return;
         }
         // übrig gebliebene Merker ohne Rolle wegräumen
@@ -607,7 +625,7 @@ function create(core) {
                     if (a.role && a.role !== String(b.role || '')) for (const uid of Object.keys(a.granted)) if (!a.grantedRoles[uid]) a.grantedRoles[uid] = [a.role];
                     a.role = idOk(b.role) ? String(b.role) : ''; }
                 if (b.care_role !== undefined) { a.care_role = idOk(b.care_role) ? String(b.care_role) : ''; ch.push('Betreuungs-Rolle'); }
-                if (b.pings !== undefined) { const l = [...new Set((Array.isArray(b.pings) ? b.pings : []).map(String).filter(idOk))].slice(0, 10); if (l.length) need(w, P.ROLES); for (const r of l) await assignable(w, r); if ([...l].sort().join() !== [...a.pings].sort().join()) a.pingsScanned = false; a.pings = l; ch.push('Ping-Rollen'); }
+                if (b.pings !== undefined) { const l = [...new Set((Array.isArray(b.pings) ? b.pings : []).map(String).filter(idOk))].slice(0, 10); if (l.length) need(w, P.ROLES); for (const r of l) await assignable(w, r); if ([...l].sort().join() !== [...a.pings].sort().join()) a.pingScanDone = false; a.pings = l; ch.push('Ping-Rollen'); }
                 if (b.board !== undefined) { if (b.board) { await needCh(w, b.board, P.SEND | P.EMBED); if (!(await channelNsfw(String(b.board)))) bad('Die Ampel-Tafel muss in einem altersbeschränkten Kanal stehen.'); } if (a.board !== String(b.board || '')) { a.board_msg = ''; ch.push('Ampel-Kanal'); } a.board = idOk(b.board) ? String(b.board) : ''; }
                 if (b.modch !== undefined) { if (b.modch) await needCh(w, b.modch, P.SEND); a.modch = idOk(b.modch) ? String(b.modch) : ''; ch.push('Team-Kanal'); }
                 if (b.strip_preview !== undefined) { if (a.strip_preview !== (b.strip_preview === true)) ch.push(b.strip_preview === true ? 'GhostStrip-Vorschau an (Bilder bei Discord)' : 'GhostStrip nur Links'); a.strip_preview = b.strip_preview === true; }
@@ -732,8 +750,12 @@ function create(core) {
     function tgPaused(tid, discord) {
         if (tgs.lights[tid] === 'rot') return 'Deine Ampel steht auf rot – 18+-Funktionen sind für dich pausiert.';
         if ((tgs.safe[tid] || 0) > now()) return 'Nach deinem Safeword sind 18+-Funktionen für dich bis ' + new Date(tgs.safe[tid]).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' }) + ' Uhr pausiert.';
-        if (discord) for (const gid of store.guilds()) { const d = store.get(gid); if (d.adult) { const p = paused(cfg(gid), discord); if (p) return p; } }
-        return '';
+        let unknown = '';
+        if (discord) for (const gid of store.guilds()) {
+            try { if (store.get(gid).adult) { const p = paused(cfg(gid), discord); if (p) return p; } }
+            catch (e) { log('18+-Pause:', gid, e.message); unknown = 'Deine Pause ist gerade nicht prüfbar – 18+ bleibt solange aus.'; }   // im Zweifel pausiert
+        }
+        return unknown;
     }
     /** Discord-ID derselben Person (aus der letzten verify18-Antwort), damit Ampel rot/Safeword auf Discord auch Beitritte stoppt */
     const tgDiscordOf = tid => { const c = tgvcache.get(String(tid)); return (c && c.v && c.v.discord) || ''; };
@@ -885,7 +907,7 @@ function create(core) {
     const TG_COMMANDS = {
         nsfw: { adult: true, desc: '🔞 Zufälliges Bild (nur freigegebene Gruppen, Verified 18+)' },
         ampel: { adult: false, desc: 'Deine Ampel: gruen, gelb, rot oder aus' },
-        safeword: { adult: false, desc: 'Safeword – sofort Pause aller 18+-Funktionen für dich' },
+        safeword: { adult: false, desc: 'Safeword – sofort Pause aller 18+-Funktionen auf Telegram für dich' },
     };
     const tgKnows = name => Object.prototype.hasOwnProperty.call(TG_COMMANDS, String(name || '').toLowerCase());
     /**
@@ -895,7 +917,9 @@ function create(core) {
      * ob in diesem Chat überhaupt gesendet wird, entscheidet telegram.js beim Senden (Gruppen-Freigabe).
      */
     async function tgRun(name, arg, ctx) {
-        name = String(name || '').toLowerCase(); arg = String(arg || '').trim().slice(0, 300);
+        name = String(name || '').toLowerCase();
+        const light = tgLight(arg);   // vor dem Kürzen: ein „rot“ am Ende darf nicht verloren gehen
+        arg = String(arg || '').trim().slice(0, 300);
         const chat = (ctx && ctx.chat) || {}, tid = String((ctx && ctx.user) || '');
         const priv = chat.type === 'private', detail = priv || tgChatOk(chat);
         if (name === 'safeword') {   // geht immer (Schutz)
@@ -903,14 +927,14 @@ function create(core) {
             mark('t:' + tid, true);
             tgs.safe[tid] = now() + 60 * 60000; tgAudit('Safeword (Telegram)'); tgFlush();
             log('Telegram: Safeword genutzt');
-            return { content: detail ? '🛑 Safeword angenommen – alle 18+-Funktionen des Bots sind für dich 60 Minuten pausiert.' : TG_PAUSED };
+            return { content: detail ? '🛑 Safeword angenommen – alle 18+-Funktionen des Bots auf Telegram sind für dich 60 Minuten pausiert. Auf Discord bitte dort ebenfalls /safeword auslösen.' : TG_PAUSED };
         }
         if (name === 'ampel') {
             if (!TG_ID.test(tid)) return null;
-            const f = tgLight(arg);
+            const f = light;
             if (f === 'rot') {   // wirkt wie das Safeword aus jedem Chat
                 mark('t:' + tid, true); tgs.lights[tid] = 'rot'; tgAudit('Ampel rot (Telegram)'); tgFlush();
-                return { content: detail ? '🔴 Ampel auf rot – alle 18+-Funktionen des Bots sind für dich pausiert.' : TG_PAUSED };
+                return { content: detail ? '🔴 Ampel auf rot – alle 18+-Funktionen des Bots auf Telegram sind für dich pausiert. Auf Discord bitte dort ebenfalls /ampel rot auslösen.' : TG_PAUSED };
             }
             if (!detail) return null;   // alles andere bleibt in normalen Gruppen still und ohne Wirkung
             if (f === 'aus') { mark('t:' + tid, true); delete tgs.lights[tid]; tgAudit('Ampel aus (Telegram)'); tgSave(); return { content: 'Ampel ausgeblendet.' }; }

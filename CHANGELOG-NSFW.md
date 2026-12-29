@@ -12,6 +12,11 @@ The bot never generates sexual content itself. Images only come from the image s
 - **Reply brake** per chat, person and colour (the same answer at most every 10 s); a change of colour resets it (red – green – red gets both red answers); the effect is never throttled.
 - Punctuation right after `/safeword` or `/ampel` (also with @botname) works like without it.
 - **Panic across servers:** known roles are removed on all servers first (and Telegram members removed), only then the member lists are read.
+- **Reading the light:** the whole text is read before shortening; 🛑 ⛔ 🟥 count as red; yellow, off and green only with nothing but „.“ or „!“ behind them.
+- **Telegram captions, edited, forwarded and anonymous messages:** they can only protect (red, safeword), never loosen or run other commands. Writing as the group or a channel gets a neutral, throttled hint to send a private message.
+- **Replies:** at most 5 per person in 10 s across all colours. Red and safeword texts say they apply on Telegram and name Discord as a separate step.
+- **Saved at once:** Discord red and safeword are written to disk immediately, together with the pending ping-role removal (made up after a restart).
+- **Robustness:** a broken server file no longer stops the tick or panic for other servers; a late refusal no longer removes the note of a newer successful grant; panic removes Telegram members while the Discord removal runs; the member list is read once more (the 2.25.1 marker could be set after a failed read).
 - Tests: `test/onebot.test.js`, `test/telegram18.test.js` (mocked).
 
 ### 2.25.1 – 🔞 Protection follow-up

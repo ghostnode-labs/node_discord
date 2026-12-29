@@ -399,3 +399,72 @@ test('Telegram 🔞 2.25.2: rot – grün – rot innerhalb von 10 s: auch die z
     await w.say('/ampel gruen', V18, DM); await w.say('/ampel rot');
     assert.strictEqual(w.sent.filter(m => /Ampel auf rot/.test(m.text)).length, 1);
 });
+
+test('Telegram 🔞 V2: „rot“ nach mehr als 300 Zeichen bleibt Rot', async () => {
+    const w = world(); await w.say('/ampel rot');
+    await w.say('/ampel gruen' + '.'.repeat(300) + ' nein, rot');
+    assert.strictEqual(w.A._test.tgs().lights[V18], 'rot');
+    const w2 = world(); await w2.say('/ampel ' + 'bitte aufhoeren '.repeat(30) + 'rot');
+    assert.strictEqual(w2.A._test.tgs().lights[V18], 'rot');
+});
+
+test('Telegram 🔞 A3: Fragezeichen und Zeichen lockern nichts; 🛑 ⛔ 🟥 sind Rot', async () => {
+    for (const t of ['aus?', 'grün?', 'gruen ❌', 'grün 👎', 'gelb?']) {
+        const w = world(); await w.say('/ampel rot'); await w.say('/ampel ' + t);
+        assert.strictEqual(w.A._test.tgs().lights[V18], 'rot', t);
+    }
+    for (const t of ['🛑', '⛔', '🟥', 'gruen 🛑', 'aus 🛑', 'gelb ⛔']) {
+        const w = world(); w.A._test.tgs().lights[V18] = 'gelb'; await w.say('/ampel ' + t);
+        assert.strictEqual(w.A._test.tgs().lights[V18], 'rot', t);
+    }
+});
+
+test('Telegram 🔞 A4: Bildunterschrift und bearbeitete Nachricht schützen, lockern nie', async () => {
+    const photo = caption => { const u = upd('x'); delete u.message.text; u.message.caption = caption; u.message.photo = [{}]; return u; };
+    const edited = text => { const u = upd(text); return { update_id: u.update_id, edited_message: Object.assign(u.message, { edit_date: 1e9 }) }; };
+    for (const make of [photo, edited]) {
+        let w = world(); await w.bot._t.handle([make('/ampel rot')]); assert.strictEqual(w.A._test.tgs().lights[V18], 'rot'); assert.strictEqual(w.sent.length, 1);
+        w = world(); await w.bot._t.handle([make('/safeword')]); assert.ok(w.A._test.tgs().safe[V18] > Date.now());
+        w = world(); await w.say('/ampel rot'); w.sent.length = 0;
+        for (const t of ['/ampel gruen', '/ampel gelb', '/ampel aus', '/nsfw fox']) await w.bot._t.handle([make(t)]);
+        assert.strictEqual(w.A._test.tgs().lights[V18], 'rot'); assert.deepStrictEqual(w.sent, []);
+        assert.ok(!w.calls.some(c => c[0] === 'img_random'));
+    }
+    const w = world(); await w.bot.start();
+    assert.ok(w.tcalls.find(c => c[0] === 'getUpdates')[1].allowed_updates.includes('edited_message'));
+});
+
+test('Telegram 🔞 A4: anonym / als Kanal → neutraler Hinweis auf die Direktnachricht, gebremst, ohne Wirkung', async () => {
+    const w = world();
+    const anon = text => { const u = upd(text); Object.assign(u.message, { from: { id: 1087968824, is_bot: true }, sender_chat: { id: GRP, type: 'supergroup' } }); return u; };
+    await w.bot._t.handle([anon('/safeword')]); await w.bot._t.handle([anon('/ampel rot')]);
+    assert.strictEqual(w.sent.length, 1);
+    assert.match(w.sent[0].text, /Direktnachricht/); assert.doesNotMatch(w.sent[0].text, /18|NSFW|🔞/);
+    assert.deepStrictEqual([w.A._test.tgs().lights, w.A._test.tgs().safe], [{}, {}]);
+    w.sent.length = 0; await w.bot._t.handle([anon('/ampel gruen')]); assert.deepStrictEqual(w.sent, []);
+});
+
+test('Telegram 🔞 A5: weitergeleitet schützt, lockert nie', async () => {
+    const fwd = text => { const u = upd(text); u.message.forward_origin = { type: 'user' }; return u; };
+    const w = world(); await w.bot._t.handle([fwd('/ampel rot')]); assert.strictEqual(w.A._test.tgs().lights[V18], 'rot');
+    for (const t of ['/ampel aus', '/ampel gruen', '/ampel gelb']) await w.bot._t.handle([fwd(t)]);
+    assert.strictEqual(w.A._test.tgs().lights[V18], 'rot');
+    await w.bot._t.handle([fwd('/safeword')]); assert.ok(w.A._test.tgs().safe[V18] > Date.now());
+});
+
+test('Telegram 🔞 S2: höchstens 5 Antworten je Person in 10 s; die Wirkung bleibt', async () => {
+    const w = world();
+    for (let i = 0; i < 20; i++) { await w.say('/ampel rot', V18, NORMAL); await w.say('/safeword', V18, NORMAL); }
+    assert.strictEqual(w.sent.length, 5);
+    await w.say('/ampel aus', V18, DM); assert.strictEqual(w.A._test.tgs().lights[V18], undefined);
+    await w.say('/ampel rot', V18, DM); assert.strictEqual(w.A._test.tgs().lights[V18], 'rot');
+    assert.strictEqual(w.sent.length, 5);
+    await w.say('/ampel rot', NV, NORMAL); assert.strictEqual(w.sent.length, 6, 'andere Person');
+});
+
+test('Telegram 🔞 A6: die Antwort verspricht nur Telegram und nennt Discord', async () => {
+    for (const cmd of ['/ampel rot', '/safeword']) {
+        const w = world(); await w.say(cmd, V18, DM);
+        assert.match(w.sent[0].text, /auf Telegram/, cmd); assert.match(w.sent[0].text, /Auf Discord bitte dort ebenfalls/, cmd);
+    }
+});
