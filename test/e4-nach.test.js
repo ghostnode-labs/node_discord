@@ -31,13 +31,13 @@ const flood = (f, user, n, base) => f.T._t.handle(Array.from({ length: n }, (_, 
 test('1a: Weiterleiten begrenzt je Ticket und je Team-Gruppe, vor jeder Prüfung; Team und Schließen bleiben frei', async () => {
     const f = await setup();
     for (const u of [5, 6, 7]) await f.dm(u, '/ticket');
-    f.calls.length = 0;
+    f.step(61000); f.calls.length = 0;
     await flood(f, 5, 40, 8000); await settle();
     assert.strictEqual(f.to(-300).length, 8);
     assert.ok(f.calls.filter(c => c[0] === 'getChat').length <= 8, 'darüber keine Prüfung der Gruppe');
     assert.strictEqual(f.to(5).filter(x => /Zu viele/.test(x)).length, 1);
     await flood(f, 6, 10, 8100); await flood(f, 7, 10, 8200); await settle();
-    assert.strictEqual(f.to(-300).length, 15);
+    assert.strictEqual(f.to(-300).length, 12, 'ab 10 nur noch Tickets mit weniger als 2 Nachrichten');
     await f.topic(f.list()[0].thread, 9, 'Antwort'); assert.ok(f.to(5).includes('🛟 Team: Antwort'));
     await f.dm(5, '/ticket schliessen'); assert.strictEqual(f.list()[0].state, 'closed');
     f.step(61000); await f.dm(6, 'später'); assert.ok(f.to(-300).includes('👤 Person: später'));
@@ -179,4 +179,45 @@ test('12: Löschen nennt den bleibenden Verlauf; „restricted“ ohne Mitglieds
     assert.match(f.sent().filter(x => /Ticket-Zuordnung/.test(x)).at(-1), /Verlauf.*bleibt/);
     f.members[8] = { status: 'restricted', is_member: false };
     await assert.rejects(f.op('str_admin', 'telegram:-100', { user: '8', rights: ['can_pin_messages'], confirm: true }), /nicht in der Gruppe/);
+});
+
+test('Gesamtgrenze: Vielschreiber blockieren andere nicht; neue Tickets sind je Minute begrenzt', async () => {
+    const f = await setup();
+    for (const u of [5, 6, 7, 8]) await f.dm(u, '/ticket');
+    f.step(61000); let ok = 0;
+    for (let i = 0; i < 10; i++) {
+        for (const u of [5, 6, 7]) await flood(f, u, 12, 9000 + i * 100 + u * 13);
+        await f.dm(8, 'ehrlich ' + i); await settle();
+        if (f.to(-300).includes('👤 Person: ehrlich ' + i)) ok++;
+        f.step(61000);
+    }
+    assert.strictEqual(ok, 10);
+    f.calls.length = 0;
+    await f.T._t.handle(Array.from({ length: 30 }, (_, i) => ({ update_id: 20000 + i, message: f.msg(20 + i, '/ticket', String(20 + i)) }))); await settle(60);
+    assert.strictEqual(f.calls.filter(c => c[0] === 'createForumTopic').length, 5);
+    assert.match(f.to(49).join(), /in einer Minute/);
+    f.step(61000); await f.dm(49, '/ticket'); assert.match(f.to(49).join(), /ist offen/, 'die Ablehnung zählt nicht als Versuch');
+});
+
+test('Team-Gruppe nicht nutzbar: Aufräumen fragt nicht in jedem Takt', async () => {
+    const f = await setup(); await f.dm(5, '/ticket'); const t = f.list()[0];
+    t.state = 'closed'; t.closed = f.now(); t.cleanup = true;
+    f.hk.tg = (m, b) => (m === 'getChat' ? res(400, { ok: false, description: 'x' }) : null);
+    const real = f.calls.length; let n = 0;
+    for (let i = 0; i < 20; i++) { f.step(15000); await f.R.tick(); await settle(); }
+    n = f.calls.slice(real).filter(c => c[0] === 'getChat').length;
+    assert.ok(n <= 3, 'Abfragen: ' + n);
+});
+
+test('Team schreibt in das Thema eines geschlossenen Tickets: Hinweis statt Stille, nichts an die Person', async () => {
+    const f = await setup(); await f.dm(5, '/ticket'); const t = f.list()[0];
+    await f.dm(5, '/ticket schliessen'); f.calls.length = 0;
+    await f.topic(t.thread, 9, 'noch da?'); await f.topic(t.thread, 9, 'hallo?');
+    assert.strictEqual(f.to(-300).filter(x => /ist geschlossen – nicht weitergeleitet/.test(x)).length, 1);
+    assert.strictEqual(f.to(5).length, 0);
+});
+
+test('Namensfilter: Datum und Version gehen durch, Altersangaben nie', () => {
+    for (const n of ['Version 1.8', '1.8. Sommerfest', '18.12. Treffen', 'Patch 18.1', 'Start 18:30']) assert.ok(!locked(n), n);
+    for (const n of ['18', '18+', '1.8+', '1 8', 'ab 18', 'nsfw 1.8', 'A d u l t', 'adult 1.8', 'n.s.f.w']) assert.ok(locked(n), n);
 });

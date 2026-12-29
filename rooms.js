@@ -92,7 +92,7 @@ function create(core) {
     } catch (e) {   // fehlt sie, obwohl es sie schon gab, ist das wie beschädigt
         if (e.code !== 'ENOENT' || data.hadAdult) { adultBroken = true; log('18+-Merkliste beschädigt oder verschwunden (rooms-adult.json) – Telegram-Gruppen werden nicht gezeigt, bitte reparieren:', e.message); }
     }
-    const writeAdult = () => { if (!adultFile || adultBroken) return; try { fs.mkdirSync(path.dirname(adultFile), { recursive: true }); fs.writeFileSync(adultFile + '.tmp', JSON.stringify([...adultIds])); fs.renameSync(adultFile + '.tmp', adultFile); if (!data.hadAdult) { data.hadAdult = true; save(); } } catch (e) { log('18+-Merkliste nicht speicherbar:', e.message); } };
+    const writeAdult = () => { if (!adultFile || adultBroken) return; try { fs.mkdirSync(path.dirname(adultFile), { recursive: true }); writePrivate(adultFile, JSON.stringify([...adultIds])); if (!data.hadAdult) { data.hadAdult = true; save(); } } catch (e) { log('18+-Merkliste nicht speicherbar:', e.message); } };
     if (oldAdult.length) { for (const id of oldAdult) adultIds.add(id); writeAdult(); }
     /** Sicherungskopien unlesbarer Dateien enthalten Personendaten: nach 30 Tagen weg */
     function cleanBroken() {
@@ -106,7 +106,7 @@ function create(core) {
         try {
             fs.mkdirSync(path.dirname(file), { recursive: true });
             const tk = data.tickets, copy = tk && (tk.seq || Object.keys(tk.blocked || {}).length || ticketSaved) ? JSON.stringify({ seq: tk.seq || 0, blocked: tk.blocked || {} }) : '';
-            if (copy && copy !== ticketSaved) { writePrivate(ticketFile, copy); ticketSaved = copy; }
+            if (copy && copy !== ticketSaved) { try { writePrivate(ticketFile, copy); ticketSaved = copy; } catch (e) { log('Ticket-Sicherung nicht speicherbar:', e.message); } }
             writePrivate(file, JSON.stringify(data));
         } catch (e) { log('Raumdaten nicht speicherbar:', e.message); }
     };

@@ -24,13 +24,14 @@ const WORDS = /nsfw|porn|hentai|erotik|erotic|erwachsene|afterdark|kink|lewd|fet
 /** gesperrter Name? Im Zweifel ja. Zahlen und Kürzel nur als eigenes Teilwort */
 function locked(...texts) {
     return texts.some(v => {
-        const t = String(v || '').slice(0, 2000).normalize('NFKC').replace(/[\p{Cf}\uFE00-\uFE0F\u20E3]/gu, '').toLowerCase().replace(/[ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘʀꜱᴛᴜᴠᴡʏᴢ]/g, c => SMALL[c]);
+        const t = String(v || '').slice(0, 2000).normalize('NFKC').replace(/[\p{Cf}\uFE00-\uFE0F\u20E3]/gu, '').toLowerCase().replace(/[ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘʀꜱᴛᴜᴠᴡʏᴢ]/g, c => SMALL[c])
+            .split(/\s+/).filter(w => !/^[^\p{L}\p{N}]*\d{1,2}[.,:\/]\d{1,2}[.,:;!?)]*$/u.test(w)).join(' ');   // Datum, Uhrzeit, Version („18.12.“, „1.8“) sind keine Altersangabe
         if (/🔞/u.test(t)) return true;
         // Wörter mit entfernten Trennzeichen („n.s.f.w“, „18-only“); einzeln gesetzte Buchstaben zusammenziehen („n s f w“)
         const words = t.split(/\s+/).map(w => w.replace(/[^\p{L}\p{N}+]+/gu, '')).filter(Boolean);
         const spelled = words.join(' ').replace(/(?<![^ ])([^ ]) (?=[^ ](?![^ ]))/g, '$1').split(' ');
         const parts = t.split(/[^\p{L}\p{N}+]+/u);
-        return words.concat(spelled).some(w => WORDS.test(w) || AGE.test(w)) || /after ?dark/u.test(parts.join(' '))
+        return words.concat(spelled).some(w => WORDS.test(w) || AGE.test(w) || /^adults?$/u.test(w)) || /after ?dark/u.test(parts.join(' '))
             || parts.some(w => AGE.test(w) || /^(adults?|xxx|nsfl)$/u.test(w));
     });
 }

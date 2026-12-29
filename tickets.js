@@ -10,7 +10,9 @@ const { MAX_AGE } = require('./platform');
 
 const DAY = 86400000;
 const IDLE = 14 * DAY, KEEP = 30 * DAY, KEEP_MX = 60 * DAY, LEAVE_AFTER = DAY, BRAKE = 5 * 60000, NOTICE = 30000;
-const PER_TICKET = 8, PER_GROUP = 15, MINUTE = 60000;   // Weiterleiten Person → Team (Telegram erlaubt je Gruppe etwa 20 je Minute)
+// Nachrichten an die Team-Gruppe je Minute (Telegram erlaubt etwa 20): je Ticket, insgesamt, neue Tickets. Ab BUSY kommen nur noch
+// Tickets durch, die in der letzten Minute weniger als FEW gesendet haben – so blockieren einzelne Vielschreiber niemanden.
+const PER_TICKET = 8, PER_GROUP = 18, BUSY = 10, FEW = 2, PER_OPEN = 5, MINUTE = 60000;
 const MAX_TEXT = 4000, MAX_TEAM = 9, MAX_OPEN = 200, MAX_BLOCKED = 1000;
 const HEAD = { person: '👤 Person: ', team: '🛟 Team: ', bot: '🤖 GhostBot: ' };
 const bad = m => { throw new Error(m); };
@@ -50,12 +52,13 @@ function create(core) {
     const passed = new Map();
     /** noch Platz für eine Nachricht an das Team? Zählt je Ticket und je Team-Gruppe; die Antworten des Teams zählen nie mit */
     function room(t) {
-        const keys = [['t' + t.n, PER_TICKET], ['g' + t.group, PER_GROUP]].map(([k, max]) => [k, (passed.get(k) || []).filter(x => x > now() - MINUTE), max]);
-        if (keys.some(([, l, max]) => l.length >= max)) return false;
-        if (passed.size > 2000) passed.clear();
-        for (const [k, l] of keys) passed.set(k, l.concat(now()));
+        const own = recent('t' + t.n).length, all = recent('g' + t.group).length;
+        if (own >= PER_TICKET || all >= PER_GROUP || (all >= BUSY && own >= FEW)) return false;
+        count('t' + t.n, 'g' + t.group);
         return true;
     }
+    const recent = k => (passed.get(k) || []).filter(x => x > now() - MINUTE);
+    const count = (...keys) => { if (passed.size > 2000) passed.clear(); for (const k of keys) passed.set(k, recent(k).concat(now())); };
     const tried = k => { if (brake.get(k) > now() - BRAKE) return true; if (brake.size > 5000) brake.clear(); brake.set(k, now()); return false; };
     // beim Start: halb Angelegtes wird aufgeräumt
     for (const t of d().list) if (t.state === 'creating') { t.state = 'closed'; t.closed = now(); t.cleanup = true; save(); }
@@ -86,8 +89,11 @@ function create(core) {
         if (d().blocked[k]) return tell('Du kannst gerade keine Tickets eröffnen.');
         const old = openOf('telegram', user);
         if (old) return tell('Du hast schon Ticket #' + old.n + ' offen. Schreib einfach hier weiter; „/ticket schliessen“ beendet es.');
+        const grp = d().team;
+        if (recent('o' + grp).length >= PER_OPEN || recent('g' + grp).length >= PER_GROUP) return tell('Gerade ist viel los – bitte in einer Minute noch einmal.');
         if (tried(k)) return tell('Bitte warte ein paar Minuten, bevor du es noch einmal versuchst.');
         if (openCount() >= MAX_OPEN) return tell('Gerade sind zu viele Tickets offen – bitte später noch einmal.');
+        count('o' + grp, 'g' + grp);
         // Nummer und Vorgang sofort sichern: nie doppelt, halb Angelegtes wird beim Start aufgeräumt
         const t = { n: ++d().seq, plat: 'telegram', user, group: d().team, thread: 0, opened: now(), last: now(), state: 'creating' };
         d().list.push(t); flush();
@@ -117,8 +123,10 @@ function create(core) {
     const MEDIA = ['photo', 'video', 'audio', 'voice', 'document', 'sticker', 'animation', 'video_note', 'poll', 'location', 'contact', 'dice', 'venue', 'story', 'game', 'paid_media', 'checklist'];
     const content = m => typeof m.text === 'string' || MEDIA.some(k => m[k] !== undefined);
     /** zu alt oder vor der Eröffnung: nie still verwerfen */
-    async function refuse(t, m, from) {
-        if (content(m) && once('s:' + t.n + from)) await say(m.chat.id, 'Nicht zugestellt – bitte noch einmal senden.', from === 'team' ? t.thread : 0);
+    async function refuse(t, m, from, text = 'Nicht zugestellt – bitte noch einmal senden.') {
+        if (!content(m) || !once('s:' + t.n + from)) return;
+        if (from === 'team' && !(await team(t.group)).chat) return;   // Gruppe inzwischen nicht mehr freigegeben: nichts hineinschreiben
+        await say(m.chat.id, text, from === 'team' ? t.thread : 0);
     }
     /** eine Richtung weiterleiten; from = 'person' | 'team' */
     async function forward(t, m, from) {
@@ -162,9 +170,14 @@ function create(core) {
         }
         if (!m.is_topic_message || !m.message_thread_id) return false;
         // Zuordnung immer über Gruppe UND Thema
-        const t = d().list.find(x => x.plat === 'telegram' && x.state === 'open' && x.group === String(chat.id) && x.thread === m.message_thread_id);
-        if (!t) return false;
-        const sc = m.sender_chat;
+        const here = d().list.filter(x => x.plat === 'telegram' && x.group === String(chat.id) && x.thread === m.message_thread_id);
+        const t = here.find(x => x.state === 'open'), sc = m.sender_chat;
+        if (!t) {   // geschlossenes Ticket, Thema aber noch beschreibbar: das Team soll wissen, dass nichts mehr ankommt
+            const old = here.find(x => x.state === 'closed');
+            if (!old || slash || (sc ? sc.id !== chat.id : !m.from || m.from.is_bot)) return false;
+            await refuse(old, m, 'team', 'Ticket #' + old.n + ' ist geschlossen – nicht weitergeleitet.');
+            return true;
+        }
         if (sc && sc.id !== chat.id) return true;                  // fremder Kanal als Absender
         if (!sc && (!m.from || m.from.is_bot)) return true;
         if (c && isClose(c[2])) { await close(t, 'Team'); return true; }
@@ -303,6 +316,7 @@ function create(core) {
                     } else if (t.cleanup && t.thread) {
                         const g = await team(t.group);
                         if (g.chat) { await closeTopic(g.chat, t.thread); delete t.cleanup; delete t.next; save(); }
+                        else { t.next = now() + 5 * MINUTE; save(); }   // Gruppe gerade nicht nutzbar: nicht in jedem Takt fragen
                     }
                 } catch (e) { log('Ticket-Takt:', e.message); t.next = now() + 5 * MINUTE; save(); }
             }
