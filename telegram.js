@@ -66,13 +66,24 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
         if (m.left_chat_member && botId && m.left_chat_member.id === botId) return gone(String(chat.id));
         here(String(chat.id));
         if (secret) return hook('hide', String(chat.id));   // verborgen, aber der Bot ist drin
+        if (chat.is_forum && m.is_topic_message && m.message_thread_id && wanted()) topic(chat, m);
         const neu = (Array.isArray(m.new_chat_members) ? m.new_chat_members : []).filter(u => u && !u.is_bot);
         return remember(chat, m.date && clock() - m.date * 1000 > MAX_AGE ? [] : neu.map(u => ({ id: String(u.id), name: u.first_name || u.username || 'neu' })));
+    }
+    /** Forum-Themen aus Dienstmeldungen merken; jede andere Nachricht darin heißt „benutzt“ */
+    function topic(chat, m) {
+        const t = { id: m.message_thread_id };
+        if (m.forum_topic_created) t.name = String(m.forum_topic_created.name || '');
+        else if (m.forum_topic_edited) t.name = String(m.forum_topic_edited.name || '') || undefined;
+        else if (m.forum_topic_closed) t.closed = true;
+        else if (m.forum_topic_reopened) t.closed = false;
+        else t.used = true;
+        hook('topic', String(chat.id), t);
     }
     async function call(method, params, o = {}) {
         if (o.before) o.before();
         let r;
-        try { r = await f(api + '/bot' + token + '/' + method, { method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json', 'User-Agent': 'ghostnode-bot' }, body: JSON.stringify(params || {}), signal: AbortSignal.timeout(o.timeout || 15000) }); }
+        try { r = await f(api + '/bot' + token + '/' + method, { method: 'POST', redirect: 'error', headers: Object.assign(o.form ? {} : { 'Content-Type': 'application/json' }, { 'User-Agent': 'ghostnode-bot' }), body: o.form ? o.form() : JSON.stringify(params || {}), signal: AbortSignal.timeout(o.timeout || 15000) }); }
         catch (e) { throw Object.assign(new Error('Telegram ' + method + ': ' + hide(e && e.message || 'Netzwerkfehler').slice(0, 120)), { unclear: true }); }   // ohne Antwort: vielleicht doch angekommen
         const j = await r.json().catch(() => null);
         if (r.status === 429 || (j && j.error_code === 429)) {
@@ -442,9 +453,31 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
         unban: (chat, uid) => call('unbanChatMember', Object.assign(who(chat, uid), { only_if_banned: true })),
         remove: (chat, msgId) => call('deleteMessage', { chat_id: chat.id, message_id: msgId }),
     };
+    // ---- Gruppen gestalten (struktur.js, tickets.js, vorlagen.js): nur Aufrufe; geprüft wird davor mit mod.ready() ----
+    const struct = {
+        connected: () => st.connected,
+        botId: () => String(botId),
+        chat: id => call('getChat', { chat_id: cid(id) }),
+        member: (chat, uid) => call('getChatMember', who(chat, uid)),
+        admins: chat => call('getChatAdministrators', { chat_id: chat.id }),
+        setTitle: (chat, title) => call('setChatTitle', { chat_id: chat.id, title }),
+        setDescription: (chat, description) => call('setChatDescription', { chat_id: chat.id, description }),
+        setPhoto: (chat, img) => call('setChatPhoto', {}, { form: () => { const x = new FormData(); x.set('chat_id', String(chat.id)); x.set('photo', new Blob([img.data], { type: img.type }), 'bild.' + img.ext); return x; }, timeout: 30000 }),
+        createLink: (chat, p) => call('createChatInviteLink', Object.assign({ chat_id: chat.id }, p)),
+        revokeLink: (chat, link) => call('revokeChatInviteLink', { chat_id: chat.id, invite_link: link }),
+        promote: (chat, uid, rights) => call('promoteChatMember', Object.assign(who(chat, uid), rights)),
+        adminTitle: (chat, uid, title) => call('setChatAdministratorCustomTitle', Object.assign(who(chat, uid), { custom_title: title })),
+        createTopic: (chat, name) => call('createForumTopic', { chat_id: chat.id, name }),
+        renameTopic: (chat, id, name) => call('editForumTopic', { chat_id: chat.id, message_thread_id: id, name }),
+        closeTopic: (chat, id) => call('closeForumTopic', { chat_id: chat.id, message_thread_id: id }),
+        reopenTopic: (chat, id) => call('reopenForumTopic', { chat_id: chat.id, message_thread_id: id }),
+        /** reiner Text (keine Formatierung), auch in ein Thema */
+        text: (chatId, text, thread) => call('sendMessage', Object.assign({ chat_id: cid(chatId), text: String(text).slice(0, 4096), link_preview_options: { is_disabled: true } }, thread ? { message_thread_id: thread } : {})),
+    };
     const keyboard = rows => ({ inline_keyboard: (rows || []).map(r => r.map(b => ({ text: b.text, callback_data: b.data }))) });
     const admin = {
         mod,
+        struct,
         /** Nachricht mit Knöpfen → { ok, id } */
         async post(ref, msg, buttons) {
             let id = 0;

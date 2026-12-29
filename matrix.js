@@ -406,8 +406,78 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
         unban: (roomId, uid) => post(roomId, 'unban', uid),
         remove: (roomId, eventId) => hs('PUT', '/rooms/' + rid(roomId) + '/redact/' + encodeURIComponent(eventId) + '/' + crypto.randomUUID(), { reason: 'AutoMod' }),
     };
+    // ---- Räume gestalten (struktur.js, tickets.js, vorlagen.js): nur Aufrufe; geprüft wird davor mit mod.ready() ----
+    async function media(path, init) {
+        const r = await f(base + '/_matrix' + path, Object.assign({ signal: AbortSignal.timeout(20000) }, init, { headers: Object.assign({ Authorization: 'Bearer ' + token, 'User-Agent': 'ghostnode-bot' }, init && init.headers) }));
+        if (!r.ok) throw Object.assign(new Error('Matrix Medien: HTTP ' + r.status), { status: r.status });
+        return r;
+    }
+    const statePath = (roomId, type, key) => '/rooms/' + rid(roomId) + '/state/' + encodeURIComponent(type) + '/' + encodeURIComponent(key || '');
+    const struct = {
+        bot: () => me, server: () => me.split(':').slice(1).join(':'),
+        restricted: () => allowed.length > 0, connected: () => st.connected,
+        /** Zustandsereignis oder null (gibt es nicht); jeder andere Fehler wirft */
+        async state(roomId, type, key) {
+            try { return (await hs('GET', statePath(roomId, type, key))) || {}; }
+            catch (e) { if (e.status === 404 && e.errcode === 'M_NOT_FOUND') return null; throw e; }
+        },
+        putState: (roomId, type, content, key) => hs('PUT', statePath(roomId, type, key), content),
+        async upload(data, type) {
+            const r = await media('/media/v3/upload', { method: 'POST', headers: { 'Content-Type': type }, body: data });
+            const j = await r.json().catch(() => null);
+            if (!j || !/^mxc:\/\//.test(String(j.content_uri))) throw new Error('Hochladen fehlgeschlagen.');
+            return String(j.content_uri);
+        },
+        /** kleines Vorschaubild als data:-Adresse oder '' */
+        async thumb(mxc) {
+            const m = /^mxc:\/\/([A-Za-z0-9.\-:\[\]]{1,255})\/([A-Za-z0-9_-]{1,255})$/.exec(String(mxc));
+            if (!m) return '';
+            const r = await media('/client/v1/media/thumbnail/' + encodeURIComponent(m[1]) + '/' + m[2] + '?width=64&height=64&method=scale', { method: 'GET' });
+            const type = String((r.headers && r.headers.get('content-type')) || '').split(';')[0].trim();
+            if (!/^image\/(png|jpeg|webp|gif)$/.test(type) || Number(r.headers.get('content-length') || 0) > 65536) return '';
+            const b = Buffer.from(await r.arrayBuffer());
+            return b.length && b.length <= 65536 ? 'data:' + type + ';base64,' + b.toString('base64') : '';
+        },
+        async create(body) {
+            const r = await hs('POST', '/createRoom', body, { timeout: 30000 });
+            const id = String((r && r.room_id) || '');
+            if (!id) throw Object.assign(new Error('Keine Raum-Kennung erhalten.'), { unclear: true });
+            joined.add(id); st.rooms = joined.size; cache.delete(id);
+            return id;
+        },
+        /** frisch angelegter Raum: nur per Einladung, unverschlüsselt, nicht gesperrt → '' oder der Grund */
+        async check(roomId) {
+            try {
+                if (await state(roomId, ENC)) return 'Der Server erzwingt Verschlüsselung – GhostBot kann solche Räume nicht bedienen.';
+                if (await state(roomId, ADULT_EVENT)) return 'Der Raum ist gesperrt.';
+                if (((await state(roomId, 'm.room.join_rules')) || {}).join_rule !== 'invite') return 'Der Raum wäre nicht nur per Einladung zugänglich.';
+            } catch (e) {
+                const c = cache.get(roomId);
+                return c && !c.ok && /verschl/.test(c.reason) ? 'Der Server erzwingt Verschlüsselung – GhostBot kann solche Räume nicht bedienen.' : 'Der neue Raum ließ sich nicht prüfen (' + e.message + ').';
+            }
+            const v = await vet(roomId, { fresh: true });
+            return v.ok && joined.has(roomId) ? '' : 'Der neue Raum ist nicht freigegeben (' + (v.reason || 'verlassen') + ').';
+        },
+        /** eigenen Raum wieder aufgeben */
+        drop: roomId => leave(roomId, 'Anlegen zurückgenommen'),
+        invite: (roomId, uid) => hs('POST', '/rooms/' + rid(roomId) + '/invite', { user_id: uid }),
+        /** gibt es Nachrichten von anderen? Fehler wirft (unbekannt) */
+        async used(roomId) {
+            const r = await hs('GET', '/rooms/' + rid(roomId) + '/messages?dir=b&limit=100');
+            if (!r || !Array.isArray(r.chunk) || (r.chunk.length >= 100 && r.end)) return true;
+            return r.chunk.some(e => e && ['m.room.message', 'm.room.encrypted', 'm.sticker'].includes(e.type) && e.sender !== me);
+        },
+        /** wer ist beigetreten oder eingeladen (ohne den Bot) */
+        async people(roomId) {
+            const all = await hs('GET', '/rooms/' + rid(roomId) + '/state');
+            if (!Array.isArray(all)) throw new Error('Raum-Zustand nicht lesbar.');
+            const of = m => all.filter(e => e && e.type === 'm.room.member' && e.state_key !== me && e.content && e.content.membership === m).map(e => e.state_key);
+            return { joined: of('join'), invited: of('invite') };
+        },
+    };
     const admin = {
         mod,
+        struct,
         bind(h) { hooks = h || {}; },
         /** nur geprüfte Räume (vet, kurz gemerkt) */
         async list() {

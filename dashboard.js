@@ -343,7 +343,9 @@ function createDashboard({ CFG, rest, store, log, botGuilds, oauthFetch, music, 
             if (req.method === 'GET' && act === 'music') return send(res, 200, music ? music.status(gid) : { enabled: false });   // Live-Stand (wird alle paar Sekunden abgefragt)
             if (req.method !== 'POST') return send(res, 405, { error: 'Methode nicht erlaubt' });
             if (req.headers['x-csrf'] !== s.csrf) return send(res, 403, { error: 'Sitzung abgelaufen – Seite neu laden.' });
-            const b = await body(req), d = store.get(gid);
+            // Bilder (Raumbild, Emotes) sind größer – nur für die Plattform-Verwaltung, und erst nach der Rechteprüfung
+            const big = act === 'platform' && !!rooms && rooms.allowed(s.user.id, gid);
+            const b = await body(req, big ? 900000 : 100000), d = store.get(gid);
             const audit = what => log('Dashboard', s.user.name, gid, what);
             if (act === 'platform') {   // GhostChat/Telegram: richtiger Server UND Besitzerin, bei jeder Anfrage
                 if (!rooms || !rooms.allowed(s.user.id, gid)) return send(res, 403, { error: 'Kein Zugriff.' });

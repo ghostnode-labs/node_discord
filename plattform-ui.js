@@ -35,7 +35,7 @@ window.PLAT = (() => {
     // ---- Bereiche, die es (noch) nicht gibt: sichtbar mit Begründung ----
     const LATER = 'Kommt in einer späteren Ausbaustufe.';
     const NONE = {
-        chans: LATER, emojis: LATER, layout: LATER,
+        emojis: LATER, layout: LATER,
         roles: t => LATER + (t ? ' Rollen zum Selbstwählen gibt es in Telegram nicht.' : ''),
         music: t => (t ? 'Telegram-Bots können keinem Sprach-Chat beitreten.' : 'GhostBot nimmt an GhostChat-Anrufen nicht teil.'),
         tts: t => (t ? 'Telegram-Bots können keinem Sprach-Chat beitreten.' : 'GhostBot nimmt an GhostChat-Anrufen nicht teil.'),
@@ -51,6 +51,7 @@ window.PLAT = (() => {
         if (n) return h2(title(), '<p class="muted">' + esc(typeof n === 'function' ? n(S.plat === 'telegram') : n) + '</p>');
         if (!S.data) return h2(title(), S.err ? '<p class="muted">⚠ ' + esc(S.err) + '</p>' : loadingP);
         if (C.tab === 'sched') return h2('⏰ Geplant (GhostChat und Telegram)', '<div id="pSched">' + loadingP + '</div>');
+        if (C.tab === 'chans' && S.plat === 'matrix') return slot('detail', h2(title(), current() ? loadingP : '<p class="muted">Noch kein Raum – lege unten den ersten an.</p>')) + createCard();
         if (!current()) return h2(title(), '<p class="muted">' + (S.plat === 'telegram'
             ? 'Noch keine Gruppe gesehen. Telegram nennt Bots keine Liste: eine Gruppe erscheint, sobald der Bot dort hinzugefügt wird oder eine Nachricht bzw. einen Befehl bekommt.'
             : 'Der Bot ist in keinem freigegebenen Raum. Lade ihn in GhostChat in einen unverschlüsselten Raum ein.') + '</p>');
@@ -134,6 +135,7 @@ window.PLAT = (() => {
         if (C.tab === 'members') return membersView(d);
         if (C.tab === 'mod') return modView(d);
         if (C.tab === 'automod') return automodView(d);
+        if (C.tab === 'chans') return chansView(d);
         return h2(title(), '<p class="muted">' + LATER + '</p>');
     }
     // ---- Mitglieder, Moderation, AutoMod ----
@@ -192,6 +194,74 @@ window.PLAT = (() => {
     }
     const devView = d => h2('🤖 Automatik: Entwickler-Feeds', [0, 1, 2].map(i => '<label class="f"><span>GitHub-Repository ' + (i + 1) + ' (besitzer/name)</span><input type="text" data-repo maxlength="140" value="' + esc(d.repos[i] || '') + '"></label>').join('')
         + hint('GitHub ist ein US-Anbieter (CLOUD Act) – abgefragt wird nur, wenn hier ein Repository eingetragen ist. Neue Releases werden mit Titel und Link gemeldet; nach einem Neustart wird nichts nachgeholt. CI- und Status-Kanäle bleiben Discord vorbehalten (Status gibt es unter „Auto-Posts“).') + saveBtn('devsave'));
+    // ---- Kanäle & Rollen ----
+    const fileIn = (id, t) => '<label class="f"><span>' + t + '</span><input type="file" id="' + id + '" accept="image/png,image/webp,image/gif"></label>';
+    /** gewählte Bilddatei als Base64 (ohne Vorsatz) */
+    const readFile = (id, max) => new Promise((ok, no) => {
+        const f = ($('#' + id) || {}).files && $('#' + id).files[0];
+        if (!f) return no(new Error('Erst ein Bild wählen.'));
+        if (f.size > max) return no(new Error('Das Bild ist zu groß (höchstens ' + Math.round(max / 1024) + ' KB).'));
+        const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.onerror = () => no(new Error('Datei nicht lesbar.')); r.readAsDataURL(f);
+    });
+    const createCard = () => h2('➕ Neuer Raum oder Space', '<label class="f"><span>Name</span><input type="text" id="pNewName" maxlength="100"></label><label class="f"><span>Thema (optional)</span><input type="text" id="pNewTopic" maxlength="1000"></label>'
+        + '<label class="f"><span>Einladen (höchstens 10, je Zeile @name:server)</span><textarea id="pNewInv" rows="3"></textarea></label>' + check('pNewSpace', false, 'Als Space anlegen')
+        + (current() && S.detail && S.detail.str && S.detail.str.space ? check('pNewIn', true, 'In den gewählten Space einhängen') : '')
+        + hint('Neue Räume sind nur per Einladung zugänglich, unverschlüsselt, nicht föderiert und stehen in keinem Verzeichnis. Der Server muss dem Bot das Anlegen erlauben.') + saveBtn('newroom', 'Anlegen'), 'sz-m', 'pNew');
+    const nameCard = (x, tg) => h2('✏ Name, Thema und Bild', '<div class="row"><label class="f"><span>' + (tg ? 'Titel' : 'Name') + '</span><input type="text" id="pStrName" maxlength="' + (tg ? 128 : 100) + '" value="' + esc(x.name) + '"></label></div><p><button class="btn sm" data-pa="strset" data-w="name">' + (tg ? 'Titel' : 'Name') + ' speichern</button></p>'
+        + '<label class="f"><span>' + (tg ? 'Beschreibung' : 'Thema') + '</span><textarea id="pStrTopic" rows="3" maxlength="' + (tg ? 255 : 1000) + '">' + esc(x.topic) + '</textarea></label><p><button class="btn sm" data-pa="strset" data-w="topic">' + (tg ? 'Beschreibung' : 'Thema') + ' speichern</button></p>'
+        + fileIn('pStrImg', 'Neues Bild (PNG, WebP oder GIF, höchstens 512 KB)') + '<p><button class="btn sm" data-pa="strset" data-w="avatar">Bild setzen</button></p>' + hint('Metadaten werden vor dem Hochladen entfernt.' + (tg ? ' Telegram nimmt am zuverlässigsten PNG.' : '')), 'sz-m');
+    function chansView(d) {
+        const x = d.str; if (!x) return h2(title(), loadingP);
+        if (x.platform === 'matrix') {
+            const rows = x.people.map(m => '<tr><td>' + esc(m.name) + '<div class="hint">' + esc(m.id) + '</div></td><td>' + esc(m.level) + '</td><td>' + (m.changeable ? [0, 50, 100].filter(l => l <= x.botLevel && l !== m.level).map(l => '<button class="btn sm" data-pa="role" data-u="' + esc(m.id) + '" data-l="' + l + '">' + l + '</button>').join(' ') : '<span class="muted">geschützt</span>') + '</td></tr>').join('');
+            return nameCard(x, false) + h2('🎚 Rollen (Machtstufe)', wide('<table><tr><th>Person</th><th>Stufe</th><th>Setzen auf</th></tr>' + rows + '</table>') + hint('0 = Mitglied, 50 = Moderation, 100 = Admin. Höher als der Bot selbst geht nicht; Gleich- oder Höhergestellte ändert er nie.'), 'sz-m') + rightsCard(x);
+        }
+        const people = '<label class="f"><span>Person</span><select id="pAdmUser">' + x.people.filter(p => p.changeable).map(p => '<option value="' + esc(p.id) + '">' + esc(p.name + (p.admin ? ' (Admin)' : '') + ' · ' + p.id) + '</option>').join('') + '</select></label>';
+        const rights = x.botRights.map(([k, l]) => '<label class="sw"><input type="checkbox" data-right="' + k + '"><span>' + esc(l) + '</span></label>').join('');
+        const adminCard = !x.supergroup ? h2('🎚 Admins', '<p class="muted">Geht nur in Supergruppen.</p>', 'sz-m')
+            : h2('🎚 Admins', wide('<table>' + x.people.filter(p => p.admin).map(p => '<tr><td>' + esc(p.name) + '<div class="hint">' + esc(p.id) + '</div></td><td>' + esc(p.creator ? 'Ersteller' : p.title || 'Admin') + '</td></tr>').join('') + '</table>') + people
+                + '<fieldset style="border:0;padding:0;margin:8px 0"><legend>Rechte (nur die, die der Bot selbst hat; ohne Haken = Admin entziehen)</legend>' + (rights || '<p class="muted">Der Bot hat keine vergebbaren Rechte.</p>') + '</fieldset>'
+                + '<label class="f"><span>Eigener Titel (optional, höchstens 16 Zeichen, ohne Emoji)</span><input type="text" id="pAdmTitle" maxlength="16"></label>' + saveBtn('tgadmin', 'Rechte setzen'), 'sz-m');
+        const linkRows = x.links.map(l => '<tr><td>' + esc(l.name || '–') + '<div class="hint" style="word-break:break-all">' + esc(l.link) + '</div></td><td>' + (l.expire ? 'bis ' + esc(dtl(l.expire)) : 'ohne Ablauf') + (l.limit ? '<div class="hint">höchstens ' + l.limit + '</div>' : '') + '</td><td><button class="btn sm red" data-pa="unlink" data-id="' + esc(l.id) + '">zurückziehen</button></td></tr>').join('');
+        const linkCard = h2('🔗 Einladungslinks', (linkRows ? wide('<table>' + linkRows + '</table>') : '<p class="muted">Noch keine.</p>')
+            + '<label class="f"><span>Name (optional)</span><input type="text" id="pLinkName" maxlength="32"></label><div class="row"><label class="f"><span>Gültig (Stunden, 0 = immer)</span><input type="number" id="pLinkH" min="0" max="8760" value="24"></label><label class="f"><span>Höchstens Beitritte (0 = frei)</span><input type="number" id="pLinkL" min="0" max="99999" value="0"></label></div>' + saveBtn('mklink', 'Link erstellen'), 'sz-m');
+        const topicRows = x.topics.map(t => '<tr><td>' + esc(t.name) + (t.closed ? '<div class="hint">geschlossen</div>' : '') + '</td><td><button class="btn sm" data-pa="topic" data-op="rename" data-id="' + t.id + '">umbenennen</button> <button class="btn sm" data-pa="topic" data-op="' + (t.closed ? 'reopen' : 'close') + '" data-id="' + t.id + '">' + (t.closed ? 'öffnen' : 'schließen') + '</button></td></tr>').join('');
+        const topicCard = !x.forum ? h2('🧵 Themen', '<p class="muted">Diese Gruppe hat keine Forum-Themen.</p>', 'sz-m')
+            : h2('🧵 Themen', (topicRows ? wide('<table>' + topicRows + '</table>') : '<p class="muted">Noch keine bekannt.</p>') + '<label class="f"><span>Name (neu oder zum Umbenennen)</span><input type="text" id="pTopic" maxlength="128"></label>' + saveBtn('mktopic', 'Thema anlegen') + hint('Telegram nennt Bots keine Liste: hier stehen Themen, die der Bot angelegt oder gesehen hat. Gelöscht wird nie.'), 'sz-m');
+        return nameCard(x, true) + adminCard + linkCard + topicCard + rightsCard(x);
+    }
+    /** ändernde Aktion nach Rückfrage; danach frisch laden */
+    function doAct(btn, question, op, body) {
+        if (question && !confirm(question)) return;
+        btn.disabled = true;
+        return call(op, Object.assign({ key: key(), confirm: true }, body)).then(r => {
+            if (r.confirm2) { if (confirm(r.warning)) return doAct(btn, '', op, Object.assign({}, body, { token: r.confirm2 })); return; }
+            toast('✅ ' + (r.msg || 'Gespeichert')); return load();
+        }).catch(fail).finally(() => { btn.disabled = false; });
+    }
+    function chanClick(a, b) {
+        const room = () => (current() || {}).title || '';
+        if (a === 'strset') {
+            const what = b.dataset.w;
+            if (what !== 'avatar') return doAct(b, 'Wirklich ändern in „' + room() + '“?', 'str_set', { what, value: $(what === 'name' ? '#pStrName' : '#pStrTopic').value });
+            return readFile('pStrImg', 512 * 1024).then(image => doAct(b, 'Bild von „' + room() + '“ ersetzen?', 'str_set', { what, image })).catch(fail);
+        }
+        if (a === 'newroom') {
+            const space = $('#pNewSpace').checked, name = $('#pNewName').value;
+            if (!confirm((space ? 'Space' : 'Raum') + ' „' + name + '“ anlegen und die genannten Personen einladen?')) return;
+            b.disabled = true;
+            return call('str_create', { confirm: true, name, space, topic: $('#pNewTopic').value, invites: $('#pNewInv').value.split(/\s+/).filter(Boolean), key: $('#pNewIn') && $('#pNewIn').checked ? key() : '' })
+                .then(r => { toast('✅ ' + r.msg); S.room.matrix = r.key || S.room.matrix; S.detail = null; return reload(); }).catch(fail).finally(() => { b.disabled = false; });
+        }
+        if (a === 'role') return doAct(b, 'Stufe ' + b.dataset.l + ' für ' + b.dataset.u + ' setzen?', 'str_role', { user: b.dataset.u, level: Number(b.dataset.l) });
+        if (a === 'tgadmin') { const rights = [...document.querySelectorAll('[data-right]:checked')].map(i => i.dataset.right);
+            return doAct(b, (rights.length ? 'Diese Person zum Admin machen bzw. Rechte ändern?' : 'Dieser Person alle Admin-Rechte entziehen?'), 'str_admin', { user: ($('#pAdmUser') || {}).value, rights, title: $('#pAdmTitle').value }); }
+        if (a === 'mklink') return doAct(b, 'Neuen Einladungslink für „' + room() + '“ erstellen?', 'str_link', { name: $('#pLinkName').value, hours: Number($('#pLinkH').value), limit: Number($('#pLinkL').value) });
+        if (a === 'unlink') return doAct(b, 'Link zurückziehen? Er funktioniert dann nicht mehr.', 'str_unlink', { id: b.dataset.id });
+        if (a === 'mktopic') return doAct(b, 'Thema anlegen?', 'str_topic', { action: 'create', name: $('#pTopic').value });
+        if (a === 'topic') { const op = b.dataset.op; if (op === 'rename' && !$('#pTopic').value.trim()) { $('#pTopic').focus(); return toast('Erst den neuen Namen eintragen.', true); }
+            return doAct(b, 'Thema ' + ({ rename: 'umbenennen', close: 'schließen', reopen: 'öffnen' })[op] + '?', 'str_topic', { action: op, id: Number(b.dataset.id), name: $('#pTopic').value }); }
+    }
     function drawDetail() { if (S.detail) put('detail', detail()); }
 
     function schedTable(list) {
@@ -204,7 +274,7 @@ window.PLAT = (() => {
         preview();
         if (!S.data) return refresh();
         if (C.tab === 'sched') return call('sched').then(r => fill('#pSched', schedTable(r.sched))).catch(fail);
-        if ($('#pane [data-slot="detail"]') && current()) { const k = key(); return call(({ members: 'members', mod: 'mod_info', automod: 'mod_info', sevents: 'events', levels: 'levels', leader: 'levels', events: 'giveaways', extras: 'extras', devfeed: 'devfeed' })[C.tab] || 'room', { key: k }).then(r => { if (k !== key()) return; S.detail = r; drawDetail(); }).catch(e => put('detail', h2(title(), errHtml(e)))); }
+        if ($('#pane [data-slot="detail"]') && current()) { const k = key(); return call(({ members: 'members', mod: 'mod_info', automod: 'mod_info', sevents: 'events', levels: 'levels', leader: 'levels', events: 'giveaways', extras: 'extras', devfeed: 'devfeed', chans: 'str_get' })[C.tab] || 'room', { key: k }).then(r => { if (k !== key()) return; S.detail = r; drawDetail(); }).catch(e => put('detail', h2(title(), errHtml(e)))); }
     }
     let loading = null;
     function refresh() {
@@ -228,6 +298,7 @@ window.PLAT = (() => {
         if (a === 'send') return send(b);
         if (a === 'sched') { if (b.dataset.op === 'delete' && !confirm('Geplante Nachricht löschen?')) return; b.disabled = true; return call('sched_do', { id: b.dataset.id, act: b.dataset.op }).then(load).catch(fail).finally(() => { b.disabled = false; }); }
         if (a === 'leave') { const r = current(), purge = !!($('#pPurge') && $('#pPurge').checked); if (!r || !confirm('Den Bot wirklich aus „' + r.title + '“ entfernen? ' + (purge ? 'Eigene Befehle und Einstellungen dieses Raums werden sofort gelöscht.' : 'Eigene Befehle und Einstellungen bleiben 30 Tage gespeichert.'))) return; return call('leave', { key: r.key, confirm: true, purge }).then(() => { toast('✅ Verlassen'); S.room[S.plat] = ''; S.detail = null; return reload(); }).catch(fail); }
+        if (['strset', 'newroom', 'role', 'tgadmin', 'mklink', 'unlink', 'mktopic', 'topic'].includes(a)) return chanClick(a, b);
         const done = r => { Object.assign(S.detail, r); toast('✅ Gespeichert'); drawDetail(); };
         if (a === 'cmdsave') return call('cmd_set', { key: key(), name: $('#pCmdName').value, text: $('#pCmdText').value }).then(done).catch(fail);
         if (a === 'cmdedit') { $('#pCmdName').value = b.dataset.n; $('#pCmdText').value = S.detail.cmds[b.dataset.n]; return $('#pCmdText').focus(); }

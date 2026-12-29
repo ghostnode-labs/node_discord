@@ -15,6 +15,7 @@ const { parseWhen } = require('./website');
 const { statusStep } = require('./devfeed');
 const moderation = require('./moderation');
 const community = require('./community');
+const struktur = require('./struktur');
 const netsafe = require('./netsafe');
 
 const SNOWFLAKE = /^\d{17,20}$/;
@@ -38,7 +39,7 @@ function create(core) {
 
     // Datei mit falschem Aufbau (auch gültiges JSON mit falschen Typen) darf den Bot nicht am Start hindern: je Feld Typ prüfen, sonst Vorgabe
     const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
-    const SHAPE = { chats: 'o', rooms: 'o', seen: 'o', gone: 'o', modlog: 'o', warns: 'o', members: 'o', sched: 'a', reminders: 'a', audit: 'a', unmutes: 'a', hadAdult: 'b', xp: 'o', giveaways: 'a', suggestions: 'a', marks: 'o' };
+    const SHAPE = { links: 'o', topics: 'o', chats: 'o', rooms: 'o', seen: 'o', gone: 'o', modlog: 'o', warns: 'o', members: 'o', sched: 'a', reminders: 'a', audit: 'a', unmutes: 'a', hadAdult: 'b', xp: 'o', giveaways: 'a', suggestions: 'a', marks: 'o' };
     const data = Object.fromEntries(Object.entries(SHAPE).map(([k, t]) => [k, t === 'a' ? [] : t === 'b' ? false : {}]));
     const keepCopy = why => { log('Raumdaten unlesbar, Kopie wird behalten:', why); try { fs.copyFileSync(file, file + '.defekt-' + now()); } catch (x) { /* nichts zu kopieren */ } };
     let oldAdult = [];
@@ -120,7 +121,7 @@ function create(core) {
     }
     /** endgültig: Einstellungen, eigene Befehle und Erinnerungen eines Raums */
     function purge(key) {
-        delete data.rooms[key]; delete data.gone[key]; delete data.seen[key];
+        delete data.rooms[key]; delete data.gone[key]; delete data.seen[key]; delete data.links[key]; delete data.topics[key];
         data.reminders = data.reminders.filter(r => r.key !== key);
         mod.purge(key); com.purge(key); platform.admin.forget(key); save();
     }
@@ -150,15 +151,23 @@ function create(core) {
             }
             data.seen[plat + ':' + id] = now(); save();
         },
+        /** Forum-Thema gesehen (Name, geschlossen, benutzt) */
+        topic(id, t) {
+            const key = plat + ':' + id;
+            if (!homeId() || !data.chats[id]) return;
+            const patch = Object.assign({}, t); delete patch.id; if (patch.name === undefined) delete patch.name; else patch.name = str(patch.name, 128);
+            str_.remember(key, t.id, patch);
+        },
         /** aus der Oberfläche nehmen (18+) – Befehle und Erinnerungen der Gruppe bleiben */
-        hide(id) { if (plat === 'telegram') delete data.chats[id]; delete data.rooms[plat + ':' + id]; mod.purge(plat + ':' + id); com.purge(plat + ':' + id); dropTargets(plat + ':' + id, true); },
+        hide(id) { if (plat === 'telegram') delete data.chats[id]; delete data.links[plat + ':' + id]; delete data.topics[plat + ':' + id]; delete data.rooms[plat + ':' + id]; mod.purge(plat + ':' + id); com.purge(plat + ':' + id); dropTargets(plat + ':' + id, true); },
         mark(id) { if (!adultIds.has(String(id))) { adultIds.add(String(id)); delete data.chats[id]; writeAdult(); save(); } },
         isAdult: id => adultIds.has(String(id)),
         /** Gruppe wurde zur Supergruppe (neue ID): Befehle, Einstellungen, Erinnerungen und Pläne mitnehmen */
         moved(from, to) {
             const a = plat + ':' + from, b = plat + ':' + to;
             platform.admin.move(a, b); mod.move(a, b); com.move(a, b);
-            if (data.rooms[a]) { data.rooms[b] = data.rooms[a]; delete data.rooms[a]; }
+            for (const m of [data.rooms, data.topics]) if (m[a]) { m[b] = m[a]; delete m[a]; }
+            delete data.links[a];   // Links gehören zur alten Gruppe
             for (const r of data.reminders) if (r.key === a) r.key = b;
             for (const x of data.sched) { x.targets = x.targets.map(t => (t === a ? b : t)); if (x.left) x.left = x.left.map(t => (t === a ? b : t)); for (const e of x.errors || []) if (e.key === a) e.key = b; }
             for (const e of data.audit) if (e.key === a) e.key = b;
@@ -186,6 +195,10 @@ function create(core) {
     const com = community.create({ platform, data: () => data, save, flush, now, log, homeId, active, roomCfg, roomW, sources: core.sources || {},
         adapters: plat => (plat === 'telegram' ? tg() : mx()), deliver: (key, c) => deliver(key, c), redrawMs: core.redrawMs, drawWaitMs: core.drawWaitMs,
         ref: key => { const t = split(key); return t.plat === 'telegram' ? (adultBroken ? null : data.chats[t.id]) : t.id; } });
+    // Etappe 4: Kanäle & Rollen, Tickets, Emotes und Vorlagen
+    const str_ = struktur.create({ data: () => data, save, flush, now, log, sleep: core.sleep, audit: (...a) => audit(...a), mod, need: key => need(key),
+        adapters: plat => (plat === 'telegram' ? tg() : mx()), ticketTopics: () => new Set() });
+    const MODS = [str_];
     if (tg()) tg().bind(hooks('telegram'));
     if (mx()) mx().bind(hooks('matrix'));
 
@@ -550,6 +563,13 @@ function create(core) {
             const v = await need(b.key), r = await com.OPS[op](v.key, b);
             if (/_set$|_do$|^gw_|^xp_/.test(op)) audit(who, 'Gemeinschaft: ' + op, v.key);
             return Object.assign({ room: v }, r);
+        }
+        for (const m of MODS) {   // Raum-Aktionen nur für sichtbare Räume; sie protokollieren selbst
+            if (!Object.prototype.hasOwnProperty.call(m.OPS, op)) continue;
+            const keyless = (m.keyless || []).includes(op) && !b.key, v = keyless ? null : await need(b.key);
+            const r = await m.OPS[op](v ? v.key : '', b, who);
+            if (v) cache.delete(v.key);
+            return Object.assign(v ? { room: v } : {}, r);
         }
         if (!Object.prototype.hasOwnProperty.call(OPS, op)) bad('Unbekannte Aktion.');
         return OPS[op](b, who, discord);

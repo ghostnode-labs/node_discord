@@ -364,7 +364,7 @@ function create(core) {
     /** Gruppe nicht (mehr) freigegeben: gesehene Personen sofort weg */
     const unsee = key => { const x = d(); if (x.members[key]) { delete x.members[key]; save(); } };
 
-    return { act, message, rights, members, history, setAutomod, automod: cfg, tick, purge, move, personal, unsee, online };
+    return { act, message, rights, members, history, setAutomod, automod: cfg, tick, purge, move, personal, unsee, online, ready, locked };
 }
 
 module.exports = { create, NEEDS, linkHit };
