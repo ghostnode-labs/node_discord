@@ -14,7 +14,7 @@ Your **GhostID** is your permanent account number across GhostNode services.
 
 Run `node scripts/export-commands.js` offline to rebuild [the public slash command list](docs/commands.json). It includes built-in commands and their Discord options. Server-specific commands are excluded.
 
-Files: `bot.js` (gateway, REST, VRC Nexus commands), `features.js` (community features), `server.js` (server management in the dashboard), `siteapi.js` (signed calls to and from the website), `website.js` (functions of the former website bot), `adult.js` (🔞 ***), `music.js` (music via Lavalink), `rooms.js`, `moderation.js`, `community.js` and `plattform-ui.js` (GhostChat and Telegram in the dashboard), `vorlesen.js` (read-aloud translator), `netsafe.js` (checks for foreign addresses), `relay.js` (fetches own radio links), `localaudio.js` (shared 127.0.0.1 audio server), `extras.js` (info, reminders, suggestions, starboard, temp voice, fun), `clubs.js` (VRC Nexus club sync), `store.js` (storage), `dashboard.js` + `dashboard.html` (web dashboard), `test/` (`npm test`, no dependencies).
+Files: `bot.js` (gateway, REST, VRC Nexus commands), `features.js` (community features), `server.js` (server management in the dashboard), `siteapi.js` (signed calls to and from the website), `website.js` (functions of the former website bot), `adult.js` (🔞 ***), `music.js` (music via Lavalink), `rooms.js`, `moderation.js`, `community.js`, `struktur.js`, `tickets.js`, `vorlagen.js`, `bild.js` and `plattform-ui.js` (GhostChat and Telegram in the dashboard), `vorlesen.js` (read-aloud translator), `netsafe.js` (checks for foreign addresses), `relay.js` (fetches own radio links), `localaudio.js` (shared 127.0.0.1 audio server), `extras.js` (info, reminders, suggestions, starboard, temp voice, fun), `clubs.js` (VRC Nexus club sync), `store.js` (storage), `dashboard.js` + `dashboard.html` (web dashboard), `test/` (`npm test`, no dependencies).
 
 | Area | Commands / behaviour |
 |---|---|
@@ -185,6 +185,27 @@ The image is Node.js 22, and no npm packages are installed. The console shows `W
   - *your Discord account is not a member* → check which Discord account is linked on the GhostNode website (Mein Bereich),
   - *no "Manage Server" right* → you need "Manage Server", "Administrator" or be the owner.
   After inviting the bot or changing roles, click **⟳ Server neu prüfen** – no new sign-in needed.
+
+### New in 2.26.0 – channels, tickets, emotes and templates for GhostChat and Telegram
+Home server and bot owner only, as before; without `HOME_GUILD_ID` nothing changes. Every change asks first and is logged (also failures; no links or message contents).
+
+- **Channels & roles:** change name, topic and picture (PNG/WebP/GIF, metadata removed). GhostChat: create private, invite-only rooms and spaces (not federated, unencrypted), add them to a space, set power levels 0/50/100 (never above the bot, never for equals or higher; a second confirmation when it cannot be undone). Telegram: title, description, invite links (expiry, limit, revoke), forum topics (create, rename, close, reopen – never delete), admin rights the bot holds itself (never the right to appoint admins) with custom title.
+- **Tickets** (off by default): GhostChat `!ticket` opens a private room with the person and the team (up to 9); closing makes it read-only and the bot leaves a day later. Telegram `/ticket` in a private chat; the team answers in a topic of its non-public forum group. Only text is passed on, never edits, commands or lines starting with `//`. One open ticket per person, block list, closed after 14 days of silence. No contents or names are stored; the link between number and account is removed 30 days after closing (GhostChat: at most 60). `meinedaten loeschen` removes it at once.
+- **Emotes:** view, add and remove GhostChat room emotes (`im.ponies.room_emotes`). Bots cannot add emojis to Telegram groups.
+- **Templates:** apply a layout file (docs/discord-layout-v1.md) as a new space with rooms or as forum topics, with preview and progress; a restart never resumes by itself. Undo only takes back what the bot created itself and can tell is empty (topics are closed, never deleted). Some parts are never transferred and only counted.
+- Self-selectable roles do not exist on either platform (the dashboard says why).
+
+| Function | GhostChat: the bot needs | Telegram: admin right of the bot |
+|---|---|---|
+| Name, topic, picture | power level for `m.room.name` / `.topic` / `.avatar` (usually 50) | Change group info |
+| Power levels / admins | power level for `m.room.power_levels`, above the person | Add new admins (plus every right it hands out) |
+| Create rooms and spaces | permission of the server; `MATRIX_ALLOWED_ROOMS` not set | – |
+| Add to a space | power level for `m.space.child` in the space | – |
+| Invite links | – | Invite users |
+| Forum topics, topic templates | – | Manage topics |
+| Tickets | create rooms (see above); redact, to remove a subject typed in the open | Manage topics in the team group (forum, not public) |
+| Emotes | power level for `im.ponies.room_emotes` (usually 50) | not possible |
+| Templates | create rooms (see above) | Manage topics; admin, so that undo can tell a topic is empty |
 
 ### New in 2.25.2 – protection follow-up
 

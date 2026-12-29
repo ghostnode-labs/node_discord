@@ -136,7 +136,7 @@ function create(core) {
             const t = openOf('telegram', String(m.from.id));
             if (c) {
                 if (isClose(c[2])) { if (t) await close(t, 'Person'); else if (d().team && once('x:' + chat.id)) await say(chat.id, 'Du hast kein offenes Ticket.'); return !!(t || d().team); }
-                if (!d().team) return false;
+                if (!d().team || !core.active()) return false;
                 if (m.date && now() - m.date * 1000 > MAX_AGE) return true;
                 await openTelegram(m); return true;
             }
@@ -200,7 +200,7 @@ function create(core) {
             if (!mine) return !!cfg(key);
             await close(mine, 'Person'); return true;
         }
-        if (!cfg(key)) return false;
+        if (!cfg(key) || !core.active()) return false;
         if (old) return true;
         let c;
         try { c = await core.mod.ready(key); } catch (e) { return true; }
@@ -254,7 +254,9 @@ function create(core) {
             const x = d();
             for (const t of x.list.slice()) {
                 try {
-                    if (t.state === 'open' && core.active() && now() - t.last > IDLE) await close(t, '14 Tage Ruhe', '14 Tage ohne Nachricht');
+                    // ohne Verbindung sähe der Bot keine Nachrichten: dann nie „wegen Ruhe“ schließen
+                    const hears = t.plat !== 'matrix' || (!!mx() && !!mx().struct && mx().struct.connected());
+                    if (t.state === 'open' && core.active() && hears && now() - t.last > IDLE) await close(t, '14 Tage Ruhe', '14 Tage ohne Nachricht');
                     if (t.plat === 'matrix') {
                         const up = mx() && mx().struct && mx().struct.connected();
                         if (up && t.state === 'closed' && !t.left && t.room && (t.cleanup || !(t.leaveAt > now()))) { await mx().struct.drop(t.room); t.left = true; delete t.cleanup; save(); }
@@ -319,8 +321,19 @@ function create(core) {
         } };
     }
     const confirmed = b => { if (b.confirm !== true) bad('Bitte bestätigen.'); };
+    /** was der Bot für Tickets braucht (Anzeige) */
+    async function rights(key) {
+        const c = await core.mod.ready(key);
+        if (c.plat === 'telegram') {
+            const me = await tg().struct.member(c.room, tg().struct.botId()), ok = !!me && (me.status === 'creator' || !!me.can_manage_topics);
+            return [{ label: 'Themen anlegen und schließen', need: 'Admin-Recht „Themen verwalten“', ok, missing: ok ? '' : 'Themen verwalten' }];
+        }
+        const l = await c.a.levels(c.room), mine = l.of(c.a.botId()), ok = mine >= l.need.delete;
+        return [{ label: 'Betreff im Ausgangsraum löschen', need: 'Power-Level ' + l.need.delete + ' (redact)', ok, missing: ok ? '' : 'Power-Level ' + l.need.delete },
+            { label: 'Ticket-Räume anlegen', need: 'Erlaubnis des Servers (ohne MATRIX_ALLOWED_ROOMS)', ok: !mx().struct.restricted(), missing: mx().struct.restricted() ? 'MATRIX_ALLOWED_ROOMS ist gesetzt' : '' }];
+    }
     const OPS = {
-        ticket_get: key => view(key),
+        async ticket_get(key) { const v = view(key); v.tickets.rights = await rights(key).catch(() => []); return v; },
         async ticket_set(key, b, by) {
             confirmed(b);
             const x = d(), on = !!b.on;

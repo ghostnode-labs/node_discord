@@ -189,3 +189,15 @@ test('GhostChat: Einladung an die Person scheitert oder Verschlüsselung erzwung
     await f.mxSay('@mia:x', '!ticket'); await settle(80);
     assert.strictEqual(f.list().length, 1); assert.match(f.mxSent('!ok:x').at(-1), /warte/);
 });
+
+test('Ticket-Rechte werden angezeigt; ohne Verbindung wird GhostChat nie wegen Ruhe geschlossen', async () => {
+    const f = await setup();
+    assert.ok((await f.op('ticket_get', team)).tickets.rights.every(r => r.ok));
+    f.members[99].can_manage_topics = false;
+    assert.strictEqual((await f.op('ticket_get', team)).tickets.rights[0].missing, 'Themen verwalten');
+    await f.mxSay('@mia:x', '!ticket'); await settle(80);
+    f.step(15 * DAY); await f.R.tick(); await settle();
+    assert.strictEqual(f.list()[0].state, 'open');
+    f.M.admin.struct.connected = () => true; f.step(20000); await f.R.tick(); await settle();
+    assert.strictEqual(f.list()[0].state, 'closed');
+});

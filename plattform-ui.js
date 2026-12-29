@@ -148,7 +148,7 @@ window.PLAT = (() => {
             + '<div class="row"><label class="f"><span>Grund (optional)</span><input type="text" id="pReason" maxlength="200"></label><label class="f"><span>Stumm für Minuten</span><input type="number" id="pMin" min="1" max="40320" value="10"></label></div>'
             + wide('<table><tr><th>Name</th><th>Rolle</th><th>Verwarnt</th><th>Aktionen</th></tr>' + rows + '</table>'));
     }
-    const rightsCard = d => h2('Rechte des Bots', wide('<table><tr><th>Funktion</th><th>braucht</th><th>Stand</th></tr>' + d.rights.map(r => '<tr><td>' + esc(r.label) + '</td><td>' + esc(r.need) + '</td><td>' + (r.ok ? '✅ vorhanden' : '⚠ fehlt: ' + esc(r.missing)) + '</td></tr>').join('') + '</table>'));
+    const rightsCard = (d, sz) => h2('Rechte des Bots', wide('<table><tr><th>Funktion</th><th>braucht</th><th>Stand</th></tr>' + d.rights.map(r => '<tr><td>' + esc(r.label) + '</td><td>' + esc(r.need) + '</td><td>' + (r.ok ? '✅ vorhanden' : '⚠ fehlt: ' + esc(r.missing)) + '</td></tr>').join('') + '</table>'), sz);
     function modView(d) {
         const p = S.plat === 'telegram' ? '/' : '!';
         return rightsCard(d)
@@ -215,7 +215,7 @@ window.PLAT = (() => {
         const x = d.str; if (!x) return h2(title(), loadingP);
         if (x.platform === 'matrix') {
             const rows = x.people.map(m => '<tr><td>' + esc(m.name) + '<div class="hint">' + esc(m.id) + '</div></td><td>' + esc(m.level) + '</td><td>' + (m.changeable ? [0, 50, 100].filter(l => l <= x.botLevel && l !== m.level).map(l => '<button class="btn sm" data-pa="role" data-u="' + esc(m.id) + '" data-l="' + l + '">' + l + '</button>').join(' ') : '<span class="muted">geschützt</span>') + '</td></tr>').join('');
-            return nameCard(x, false) + h2('🎚 Rollen (Machtstufe)', wide('<table><tr><th>Person</th><th>Stufe</th><th>Setzen auf</th></tr>' + rows + '</table>') + hint('0 = Mitglied, 50 = Moderation, 100 = Admin. Höher als der Bot selbst geht nicht; Gleich- oder Höhergestellte ändert er nie.'), 'sz-m') + rightsCard(x);
+            return nameCard(x, false) + h2('🎚 Rollen (Machtstufe)', wide('<table><tr><th>Person</th><th>Stufe</th><th>Setzen auf</th></tr>' + rows + '</table>') + hint('0 = Mitglied, 50 = Moderation, 100 = Admin. Höher als der Bot selbst geht nicht; Gleich- oder Höhergestellte ändert er nie.'), 'sz-m') + rightsCard(x, 'sz-m');
         }
         const people = '<label class="f"><span>Person</span><select id="pAdmUser">' + x.people.filter(p => p.changeable).map(p => '<option value="' + esc(p.id) + '">' + esc(p.name + (p.admin ? ' (Admin)' : '') + ' · ' + p.id) + '</option>').join('') + '</select></label>';
         const rights = x.botRights.map(([k, l]) => '<label class="sw"><input type="checkbox" data-right="' + k + '"><span>' + esc(l) + '</span></label>').join('');
@@ -274,7 +274,8 @@ window.PLAT = (() => {
             : check('pTkOn', x.on, 'Diese Gruppe ist das Ticket-Team') + hint('Braucht Forum-Themen, darf nicht öffentlich sein, Bot mit „Themen verwalten“. Personen eröffnen mit /ticket in der Direktnachricht; es gibt nur ein Team. Weitergeleitet wird nur Text; Zeilen mit // bleiben intern.');
         return h2('🎭 Rollen zum Selbstwählen', '<p class="muted">' + esc(NOROLES[x.platform]) + '</p>', 'sz-s') + h2('🎫 Tickets einrichten', set + saveBtn('tsave'), 'sz-m')
             + h2('🚫 Sperrliste', (x.blocked.length ? wide('<table>' + x.blocked.map(u => '<tr><td style="word-break:break-all">' + esc(u) + '</td><td><button class="btn sm" data-pa="tunblock" data-u="' + esc(u) + '">aufheben</button></td></tr>').join('') + '</table>') : '<p class="muted">Niemand.</p>'), 'sz-s')
-            + h2('🎫 Tickets', (rows ? wide('<table><tr><th>Nr.</th><th>Person</th><th>Stand</th><th>Letzte Nachricht</th><th></th></tr>' + rows + '</table>') : '<p class="muted">Noch keine.</p>') + hint('Ohne Inhalte. Nach 14 Tagen ohne Nachricht wird geschlossen; 30 Tage später verschwindet der Eintrag.'));
+            + h2('🎫 Tickets', (rows ? wide('<table><tr><th>Nr.</th><th>Person</th><th>Stand</th><th>Letzte Nachricht</th><th></th></tr>' + rows + '</table>') : '<p class="muted">Noch keine.</p>') + hint('Ohne Inhalte. Nach 14 Tagen ohne Nachricht wird geschlossen; 30 Tage später verschwindet der Eintrag.'))
+            + (x.rights && x.rights.length ? rightsCard(x) : '');
     }
     function ticketClick(a, b) {
         if (a === 'tsave') { const on = $('#pTkOn').checked; return doAct(b, 'Tickets ' + (on ? 'einschalten' : 'ausschalten') + '?', 'ticket_set', { on, team: $('#pTkTeam') ? $('#pTkTeam').value.split(/\s+/).filter(Boolean) : [] }); }
@@ -301,8 +302,8 @@ window.PLAT = (() => {
             + '<p><button class="btn sm" data-pa="tplprev">Vorschau</button></p><div id="pTplPrev" role="status"></div>';
         const runs = (d.runs || []).filter(r => r.platform === S.plat).map(r => '<tr><td>' + esc(r.name) + '<div class="hint">' + esc(dtl(r.at)) + '</div></td><td>' + esc(RUN[r.status] || r.status) + ' (' + r.done + ' von ' + r.total + ')' + (r.error ? '<div class="hint">⚠ ' + esc(r.error) + '</div>' : '') + (r.report ? '<div class="hint">' + esc(r.report) + '</div>' : '') + '</td><td>'
             + (r.status === 'running' ? '<button class="btn sm" data-pa="tplstop" data-id="' + esc(r.id) + '">anhalten</button>' : r.status !== 'undoing' && r.made ? '<button class="btn sm red" data-pa="tplundo" data-id="' + esc(r.id) + '">rückgängig</button>' : '') + '</td></tr>').join('');
-        return h2('🧱 Vorlage anwenden', '<p class="muted">' + where + ' Übertragen werden Text- und Ankündigungskanäle; Rollen, Rechte, Sprachkanäle und Verstecktes nicht.</p>' + form, 'sz-l')
-            + h2('Zuletzt angewendet', (runs ? wide('<table>' + runs + '</table>') : '<p class="muted">Noch nichts.</p>') + hint('Rückgängig nimmt nur selbst Angelegtes zurück, das leer ist. Themen werden geschlossen, nie gelöscht. Nach einem Neustart wird nichts fortgesetzt.'), 'sz-s');
+        return h2('🧱 Vorlage anwenden', '<p class="muted">' + where + ' Übertragen werden Text- und Ankündigungskanäle; Rollen, Rechte, Sprachkanäle und Verstecktes nicht. ' + (tg ? 'Der Bot braucht „Themen verwalten“.' : 'Der Server muss dem Bot das Anlegen erlauben.') + '</p>' + form, 'sz-m')
+            + h2('Zuletzt angewendet', (runs ? wide('<table>' + runs + '</table>') : '<p class="muted">Noch nichts.</p>') + hint('Rückgängig nimmt nur selbst Angelegtes zurück, das leer ist. Themen werden geschlossen, nie gelöscht. Nach einem Neustart wird nichts fortgesetzt.'), 'sz-m');
     }
     let watching = null;
     /** solange etwas läuft: nur den Fortschritt nachladen, Eingaben bleiben */
@@ -330,7 +331,7 @@ window.PLAT = (() => {
             b.disabled = true;
             return call('tpl_apply', Object.assign(tplBody(), { confirm: true, key: S.plat === 'telegram' ? key() : '', invites: ($('#pTplInv') ? $('#pTplInv').value.split(/\s+/).filter(Boolean) : []) })).then(done).catch(fail).finally(() => { b.disabled = false; });
         }
-        if (a === 'tplstop') return call('tpl_stop', { id: b.dataset.id }).then(done).catch(fail);
+        if (a === 'tplstop') { if (!confirm('Anwenden anhalten? Schon Angelegtes bleibt.')) return; return call('tpl_stop', { id: b.dataset.id, confirm: true }).then(done).catch(fail); }
         if (a === 'tplundo') { if (!confirm('Selbst Angelegtes und Leeres zurücknehmen?')) return; return call('tpl_undo', { id: b.dataset.id, confirm: true }).then(done).catch(fail); }
     }
     function drawDetail() { if (S.detail) put('detail', detail()); }

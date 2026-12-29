@@ -3,6 +3,14 @@
 This file holds the details of the 18+ area. The public README only says "🔞 ***".
 The bot never generates sexual content itself. Images only come from the image sources the website already offered (the website keeps its filters, forced blacklist and API keys). Minors are never involved: every member without website "Verified 18+" is excluded everywhere.
 
+### 2.26.0 – 🔞 Protection in the new platform functions
+
+- Channels & roles, tickets, emotes and templates only work on rooms and groups that pass the existing checks; 🔞 rooms (`dev.ghostnode-labs.adult`), 18+ Telegram groups and encrypted rooms never appear, without any notice.
+- A newly created room is checked (invite-only, unencrypted, not 🔞, approved by the website) before anyone is invited; otherwise the bot leaves it again.
+- Tickets: protection commands (`/safeword`, `/ampel`) always come first and are never passed on. A team group that turns 18+ is dropped and its open tickets are closed.
+- Templates: channels with `nsfw`, whole categories containing one, hidden parts and names marked 🔞, nsfw, 18/18+/ab18 (as a word of their own) and similar are left out and only counted.
+- Uploaded pictures (avatar, emotes) are only cleaned technically; the content is the owner's responsibility.
+
 ### 2.25.2 – 🔞 Protection follow-up
 
 - **Old ping roles:** known roles are removed first, the member list is read afterwards. The read only counts as done on success or HTTP 403; otherwise it is tried again (from the tick with a growing pause, 1 to 60 minutes; logged once). Changing the ping roles in the dashboard resets it.

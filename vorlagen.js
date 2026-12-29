@@ -255,7 +255,11 @@ function create(core) {
         tpl_preview: (key, b) => ({ preview: preview(b) }),
         tpl_apply: (key, b, who) => start(key, b, who),
         tpl_undo: (key, b, who) => undo(b, who),
-        tpl_stop: (key, b) => { const r = d().find(x => x.id === String(b.id) && x.id === running && x.status === 'running') || bad('Da läuft nichts.'); r.stop = true; return view(); },
+        tpl_stop: (key, b, who) => {
+            confirmed(b);
+            const r = d().find(x => x.id === String(b.id) && x.id === running && x.status === 'running') || bad('Da läuft nichts.');
+            r.stop = true; audit(who, 'Vorlage angehalten', r.key || undefined); return view();
+        },
     };
     return { OPS, keyless: ['tpl_get', 'tpl_preview', 'tpl_apply', 'tpl_undo', 'tpl_stop'], translate, locked };
 }
