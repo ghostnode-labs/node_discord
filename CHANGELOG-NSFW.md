@@ -3,6 +3,24 @@
 This file holds the details of the 18+ area. The public README only says "🔞 ***".
 The bot never generates sexual content itself. Images only come from the image sources the website already offered (the website keeps its filters, forced blacklist and API keys). Minors are never involved: every member without website "Verified 18+" is excluded everywhere.
 
+### 2.25.2 – 🔞 Protection follow-up
+
+- **Old ping roles:** known roles are removed first, the member list is read afterwards. The read only counts as done on success or HTTP 403; otherwise it is tried again (from the tick with a growing pause, 1 to 60 minutes; logged once). Changing the ping roles in the dashboard resets it.
+- **Giving a role without an answer:** if the call hangs for more than 20 s, or ends unclearly (no 4xx), while a stop is set (safeword, red light, panic, switch-off, removal), the note is restored and the role removed again (18+ role and ping roles).
+- **Telegram `/ampel rot`** works at once in every chat, like `/safeword`. „🔴“, „red“, „stop“, „stopp“ after `/ampel` also mean red. `/stop` and commands for other bots do nothing.
+- **Replies to red and safeword** (also late ones): detailed only in private chats and in 18+ groups; in other allowed groups just „🔴 Verstanden – du bist pausiert.“; elsewhere nothing. All other `/ampel` input stays silent in normal groups; a late „aus“ there pauses without a reply. The global command list describes `/safeword` without any 18+ hint.
+- **Reply brake** per chat, person and colour (the same answer at most every 10 s); a change of colour resets it (red – green – red gets both red answers); the effect is never throttled.
+- Punctuation right after `/safeword` or `/ampel` (also with @botname) works like without it.
+- **Panic across servers:** known roles are removed on all servers first (and Telegram members removed), only then the member lists are read.
+- **Reading the light:** the whole text is read before shortening; 🛑 ⛔ 🟥 count as red; yellow, off and green only with nothing but „.“ or „!“ behind them.
+- **Telegram captions, edited, forwarded and anonymous messages:** they can only protect (red, safeword), never loosen or run other commands. Writing as the group or a channel gets a neutral, throttled hint to send a private message.
+- **Replies:** at most 5 per person in 10 s across all colours. Red and safeword texts say they apply on Telegram and name Discord as a separate step.
+- **Saved at once:** Discord red and safeword are written to disk immediately, together with the pending ping-role removal (made up after a restart).
+- **Robustness:** a broken server file no longer stops the tick or panic for other servers; a late refusal no longer removes the note of a newer successful grant; panic removes Telegram members while the Discord removal runs; the member list is read once more (the 2.25.1 marker could be set after a failed read).
+- Tests: `test/onebot.test.js`, `test/telegram18.test.js` (mocked).
+- **Join requests** always do a fresh check first, so red light or safeword on Discord also stops the first request after a restart; if the check fails, the request is declined.
+- **Discord replies** to red and safeword now say that the pause applies to this server only.
+
 ### 2.25.1 – 🔞 Protection follow-up
 
 - **Removing roles:** the note about a given role is only deleted once the role is really gone (or role/member no longer exist); otherwise the tick tries again with a growing pause (1 to 60 minutes). A role is noted before it is given. Self-taken 18+ ping roles are noted too and removed on panic, switch-off or lost verification, even if they were since removed from the settings.

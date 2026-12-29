@@ -21,7 +21,10 @@ class Store {
     get(g) {
         if (!this.cache.has(g)) {
             let d = {};
-            try { d = JSON.parse(fs.readFileSync(this.file(g), 'utf8')) || {}; }
+            try {
+                d = JSON.parse(fs.readFileSync(this.file(g), 'utf8')) || {};
+                if (typeof d !== 'object' || Array.isArray(d)) throw new Error('kein Objekt');
+            }
             catch (e) {
                 d = {};
                 // unlesbare Datei: Kopie behalten, bevor ein späteres Speichern sie ersetzt
