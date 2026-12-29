@@ -10,7 +10,7 @@ const platformMod = require('../platform');
 const telegram = require('../telegram');
 
 const TOKEN = '123456:' + 'A'.repeat(30);
-const GRP = -1001234567890, OTHER = -1009999, OK = 111, NO = 222, ADMIN = 999;
+const GRP = -1001234567890, OTHER = -1009999, OK = 111, NO = 222, ADMIN = 999, DC = '123456789012345678', GUILD = '223456789012345678';
 const resp = (status, body) => ({ status, ok: status >= 200 && status < 300, json: async () => body });
 
 function world() {
@@ -25,6 +25,7 @@ function world() {
         if (a === 'nsfw_state') return { on: !web.panic };
         if (a === 'telegram.join18') { if (web.panic) return { approve: false, reason: 'panik' }; const y = web.allowed.has(String(d.tg_id)); return { approve: y, reason: y ? '' : 'freischaltung', text: y ? '' : 'Keine aktive Freischaltung.' }; }
         if (a === 'telegram.members18') { if (web.bad) return { nope: 1 }; return { keep: web.panic ? [] : d.ids.filter(x => web.allowed.has(String(x))), panic: web.panic }; }
+        if (a === 'telegram.verify18') { if (web.verifyFail) throw new Error('Webseite nicht erreichbar.'); return { verified: true, linked: true, discord_id: DC }; }
         return {};
     } };
     const A = adultMod.create({ rest: async () => ({}), log: () => {}, store, site, botId: () => 'BOT', telegramAdultChats: String(GRP), tgFile: path.join(dir, 'telegram18.json') });
@@ -84,6 +85,23 @@ test('Telegram 🔞 Einladung: eigenes Safeword → Anfrage abgelehnt', async ()
     await w.req(OK);
     assert.strictEqual(w.m('approveChatJoinRequest').length, 0);
     assert.ok(!w.calls.some(c => c[0] === 'telegram.join18'));
+});
+
+test('Telegram 🔞 Einladung: Rot oder Safeword auf Discord, Zwischenspeicher leer → abgelehnt', async () => {
+    for (const a of [{ lights: { [DC]: 'rot' } }, { safe: { [DC]: 9e15 } }]) {
+        const w = world();
+        w.store.get(GUILD).adult = a;
+        await w.req(OK);
+        assert.strictEqual(w.m('approveChatJoinRequest').length, 0, JSON.stringify(a));
+        assert.strictEqual(w.m('declineChatJoinRequest').length, 1);
+    }
+});
+
+test('Telegram 🔞 Einladung: Discord-Kennung nicht prüfbar → abgelehnt', async () => {
+    const w = world(); w.web.verifyFail = true;
+    await w.req(OK);
+    assert.strictEqual(w.m('approveChatJoinRequest').length, 0);
+    assert.strictEqual(w.m('declineChatJoinRequest').length, 1);
 });
 
 test('Telegram 🔞 Einladung: Freischaltung abgelaufen → Abgleich entfernt (ban + unban), andere bleiben', async () => {

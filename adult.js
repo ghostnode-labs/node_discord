@@ -47,6 +47,7 @@ const gated = (o, still) => Object.defineProperty(o, 'still', { value: still, co
 function tgLight(arg) {
     const s = String(arg || '').toLowerCase().replace(/grün/g, 'gruen').trim();
     if (/🔴|🛑|⛔|🟥|(?<![\p{L}\p{N}])(?:rot|red|stopp?)(?![\p{L}\p{N}])/u.test(s)) return 'rot';
+    if (s.length > 60) return '';
     const one = s.replace(/[.!\s]+$/u, '');
     return ['gelb', 'aus', 'gruen'].includes(one) ? one : '';
 }
@@ -361,7 +362,7 @@ function create(core) {
     function boardPayload(gid) {
         const a = cfg(gid), rows = Object.entries(a.lights).filter(([, v]) => LIGHTS[v]).sort((x, y) => Object.keys(LIGHTS).indexOf(x[1]) - Object.keys(LIGHTS).indexOf(y[1]));
         return { embeds: [{ title: '🚦 Ampel', color: COLOR, description: (rows.length ? rows.map(([u, v]) => LIGHTS[v][0] + ' <@' + u + '>').join('\n') : 'Noch niemand hat eine Farbe gesetzt.').slice(0, 4000)
-            + '\n\n' + Object.values(LIGHTS).map(l => l[0] + ' ' + l[1]).join(' · ') + '\nSetzen mit `/ampel` – rot pausiert alle 18+-Funktionen des Bots für dich.', footer: { text: 'Stand' }, timestamp: new Date().toISOString() }], allowed_mentions: { parse: [] } };
+            + '\n\n' + Object.values(LIGHTS).map(l => l[0] + ' ' + l[1]).join(' · ') + '\nSetzen mit `/ampel` – rot pausiert alle 18+-Funktionen des Bots für dich auf diesem Server.', footer: { text: 'Stand' }, timestamp: new Date().toISOString() }], allowed_mentions: { parse: [] } };
     }
     async function updateBoard(gid) {
         const a = cfg(gid);
@@ -402,7 +403,7 @@ function create(core) {
                 mark('d:' + uid, true);
                 if (f === 'rot') { a.lights[uid] = 'rot'; pingsPending(gid, uid); store.flush(gid); await stripRecall(m => m.gid === String(gid) && m.uid === String(uid)).catch(() => {}); await dropPings(gid, uid); } else delete a.lights[uid];
                 store.save(gid); updateBoard(gid).catch(e => log('Ampel:', e.message));
-                return eph(f === 'rot' ? '🔴 Ampel auf rot – alle 18+-Funktionen des Bots sind für dich pausiert. Ping-Rollen wurden entfernt.' : 'Ampel ausgeblendet.');
+                return eph(f === 'rot' ? '🔴 Ampel auf rot – alle 18+-Funktionen des Bots auf diesem Server sind für dich pausiert. Ping-Rollen werden entfernt. Auf anderen Servern und auf Telegram bitte dort ebenfalls auslösen.' : 'Ampel ausgeblendet.');
             }
             if (!LIGHTS[f]) return eph('Unbekannte Farbe.');
             if ((a.safe[uid] || 0) > now()) return eph('⏸ ' + paused(a, uid));
@@ -428,7 +429,7 @@ function create(core) {
                 await rest('POST', '/channels/' + a.modch + '/messages', { content: '🛑 **Safeword** von <@' + uid + '> in <#' + it.channel_id + '>' + (a.care_role ? ' – <@&' + a.care_role + '> bitte kümmern.' : '.') + (note ? '\n> ' + note.replace(/\n/g, ' ') : ''),
                     allowed_mentions: { roles: a.care_role ? [a.care_role] : [], users: [] } }).catch(e => log('Safeword:', e.message));
             }
-            return eph('🛑 Safeword angekommen. ' + (a.modch ? 'Das Team ist still benachrichtigt. ' : '') + '18+-Funktionen des Bots sind für dich bis <t:' + Math.floor(a.safe[uid] / 1000) + ':t> pausiert. Pass auf dich auf. 💙');
+            return eph('🛑 Safeword angekommen. ' + (a.modch ? 'Das Team ist still benachrichtigt. ' : '') + '18+-Funktionen des Bots auf diesem Server sind für dich bis <t:' + Math.floor(a.safe[uid] / 1000) + ':t> pausiert. Auf anderen Servern und auf Telegram bitte dort ebenfalls auslösen. Pass auf dich auf. 💙');
         },
         async grenzen(it, o, res, subName) {
             const gid = it.guild_id, uid = uidOf(it), a = cfg(gid);
@@ -875,6 +876,8 @@ function create(core) {
                 ok = !!(r && r.approve === true);
                 if (!ok) why = String((r && r.text) || 'Beitritt nur mit Freischaltung über die GhostNode-Webseite.').slice(0, 300);
             } catch (e) { ok = false; why = 'GhostNode-Webseite nicht erreichbar – Beitritt gerade nicht möglich, bitte später erneut anfragen.'; }
+            /* Erst die frische Prüfung nennt die Discord-ID: ohne sie bliebe Rot/Safeword auf Discord unbemerkt (leerer Zwischenspeicher). Unklar = ablehnen. */
+            if (ok && !(await tgVerified(tid, true)).ok) { ok = false; why = 'Prüfung gerade nicht möglich – bitte später erneut anfragen.'; }
             if (ok && (w.stopped() || tgPaused(tid, tgDiscordOf(tid)))) { ok = false; why = tgPaused(tid, tgDiscordOf(tid)) || 'Inzwischen angehalten – bitte später erneut anfragen.'; }
         }
         try {

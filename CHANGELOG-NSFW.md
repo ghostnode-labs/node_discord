@@ -18,6 +18,8 @@ The bot never generates sexual content itself. Images only come from the image s
 - **Saved at once:** Discord red and safeword are written to disk immediately, together with the pending ping-role removal (made up after a restart).
 - **Robustness:** a broken server file no longer stops the tick or panic for other servers; a late refusal no longer removes the note of a newer successful grant; panic removes Telegram members while the Discord removal runs; the member list is read once more (the 2.25.1 marker could be set after a failed read).
 - Tests: `test/onebot.test.js`, `test/telegram18.test.js` (mocked).
+- **Join requests** always do a fresh check first, so red light or safeword on Discord also stops the first request after a restart; if the check fails, the request is declined.
+- **Discord replies** to red and safeword now say that the pause applies to this server only.
 
 ### 2.25.1 – 🔞 Protection follow-up
 

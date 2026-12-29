@@ -273,7 +273,7 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
         if (last.sent.get(k) > t - 10000 || last.times.length >= CAP) return;
         if (last.sent.size > 100) last.sent.clear();
         last.sent.set(k, t); last.times.push(t);
-        if (!(await send(m.chat, o.text, o.html, m.message_id, false, res.still))) { last.sent.delete(k); last.times.splice(last.times.indexOf(t), 1); }   // nichts gesendet zählt nicht
+        if (!(await send(m.chat, o.text, o.html, m.message_id, false, res.still))) { last.sent.delete(k); last.times = last.times.filter(x => x !== t); }   // nichts gesendet zählt nicht
     }
     /** /safeword: die Wirkung tritt sofort und jedes Mal ein; quiet: ohne Antwort (verspätetes „aus“ in normalen Gruppen) */
     async function safeword(m, quiet) {
