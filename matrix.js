@@ -472,6 +472,12 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
             if (!r || !Array.isArray(r.chunk) || (r.chunk.length >= 100 && r.end)) return true;
             return r.chunk.some(e => e && ['m.room.message', 'm.room.encrypted', 'm.sticker'].includes(e.type) && e.sender !== me);
         },
+        /** Kinder eines Space (mit gültigem Verweis) */
+        async children(roomId) {
+            const all = await hs('GET', '/rooms/' + rid(roomId) + '/state');
+            if (!Array.isArray(all)) throw new Error('Raum-Zustand nicht lesbar.');
+            return all.filter(e => e && e.type === 'm.space.child' && e.content && Array.isArray(e.content.via)).map(e => e.state_key);
+        },
         /** wer ist beigetreten oder eingeladen (ohne den Bot) */
         async people(roomId) {
             const all = await hs('GET', '/rooms/' + rid(roomId) + '/state');

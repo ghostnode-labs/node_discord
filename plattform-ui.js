@@ -33,9 +33,7 @@ window.PLAT = (() => {
     }
 
     // ---- Bereiche, die es (noch) nicht gibt: sichtbar mit Begründung ----
-    const LATER = 'Kommt in einer späteren Ausbaustufe.';
     const NONE = {
-        emojis: LATER, layout: LATER,
         music: t => (t ? 'Telegram-Bots können keinem Sprach-Chat beitreten.' : 'GhostBot nimmt an GhostChat-Anrufen nicht teil.'),
         tts: t => (t ? 'Telegram-Bots können keinem Sprach-Chat beitreten.' : 'GhostBot nimmt an GhostChat-Anrufen nicht teil.'),
         checkin: 'Check-ins gibt es nur auf Discord (sie hängen an Discord-Threads und -Rollen).',
@@ -50,6 +48,7 @@ window.PLAT = (() => {
         if (n) return h2(title(), '<p class="muted">' + esc(typeof n === 'function' ? n(S.plat === 'telegram') : n) + '</p>');
         if (!S.data) return h2(title(), S.err ? '<p class="muted">⚠ ' + esc(S.err) + '</p>' : loadingP);
         if (C.tab === 'sched') return h2('⏰ Geplant (GhostChat und Telegram)', '<div id="pSched">' + loadingP + '</div>');
+        if (C.tab === 'layout') return slot('detail', h2(title(), loadingP));
         if (C.tab === 'chans' && S.plat === 'matrix') return slot('detail', h2(title(), current() ? loadingP : '<p class="muted">Noch kein Raum – lege unten den ersten an.</p>')) + createCard();
         if (!current()) return h2(title(), '<p class="muted">' + (S.plat === 'telegram'
             ? 'Noch keine Gruppe gesehen. Telegram nennt Bots keine Liste: eine Gruppe erscheint, sobald der Bot dort hinzugefügt wird oder eine Nachricht bzw. einen Befehl bekommt.'
@@ -136,7 +135,9 @@ window.PLAT = (() => {
         if (C.tab === 'automod') return automodView(d);
         if (C.tab === 'chans') return chansView(d);
         if (C.tab === 'roles') return ticketView(d);
-        return h2(title(), '<p class="muted">' + LATER + '</p>');
+        if (C.tab === 'emojis') return emoteView(d);
+        if (C.tab === 'layout') return templateView(d);
+        return h2(title(), '<p class="muted">Nicht verfügbar.</p>');
     }
     // ---- Mitglieder, Moderation, AutoMod ----
     const btn = (op, id, label, red, name) => '<button class="btn sm' + (red ? ' red' : '') + '" data-pa="mod" data-op="' + op + '" data-u="' + esc(id) + '" data-n="' + esc(name || '') + '">' + label + '</button>';
@@ -281,6 +282,57 @@ window.PLAT = (() => {
         if (a === 'tblock') return doAct(b, b.dataset.u + ' für Tickets sperren? Ein offenes Ticket wird geschlossen.', 'ticket_block', { user: b.dataset.u });
         if (a === 'tunblock') return doAct(b, 'Sperre für ' + b.dataset.u + ' aufheben?', 'ticket_block', { user: b.dataset.u, off: true });
     }
+    // ---- Emotes und Vorlagen ----
+    function emoteView(d) {
+        const x = d.emotes; if (!x) return h2(title(), loadingP);
+        if (x.platform !== 'matrix') return h2('😀 Emotes', '<p class="muted">' + esc(x.reason) + '</p>');
+        const list = x.list.length ? '<div style="display:flex;flex-wrap:wrap;gap:12px">' + x.list.map(e => '<figure style="margin:0;text-align:center;max-width:120px">' + (e.img ? '<img src="' + esc(e.img) + '" alt="" width="48" height="48" style="object-fit:contain">' : '<div class="muted" style="height:48px;line-height:48px">–</div>')
+            + '<figcaption style="word-break:break-all">:' + esc(e.code) + ':</figcaption><button class="btn sm red" data-pa="emodel" data-n="' + esc(e.code) + '" aria-label="Emote ' + esc(e.code) + ' entfernen">entfernen</button></figure>').join('') + '</div>' : '<p class="muted">Noch keine.</p>';
+        return h2('😀 Emotes dieses Raums', list + hint('Sichtbar in Programmen, die Raum-Emotes kennen (z. B. Cinny, FluffyChat).'), 'sz-l')
+            + h2('⬆ Emote hinzufügen', '<label class="f"><span>Kürzel (a–z, 0–9, _ -)</span><input type="text" id="pEmoCode" maxlength="32"></label>' + fileIn('pEmoImg', 'Bild (PNG, WebP oder GIF, höchstens 256 KB)') + saveBtn('emoadd', 'Hinzufügen'), 'sz-s') + rightsCard(x);
+    }
+    const RUN = { running: 'läuft', undoing: 'wird zurückgenommen', done: 'fertig', error: 'abgebrochen', interrupted: 'durch Neustart unterbrochen', undone: 'zurückgenommen' };
+    function templateView(d) {
+        const tg = S.plat === 'telegram';
+        const where = tg ? (current() ? 'Als Themen in „' + esc(current().title) + '“ anlegen.' : 'Erst eine Gruppe mit Forum-Themen wählen.') : 'Legt einen neuen Space mit privaten Räumen an.';
+        const form = '<label class="f"><span>Mitgelieferte Vorlage</span><select id="pTplB"><option value="">– eigene (unten einfügen) –</option>' + (d.builtins || []).map(b => '<option value="' + esc(b.id) + '">' + esc(b.name) + '</option>').join('') + '</select></label>'
+            + '<label class="f"><span>Eigene Vorlage (Layout-JSON wie bei Discord)</span><textarea id="pTplJson" rows="5"></textarea></label>'
+            + (tg ? '' : '<label class="f"><span>Einladen (höchstens 10, je Zeile @name:server)</span><textarea id="pTplInv" rows="3"></textarea></label>')
+            + '<p><button class="btn sm" data-pa="tplprev">Vorschau</button></p><div id="pTplPrev" role="status"></div>';
+        const runs = (d.runs || []).filter(r => r.platform === S.plat).map(r => '<tr><td>' + esc(r.name) + '<div class="hint">' + esc(dtl(r.at)) + '</div></td><td>' + esc(RUN[r.status] || r.status) + ' (' + r.done + ' von ' + r.total + ')' + (r.error ? '<div class="hint">⚠ ' + esc(r.error) + '</div>' : '') + (r.report ? '<div class="hint">' + esc(r.report) + '</div>' : '') + '</td><td>'
+            + (r.status === 'running' ? '<button class="btn sm" data-pa="tplstop" data-id="' + esc(r.id) + '">anhalten</button>' : r.status !== 'undoing' && r.made ? '<button class="btn sm red" data-pa="tplundo" data-id="' + esc(r.id) + '">rückgängig</button>' : '') + '</td></tr>').join('');
+        return h2('🧱 Vorlage anwenden', '<p class="muted">' + where + ' Übertragen werden Text- und Ankündigungskanäle; Rollen, Rechte, Sprachkanäle und Verstecktes nicht.</p>' + form, 'sz-l')
+            + h2('Zuletzt angewendet', (runs ? wide('<table>' + runs + '</table>') : '<p class="muted">Noch nichts.</p>') + hint('Rückgängig nimmt nur selbst Angelegtes zurück, das leer ist. Themen werden geschlossen, nie gelöscht. Nach einem Neustart wird nichts fortgesetzt.'), 'sz-s');
+    }
+    let watching = null;
+    /** solange etwas läuft: nur den Fortschritt nachladen, Eingaben bleiben */
+    function watch() {
+        clearTimeout(watching);
+        if (C.tab !== 'layout' || !active() || !S.detail || !(S.detail.runs || []).some(r => r.status === 'running' || r.status === 'undoing')) return;
+        watching = setTimeout(() => call('tpl_get').then(r => {
+            if (C.tab !== 'layout' || !active()) return;
+            const keep = ['pTplB', 'pTplJson', 'pTplInv'].map(i => [i, ($('#' + i) || {}).value]);
+            S.detail = r; drawDetail(); for (const [i, v] of keep) if ($('#' + i) && v !== undefined) $('#' + i).value = v; watch();
+        }).catch(() => {}), 3000);
+    }
+    const tplBody = () => ({ builtin: $('#pTplB').value, json: $('#pTplB').value ? '' : $('#pTplJson').value });
+    function extraClick(a, b) {
+        if (a === 'emoadd') return readFile('pEmoImg', 256 * 1024).then(image => doAct(b, 'Emote hinzufügen?', 'emo_add', { code: $('#pEmoCode').value, image })).catch(fail);
+        if (a === 'emodel') return doAct(b, 'Emote :' + b.dataset.n + ': entfernen?', 'emo_del', { code: b.dataset.n });
+        if (a === 'tplprev') return call('tpl_preview', tplBody()).then(r => {
+            const p = r.preview;
+            fill('#pTplPrev', '<h3>' + esc(p.space) + ': ' + p.items.length + ' Teile</h3>' + (p.items.length ? wide('<table>' + p.items.map(i => '<tr><td>' + esc(i.category) + '</td><td>' + esc(i.name) + '</td><td>' + (i.kind === 'announcement' ? 'Ankündigungen' : 'Text') + '</td></tr>').join('') + '</table>') : '')
+                + hint(p.skipped + ' Teile sind nicht übertragbar.') + (p.items.length && (S.plat === 'matrix' || current()) ? saveBtn('tplgo', 'Anwenden') : ''));
+        }).catch(fail);
+        const done = r => { S.detail = r; drawDetail(); watch(); };
+        if (a === 'tplgo') {
+            if (!confirm(S.plat === 'telegram' ? 'Themen in „' + current().title + '“ anlegen?' : 'Neuen Space mit Räumen anlegen und die genannten Personen einladen?')) return;
+            b.disabled = true;
+            return call('tpl_apply', Object.assign(tplBody(), { confirm: true, key: S.plat === 'telegram' ? key() : '', invites: ($('#pTplInv') ? $('#pTplInv').value.split(/\s+/).filter(Boolean) : []) })).then(done).catch(fail).finally(() => { b.disabled = false; });
+        }
+        if (a === 'tplstop') return call('tpl_stop', { id: b.dataset.id }).then(done).catch(fail);
+        if (a === 'tplundo') { if (!confirm('Selbst Angelegtes und Leeres zurücknehmen?')) return; return call('tpl_undo', { id: b.dataset.id, confirm: true }).then(done).catch(fail); }
+    }
     function drawDetail() { if (S.detail) put('detail', detail()); }
 
     function schedTable(list) {
@@ -293,7 +345,8 @@ window.PLAT = (() => {
         preview();
         if (!S.data) return refresh();
         if (C.tab === 'sched') return call('sched').then(r => fill('#pSched', schedTable(r.sched))).catch(fail);
-        if ($('#pane [data-slot="detail"]') && current()) { const k = key(); return call(({ members: 'members', mod: 'mod_info', automod: 'mod_info', sevents: 'events', levels: 'levels', leader: 'levels', events: 'giveaways', extras: 'extras', devfeed: 'devfeed', chans: 'str_get', roles: 'ticket_get' })[C.tab] || 'room', { key: k }).then(r => { if (k !== key()) return; S.detail = r; drawDetail(); }).catch(e => put('detail', h2(title(), errHtml(e)))); }
+        if (C.tab === 'layout') { const p = S.plat; return call('tpl_get').then(r => { if (p !== S.plat || C.tab !== 'layout') return; S.detail = r; drawDetail(); watch(); }).catch(e => put('detail', h2(title(), errHtml(e)))); }
+        if ($('#pane [data-slot="detail"]') && current()) { const k = key(); return call(({ members: 'members', mod: 'mod_info', automod: 'mod_info', sevents: 'events', levels: 'levels', leader: 'levels', events: 'giveaways', extras: 'extras', devfeed: 'devfeed', chans: 'str_get', roles: 'ticket_get', emojis: 'emo_get' })[C.tab] || 'room', { key: k }).then(r => { if (k !== key()) return; S.detail = r; drawDetail(); }).catch(e => put('detail', h2(title(), errHtml(e)))); }
     }
     let loading = null;
     function refresh() {
@@ -319,6 +372,7 @@ window.PLAT = (() => {
         if (a === 'leave') { const r = current(), purge = !!($('#pPurge') && $('#pPurge').checked); if (!r || !confirm('Den Bot wirklich aus „' + r.title + '“ entfernen? ' + (purge ? 'Eigene Befehle und Einstellungen dieses Raums werden sofort gelöscht.' : 'Eigene Befehle und Einstellungen bleiben 30 Tage gespeichert.'))) return; return call('leave', { key: r.key, confirm: true, purge }).then(() => { toast('✅ Verlassen'); S.room[S.plat] = ''; S.detail = null; return reload(); }).catch(fail); }
         if (['strset', 'newroom', 'role', 'tgadmin', 'mklink', 'unlink', 'mktopic', 'topic'].includes(a)) return chanClick(a, b);
         if (['tsave', 'tclose', 'tblock', 'tunblock'].includes(a)) return ticketClick(a, b);
+        if (['emoadd', 'emodel', 'tplprev', 'tplgo', 'tplstop', 'tplundo'].includes(a)) return extraClick(a, b);
         const done = r => { Object.assign(S.detail, r); toast('✅ Gespeichert'); drawDetail(); };
         if (a === 'cmdsave') return call('cmd_set', { key: key(), name: $('#pCmdName').value, text: $('#pCmdText').value }).then(done).catch(fail);
         if (a === 'cmdedit') { $('#pCmdName').value = b.dataset.n; $('#pCmdText').value = S.detail.cmds[b.dataset.n]; return $('#pCmdText').focus(); }

@@ -17,6 +17,7 @@ const moderation = require('./moderation');
 const community = require('./community');
 const struktur = require('./struktur');
 const tickets = require('./tickets');
+const vorlagen = require('./vorlagen');
 const netsafe = require('./netsafe');
 
 const SNOWFLAKE = /^\d{17,20}$/;
@@ -40,7 +41,7 @@ function create(core) {
 
     // Datei mit falschem Aufbau (auch gültiges JSON mit falschen Typen) darf den Bot nicht am Start hindern: je Feld Typ prüfen, sonst Vorgabe
     const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
-    const SHAPE = { tickets: 'o', links: 'o', topics: 'o', chats: 'o', rooms: 'o', seen: 'o', gone: 'o', modlog: 'o', warns: 'o', members: 'o', sched: 'a', reminders: 'a', audit: 'a', unmutes: 'a', hadAdult: 'b', xp: 'o', giveaways: 'a', suggestions: 'a', marks: 'o' };
+    const SHAPE = { tpl: 'a', tickets: 'o', links: 'o', topics: 'o', chats: 'o', rooms: 'o', seen: 'o', gone: 'o', modlog: 'o', warns: 'o', members: 'o', sched: 'a', reminders: 'a', audit: 'a', unmutes: 'a', hadAdult: 'b', xp: 'o', giveaways: 'a', suggestions: 'a', marks: 'o' };
     const data = Object.fromEntries(Object.entries(SHAPE).map(([k, t]) => [k, t === 'a' ? [] : t === 'b' ? false : {}]));
     const keepCopy = why => { log('Raumdaten unlesbar, Kopie wird behalten:', why); try { fs.copyFileSync(file, file + '.defekt-' + now()); } catch (x) { /* nichts zu kopieren */ } };
     let oldAdult = [];
@@ -207,7 +208,9 @@ function create(core) {
         adapters: plat => (plat === 'telegram' ? tg() : mx()), ticketTopics: key => tic.topics(key) });
     const tic = tickets.create({ platform, data: () => data, save, flush, now, log, homeId, active, mod, str: str_, audit: (...a) => audit(...a),
         adapters: plat => (plat === 'telegram' ? tg() : mx()), ref: id => (adultBroken ? null : data.chats[id]) });
-    const MODS = [str_, tic];
+    const tpl = vorlagen.create({ data: () => data, save, flush, now, log, sleep: core.sleep, audit: (...a) => audit(...a), homeId, active, mod, str: str_, need: key => need(key),
+        adapters: plat => (plat === 'telegram' ? tg() : mx()), ticketTopics: key => tic.topics(key) });
+    const MODS = [str_, tic, tpl];
     if (tg()) tg().bind(hooks('telegram'));
     if (mx()) mx().bind(hooks('matrix'));
 
