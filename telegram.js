@@ -297,6 +297,11 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
         const who = [m.from].concat(Array.isArray(m.new_chat_members) ? m.new_chat_members : []).filter(Boolean);
         for (const p of who) await adult.tgSeen(m.chat, p).catch(e => log('Telegram: Mitglied:', e.message));
     }
+    /** Tickets (tickets.js): → true = gehört zum Ticket. Schutzbefehle haben immer Vorrang und gehen nie dorthin. */
+    async function ticket(m) {
+        if (!hooks.ticket || !wanted() || !m.chat || (m.chat.type !== 'private' && !group(m.chat)) || protective(textOf(m)) || (group(m.chat) && adultChat(m.chat))) return false;
+        return !!(await hooks.ticket(m, botName));
+    }
     async function onCallback(q) {
         const m = q.message, ok = text => call('answerCallbackQuery', Object.assign({ callback_query_id: q.id }, text ? { text: String(text).slice(0, 190) } : {})).catch(() => {});
         if (!hooks.callback || !wanted() || !m || !group(m.chat) || adultChat(m.chat) || !q.from || q.from.is_bot) return ok();
@@ -342,7 +347,7 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
             waits.push(queue(id, async () => {
                 await track(m).catch(e => log('Telegram: Verwaltung:', e.message));
                 if (await screen(m).catch(e => { log('Telegram: AutoMod:', e.message); return false; })) return;
-                if (!eil) await onMessage(m).catch(e => log('Telegram: Befehl:', e.message));
+                if (!eil && !(await ticket(m).catch(e => { log('Telegram: Ticket:', e.message); return true; }))) await onMessage(m).catch(e => log('Telegram: Befehl:', e.message));
             }));
         }
         return Promise.all(waits);

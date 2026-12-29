@@ -36,7 +36,6 @@ window.PLAT = (() => {
     const LATER = 'Kommt in einer späteren Ausbaustufe.';
     const NONE = {
         emojis: LATER, layout: LATER,
-        roles: t => LATER + (t ? ' Rollen zum Selbstwählen gibt es in Telegram nicht.' : ''),
         music: t => (t ? 'Telegram-Bots können keinem Sprach-Chat beitreten.' : 'GhostBot nimmt an GhostChat-Anrufen nicht teil.'),
         tts: t => (t ? 'Telegram-Bots können keinem Sprach-Chat beitreten.' : 'GhostBot nimmt an GhostChat-Anrufen nicht teil.'),
         checkin: 'Check-ins gibt es nur auf Discord (sie hängen an Discord-Threads und -Rollen).',
@@ -136,6 +135,7 @@ window.PLAT = (() => {
         if (C.tab === 'mod') return modView(d);
         if (C.tab === 'automod') return automodView(d);
         if (C.tab === 'chans') return chansView(d);
+        if (C.tab === 'roles') return ticketView(d);
         return h2(title(), '<p class="muted">' + LATER + '</p>');
     }
     // ---- Mitglieder, Moderation, AutoMod ----
@@ -262,6 +262,25 @@ window.PLAT = (() => {
         if (a === 'topic') { const op = b.dataset.op; if (op === 'rename' && !$('#pTopic').value.trim()) { $('#pTopic').focus(); return toast('Erst den neuen Namen eintragen.', true); }
             return doAct(b, 'Thema ' + ({ rename: 'umbenennen', close: 'schließen', reopen: 'öffnen' })[op] + '?', 'str_topic', { action: op, id: Number(b.dataset.id), name: $('#pTopic').value }); }
     }
+    // ---- Rollen & Tickets ----
+    const NOROLES = { matrix: 'GhostChat kennt nur Machtstufen: wer sich selbst eine geben könnte, bekäme damit Rechte. Stufen vergibst du unter „Kanäle & Rollen“.', telegram: 'Telegram kennt keine Rollen zum Selbstwählen, nur Admins („Kanäle & Rollen“).' };
+    function ticketView(d) {
+        const x = d.tickets; if (!x) return h2(title(), loadingP);
+        const rows = x.list.map(t => '<tr><td>#' + t.n + '</td><td>' + esc(NAMES[t.platform]) + '<div class="hint">' + esc(t.user || 'Kennung entfernt') + '</div></td><td>' + (t.state === 'open' ? 'offen' : t.state === 'creating' ? 'wird angelegt' : 'geschlossen') + (t.halted ? '<div class="hint">⚠ angehalten: ' + esc(t.halted) + '</div>' : '') + '</td><td>' + esc(dtl(t.last)) + '</td><td>'
+            + (t.state === 'open' ? '<button class="btn sm" data-pa="tclose" data-n="' + t.n + '">schließen</button> ' : '') + (t.user ? '<button class="btn sm red" data-pa="tblock" data-u="' + esc(t.platform + ':' + t.user) + '">sperren</button>' : '') + '</td></tr>').join('');
+        const set = x.platform === 'matrix'
+            ? check('pTkOn', x.on, 'Tickets in diesem Raum anbieten (!ticket)') + '<label class="f"><span>Team (höchstens 9, je Zeile @name:server)</span><textarea id="pTkTeam" rows="4">' + esc(x.team.join('\n')) + '</textarea></label>' + hint('Je Ticket ein privater Raum mit der Person und dem Team. Schließen macht ihn schreibgeschützt; der Bot verlässt ihn nach einem Tag.')
+            : check('pTkOn', x.on, 'Diese Gruppe ist das Ticket-Team') + hint('Braucht Forum-Themen, darf nicht öffentlich sein, Bot mit „Themen verwalten“. Personen eröffnen mit /ticket in der Direktnachricht; es gibt nur ein Team. Weitergeleitet wird nur Text; Zeilen mit // bleiben intern.');
+        return h2('🎭 Rollen zum Selbstwählen', '<p class="muted">' + esc(NOROLES[x.platform]) + '</p>', 'sz-s') + h2('🎫 Tickets einrichten', set + saveBtn('tsave'), 'sz-m')
+            + h2('🚫 Sperrliste', (x.blocked.length ? wide('<table>' + x.blocked.map(u => '<tr><td style="word-break:break-all">' + esc(u) + '</td><td><button class="btn sm" data-pa="tunblock" data-u="' + esc(u) + '">aufheben</button></td></tr>').join('') + '</table>') : '<p class="muted">Niemand.</p>'), 'sz-s')
+            + h2('🎫 Tickets', (rows ? wide('<table><tr><th>Nr.</th><th>Person</th><th>Stand</th><th>Letzte Nachricht</th><th></th></tr>' + rows + '</table>') : '<p class="muted">Noch keine.</p>') + hint('Ohne Inhalte. Nach 14 Tagen ohne Nachricht wird geschlossen; 30 Tage später verschwindet der Eintrag.'));
+    }
+    function ticketClick(a, b) {
+        if (a === 'tsave') { const on = $('#pTkOn').checked; return doAct(b, 'Tickets ' + (on ? 'einschalten' : 'ausschalten') + '?', 'ticket_set', { on, team: $('#pTkTeam') ? $('#pTkTeam').value.split(/\s+/).filter(Boolean) : [] }); }
+        if (a === 'tclose') return doAct(b, 'Ticket #' + b.dataset.n + ' schließen?', 'ticket_close', { n: Number(b.dataset.n) });
+        if (a === 'tblock') return doAct(b, b.dataset.u + ' für Tickets sperren? Ein offenes Ticket wird geschlossen.', 'ticket_block', { user: b.dataset.u });
+        if (a === 'tunblock') return doAct(b, 'Sperre für ' + b.dataset.u + ' aufheben?', 'ticket_block', { user: b.dataset.u, off: true });
+    }
     function drawDetail() { if (S.detail) put('detail', detail()); }
 
     function schedTable(list) {
@@ -274,7 +293,7 @@ window.PLAT = (() => {
         preview();
         if (!S.data) return refresh();
         if (C.tab === 'sched') return call('sched').then(r => fill('#pSched', schedTable(r.sched))).catch(fail);
-        if ($('#pane [data-slot="detail"]') && current()) { const k = key(); return call(({ members: 'members', mod: 'mod_info', automod: 'mod_info', sevents: 'events', levels: 'levels', leader: 'levels', events: 'giveaways', extras: 'extras', devfeed: 'devfeed', chans: 'str_get' })[C.tab] || 'room', { key: k }).then(r => { if (k !== key()) return; S.detail = r; drawDetail(); }).catch(e => put('detail', h2(title(), errHtml(e)))); }
+        if ($('#pane [data-slot="detail"]') && current()) { const k = key(); return call(({ members: 'members', mod: 'mod_info', automod: 'mod_info', sevents: 'events', levels: 'levels', leader: 'levels', events: 'giveaways', extras: 'extras', devfeed: 'devfeed', chans: 'str_get', roles: 'ticket_get' })[C.tab] || 'room', { key: k }).then(r => { if (k !== key()) return; S.detail = r; drawDetail(); }).catch(e => put('detail', h2(title(), errHtml(e)))); }
     }
     let loading = null;
     function refresh() {
@@ -299,6 +318,7 @@ window.PLAT = (() => {
         if (a === 'sched') { if (b.dataset.op === 'delete' && !confirm('Geplante Nachricht löschen?')) return; b.disabled = true; return call('sched_do', { id: b.dataset.id, act: b.dataset.op }).then(load).catch(fail).finally(() => { b.disabled = false; }); }
         if (a === 'leave') { const r = current(), purge = !!($('#pPurge') && $('#pPurge').checked); if (!r || !confirm('Den Bot wirklich aus „' + r.title + '“ entfernen? ' + (purge ? 'Eigene Befehle und Einstellungen dieses Raums werden sofort gelöscht.' : 'Eigene Befehle und Einstellungen bleiben 30 Tage gespeichert.'))) return; return call('leave', { key: r.key, confirm: true, purge }).then(() => { toast('✅ Verlassen'); S.room[S.plat] = ''; S.detail = null; return reload(); }).catch(fail); }
         if (['strset', 'newroom', 'role', 'tgadmin', 'mklink', 'unlink', 'mktopic', 'topic'].includes(a)) return chanClick(a, b);
+        if (['tsave', 'tclose', 'tblock', 'tunblock'].includes(a)) return ticketClick(a, b);
         const done = r => { Object.assign(S.detail, r); toast('✅ Gespeichert'); drawDetail(); };
         if (a === 'cmdsave') return call('cmd_set', { key: key(), name: $('#pCmdName').value, text: $('#pCmdText').value }).then(done).catch(fail);
         if (a === 'cmdedit') { $('#pCmdName').value = b.dataset.n; $('#pCmdText').value = S.detail.cmds[b.dataset.n]; return $('#pCmdText').focus(); }

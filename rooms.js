@@ -16,6 +16,7 @@ const { statusStep } = require('./devfeed');
 const moderation = require('./moderation');
 const community = require('./community');
 const struktur = require('./struktur');
+const tickets = require('./tickets');
 const netsafe = require('./netsafe');
 
 const SNOWFLAKE = /^\d{17,20}$/;
@@ -39,7 +40,7 @@ function create(core) {
 
     // Datei mit falschem Aufbau (auch gültiges JSON mit falschen Typen) darf den Bot nicht am Start hindern: je Feld Typ prüfen, sonst Vorgabe
     const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
-    const SHAPE = { links: 'o', topics: 'o', chats: 'o', rooms: 'o', seen: 'o', gone: 'o', modlog: 'o', warns: 'o', members: 'o', sched: 'a', reminders: 'a', audit: 'a', unmutes: 'a', hadAdult: 'b', xp: 'o', giveaways: 'a', suggestions: 'a', marks: 'o' };
+    const SHAPE = { tickets: 'o', links: 'o', topics: 'o', chats: 'o', rooms: 'o', seen: 'o', gone: 'o', modlog: 'o', warns: 'o', members: 'o', sched: 'a', reminders: 'a', audit: 'a', unmutes: 'a', hadAdult: 'b', xp: 'o', giveaways: 'a', suggestions: 'a', marks: 'o' };
     const data = Object.fromEntries(Object.entries(SHAPE).map(([k, t]) => [k, t === 'a' ? [] : t === 'b' ? false : {}]));
     const keepCopy = why => { log('Raumdaten unlesbar, Kopie wird behalten:', why); try { fs.copyFileSync(file, file + '.defekt-' + now()); } catch (x) { /* nichts zu kopieren */ } };
     let oldAdult = [];
@@ -123,7 +124,7 @@ function create(core) {
     function purge(key) {
         delete data.rooms[key]; delete data.gone[key]; delete data.seen[key]; delete data.links[key]; delete data.topics[key];
         data.reminders = data.reminders.filter(r => r.key !== key);
-        mod.purge(key); com.purge(key); platform.admin.forget(key); save();
+        mod.purge(key); com.purge(key); tic.purge(key); platform.admin.forget(key); save();
     }
     const back = key => { if (data.gone[key]) { delete data.gone[key]; save(); } };
     const hooks = plat => ({
@@ -151,6 +152,10 @@ function create(core) {
             }
             data.seen[plat + ':' + id] = now(); save();
         },
+        // Tickets
+        ticket: (...a) => (plat === 'telegram' ? tic.telegramMessage(...a) : tic.matrixMessage(...a)),
+        parted: (id, user, at) => { if (plat === 'matrix') tic.events.parted(id, user, at).catch(e => log('Ticket:', e.message)); },
+        activity: id => { if (plat === 'matrix') tic.events.activity(id); },
         /** Forum-Thema gesehen (Name, geschlossen, benutzt) */
         topic(id, t) {
             const key = plat + ':' + id;
@@ -159,13 +164,14 @@ function create(core) {
             str_.remember(key, t.id, patch);
         },
         /** aus der Oberfläche nehmen (18+) – Befehle und Erinnerungen der Gruppe bleiben */
-        hide(id) { if (plat === 'telegram') delete data.chats[id]; delete data.links[plat + ':' + id]; delete data.topics[plat + ':' + id]; delete data.rooms[plat + ':' + id]; mod.purge(plat + ':' + id); com.purge(plat + ':' + id); dropTargets(plat + ':' + id, true); },
+        hide(id) { if (plat === 'telegram') { delete data.chats[id]; tic.events.hidden(String(id)); } delete data.links[plat + ':' + id]; delete data.topics[plat + ':' + id]; delete data.rooms[plat + ':' + id]; mod.purge(plat + ':' + id); com.purge(plat + ':' + id); dropTargets(plat + ':' + id, true); },
         mark(id) { if (!adultIds.has(String(id))) { adultIds.add(String(id)); delete data.chats[id]; writeAdult(); save(); } },
         isAdult: id => adultIds.has(String(id)),
         /** Gruppe wurde zur Supergruppe (neue ID): Befehle, Einstellungen, Erinnerungen und Pläne mitnehmen */
         moved(from, to) {
             const a = plat + ':' + from, b = plat + ':' + to;
             platform.admin.move(a, b); mod.move(a, b); com.move(a, b);
+            if (plat === 'telegram') tic.events.moved(String(from), String(to));
             for (const m of [data.rooms, data.topics]) if (m[a]) { m[b] = m[a]; delete m[a]; }
             delete data.links[a];   // Links gehören zur alten Gruppe
             for (const r of data.reminders) if (r.key === a) r.key = b;
@@ -176,6 +182,7 @@ function create(core) {
         /** Bot ist nicht mehr drin: Raum verschwindet, Befehle/Einstellungen bleiben 30 Tage (versehentlicher Rauswurf) */
         gone(id) {
             const key = plat + ':' + id;
+            if (plat === 'matrix') tic.events.gone(id);
             if (plat === 'telegram') delete data.chats[id];
             // ohne Heim-Server und ohne früher Gemerktes: nichts vormerken – eigene Befehle bleiben dann wie bisher erhalten
             if (homeId() || data.rooms[key] || (data.members || {})[key] || (data.modlog || {})[key] || (data.warns || {})[key]) data.gone[key] = data.gone[key] || now();
@@ -197,8 +204,10 @@ function create(core) {
         ref: key => { const t = split(key); return t.plat === 'telegram' ? (adultBroken ? null : data.chats[t.id]) : t.id; } });
     // Etappe 4: Kanäle & Rollen, Tickets, Emotes und Vorlagen
     const str_ = struktur.create({ data: () => data, save, flush, now, log, sleep: core.sleep, audit: (...a) => audit(...a), mod, need: key => need(key),
-        adapters: plat => (plat === 'telegram' ? tg() : mx()), ticketTopics: () => new Set() });
-    const MODS = [str_];
+        adapters: plat => (plat === 'telegram' ? tg() : mx()), ticketTopics: key => tic.topics(key) });
+    const tic = tickets.create({ platform, data: () => data, save, flush, now, log, homeId, active, mod, str: str_, audit: (...a) => audit(...a),
+        adapters: plat => (plat === 'telegram' ? tg() : mx()), ref: id => (adultBroken ? null : data.chats[id]) });
+    const MODS = [str_, tic];
     if (tg()) tg().bind(hooks('telegram'));
     if (mx()) mx().bind(hooks('matrix'));
 
@@ -364,13 +373,21 @@ function create(core) {
         return { content: '⏰ Ich erinnere dich hier am ' + when(now() + t.ms) + '.' };
     }
     platform.register('erinnere', { desc: 'Erinnerung in diesem Raum: 2h Text · liste · loeschen Nr.', usage: 'Zeit Text', when: () => !!homeId(), run: (t, c) => remind(t, c) });
-    platform.register('meinedaten', { desc: 'Was der Bot über dich gespeichert hat (hier) – „loeschen“ entfernt es', usage: '[loeschen]', when: () => !!homeId(), run: (t, c) => {
+    /** Ticket-Angaben nur in Direktnachricht (Telegram) oder im Ticket-Raum (GhostChat) */
+    async function ticketData(t, c) {
+        const plat = c.room.split(':')[0], erase = /^(loeschen|löschen)$/i.test(t);
+        if (plat === 'telegram') return c.private ? tic.personal(plat, c.user.id, erase) : '';
+        const here = tic.isRoom(c.room.slice(7)), out = here || erase ? await tic.personal(plat, c.user.id, erase) : '';
+        return here ? out : '';
+    }
+    platform.register('meinedaten', { desc: 'Was der Bot über dich gespeichert hat (hier) – „loeschen“ entfernt es', usage: '[loeschen]', when: () => !!homeId(), run: async (t, c) => {
+        const tix = await ticketData(t, c);
         const list = mine(c), erase = /^(loeschen|löschen)$/i.test(t), p = mod.personal(c.room, c.user.id, erase), q = com.personal(c.room, c.user.id, erase);
         const more = (q.has ? ', Level ' + q.level + ' (' + q.xp + ' XP)' : '') + (q.giveaways ? ', ' + q.giveaways + ' Gewinnspiel-Teilnahmen' : '') + (q.suggestions.length ? ', ' + q.suggestions.length + ' Vorschläge' : '') + (q.votes.length ? ', ' + q.votes.length + ' Stimmen' : '');
         const texts = (q.suggestions.length ? '\nDeine Vorschläge:\n' + q.suggestions.slice(-5).map(s => '• #' + s.n + ': ' + s.text.slice(0, 300)).join('\n') : '') + (q.votes.length ? '\nDeine Stimmen: ' + q.votes.slice(-20).map(v => '#' + v.n + ' ' + v.way).join(', ') : '');
-        if (erase) { data.reminders = data.reminders.filter(r => !list.includes(r)); save(); return { content: 'Gelöscht: ' + list.length + ' Erinnerungen in diesem Raum' + (p.seen ? ' und „zuletzt gesehen“' : '') + (more ? ', außerdem gelöscht: ' + more.slice(2) : '') + '.' + (p.warns ? ' Verwarnungen verfallen nach 90 Tagen.' : '') }; }
+        if (erase) { data.reminders = data.reminders.filter(r => !list.includes(r)); save(); return { content: 'Gelöscht: ' + list.length + ' Erinnerungen in diesem Raum' + (p.seen ? ' und „zuletzt gesehen“' : '') + (more ? ', außerdem gelöscht: ' + more.slice(2) : '') + '.' + (p.warns ? ' Verwarnungen verfallen nach 90 Tagen.' : '') + tix }; }
         return { content: 'In diesem Raum gespeichert: ' + list.length + ' offene Erinnerungen (`' + c.prefix + 'erinnere liste`), ' + p.warns + ' Verwarnungen' + (p.seen ? ', Name und „zuletzt gesehen“' : '') + more + '. Nachrichteninhalte speichert der Bot nicht, außer Vorschlägen, die du selbst einreichst.' + texts
-            + (p.about.length ? '\nModerations-Protokoll über dich:\n' + p.about.slice(0, 10).map(e => '• ' + when(e.at) + ' – ' + e.label + (e.reason ? ': ' + e.reason : '')).join('\n') : '') };
+            + (p.about.length ? '\nModerations-Protokoll über dich:\n' + p.about.slice(0, 10).map(e => '• ' + when(e.at) + ' – ' + e.label + (e.reason ? ': ' + e.reason : '')).join('\n') : '') + tix };
     } });
     async function runReminders() {
         for (const r of data.reminders.filter(x => x.at <= now())) {
@@ -444,9 +461,11 @@ function create(core) {
             const young = data.audit.filter(a => a.at > now() - AUDIT_DAYS * DAY);
             if (young.length !== data.audit.length) { data.audit = young; save(); }
             for (const [key, at] of Object.entries(data.gone)) if (now() - at > KEEP_GONE) purge(key);
-            await mod.tick();
-            await com.tick();
-            await runReminders();
+            // jeder Teil einzeln abgesichert; Tickets laufen nebenher (eigene Sperre)
+            tic.tick().catch(e => log('Tickets:', e.message));
+            for (const [name, step] of [['Erinnerungen', runReminders], ['Moderation', mod.tick], ['Gemeinschaft', com.tick]]) {
+                try { await step(); } catch (e) { log(name + ':', e.message); }
+            }
             if (!active()) { cursor = { release: null, events: null, status: {}, rss: new Map() }; welcomes.clear(); return; }
             for (const x of data.sched.filter(s => !s.paused && s.at <= now())) {
                 if (!data.sched.includes(x) || x.paused || x.at > now() || running.has(x.id)) continue;   // inzwischen von Hand gesendet
@@ -469,6 +488,7 @@ function create(core) {
             for (const [k, name] of [['discord', 'Discord'], ['matrix', 'GhostChat'], ['telegram', 'Telegram']]) if (st[k] && st[k].state !== 'verbunden') warnings.push(name + ': ' + (st[k].state === 'aus' ? 'ausgeschaltet' : 'getrennt') + (st[k].detail && k !== 'discord' ? ' – ' + String(st[k].detail).split(' · ')[0] : ''));
             for (const r of l.matrix.concat(l.telegram)) for (const w of r.warnings) warnings.push(r.title + ': ' + w);
             const state = k => (st[k] ? { state: st[k].state, detail: k === 'matrix' ? String(st[k].detail || '').split(' · ')[0] : st[k].detail || '', error: st[k].error || '' } : { state: 'aus', detail: '' });
+            warnings.push(...tic.warnings());
             const titles = new Map(l.matrix.concat(l.telegram).map(r => [r.key, r.title]));
             const modlog = l.matrix.concat(l.telegram).flatMap(r => mod.history(r.key).log.slice(0, 5).map(e => Object.assign({ room: r.title }, e))).sort((a, b) => b.at - a.at).slice(0, 10);
             return { platforms: { discord: state('discord'), matrix: state('matrix'), telegram: state('telegram') }, rooms: l, warnings, modlog, adminUrl: core.adminUrl || '',

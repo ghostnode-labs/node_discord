@@ -52,7 +52,7 @@ function create(core) {
     }
     /**
      * Privaten, nicht föderierten Raum anlegen, prüfen und erst DANN einladen (einzeln, 1 s Abstand).
-     * o = { name, topic?, space?, invites[], history?, levels? } → { id, invited, failed }
+     * o = { name, topic?, space?, invites[], history?, levels?, onId? } → { id, invited, failed }
      */
     async function makeRoom(o) {
         const x = canCreate(), invites = people(o.invites);
@@ -71,6 +71,7 @@ function create(core) {
             if (e.unclear) bad('Unklar, ob der Raum angelegt wurde – bitte in GhostChat nachsehen.');
             throw e;
         }
+        if (o.onId) o.onId(id);
         const why = await x.check(id);
         if (why) { await x.drop(id); bad(why + ' Der Bot hat den Raum wieder verlassen.'); }
         const invited = [], failed = [];

@@ -246,7 +246,10 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
         const c = await own(roomId, ev.content || {});
         if (!['m.text', 'm.emote'].includes(c.msgtype) || typeof c.body !== 'string') return;
         if (c['m.relates_to'] && c['m.relates_to'].rel_type === 'm.replace') return;
-        if (ev.origin_server_ts && clock() - ev.origin_server_ts > MAX_AGE) return;
+        const old = !!ev.origin_server_ts && clock() - ev.origin_server_ts > MAX_AGE;
+        const tk = hooks.ticket && wanted() && /^!ticket(?:\s+([\s\S]*))?$/i.exec(c.body.trim());   // Tickets (tickets.js): Schließen ohne Altersgrenze und Bremse
+        if (tk && await hooks.ticket(roomId, ev, String(tk[1] || '').trim(), old)) return;
+        if (old) return;
         const m = /^!([A-Za-z0-9_]{1,32})(?:\s+([\s\S]*))?$/.exec(c.body.trim());
         if (!m || !platform.knows(roomKey(roomId), m[1])) return;
         if (!(await vet(roomId)).ok) return;   // 🔞 / verschlüsselt / Webseite: bevor irgendetwas berechnet wird
@@ -307,6 +310,7 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
             for (const e of (r.timeline && r.timeline.events) || []) {
                 if (e.type === 'm.room.member') {   // neu beigetreten (nicht: Name/Bild geändert)
                     const c = e.content || {}, prev = (e.unsigned && e.unsigned.prev_content) || {};
+                    if ((c.membership === 'leave' || c.membership === 'ban') && e.state_key && e.state_key !== me) hook('parted', id, e.state_key, e.origin_server_ts);
                     if (c.membership === 'join' && prev.membership !== 'join' && e.state_key && e.state_key !== me && !(e.origin_server_ts && clock() - e.origin_server_ts > MAX_AGE))
                         hook('joined', id, [{ id: e.state_key, name: String(c.displayname || e.state_key.replace(/^@/, '').split(':')[0]).slice(0, 60) }]);
                     continue;
@@ -318,6 +322,7 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
                 }
                 if (e.type === 'm.room.redaction') { const t = e.redacts || (e.content || {}).redacts; if (t && wanted()) queue(id, () => hook('unreact', id, String(t), e.sender)); continue; }
                 if (e.type !== 'm.room.message') continue;
+                if (e.sender !== me && wanted()) hook('activity', id);
                 if (wanted()) vet(id).then(v => { if (v.ok && joined.has(id)) hook('seen', id); }).catch(() => {});   // erst nach der Freigabe merken
                 queue(id, () => screen(id, e).then(gone => (gone ? null : onMessage(id, e))));
             }
