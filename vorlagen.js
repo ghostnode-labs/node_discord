@@ -207,8 +207,8 @@ function create(core) {
         const c = await ready('matrix:' + item.id), p = await emptyRoom(c, item);
         if (!p) return false;
         for (const u of p.invited) await c.a.kick(item.id, u, 'Vorlage zurückgenommen');
+        await c.x.drop(item.id);   // scheitert das, bleibt der Eintrag samt Verweis im Space
         if (!item.space && rec.space) await c.x.putState(rec.space, 'm.space.child', {}, item.id);
-        await c.x.drop(item.id);
         return true;
     }
     async function undoTopic(rec, item) {
@@ -241,7 +241,7 @@ function create(core) {
             } finally {
                 rec.created = left; rec.status = 'undone';
                 if (left.length) rec.status = 'done';
-                rec.report = gone + (rec.plat === 'matrix' ? ' Räume zurückgenommen' : ' Themen geschlossen') + (kept ? ', ' + kept + ' bleiben (benutzt oder nicht prüfbar)' : '') + '.';
+                rec.report = gone + (rec.plat === 'matrix' ? ' Räume zurückgenommen' : ' Themen geschlossen') + (kept ? ', ' + kept + ' bleiben (benutzt, nicht prüfbar oder Verlassen fehlgeschlagen)' : '') + '.';
                 audit(who, 'Vorlage zurückgenommen: ' + rec.report, rec.key || undefined);
                 running = null; flush();
             }

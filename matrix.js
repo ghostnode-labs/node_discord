@@ -68,11 +68,25 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
         try { return (await hs('GET', '/rooms/' + rid(roomId) + '/state/' + encodeURIComponent(type) + '/')) || {}; }
         catch (e) { if (e.status === 404 && e.errcode === 'M_NOT_FOUND') return null; throw e; }
     }
-    async function leave(roomId, why) {
+    /** nicht mehr bedienen (Merkliste, Meldungen an die Verwaltung) */
+    function forgetRoom(roomId, why) {
         joined.delete(roomId); st.rooms = joined.size; if (why === '🔞-Raum') hook('hide', roomId); hook('gone', roomId); cache.set(roomId, { ok: false, definitive: true, until: clock() + TTL.no, reason: why });
-        try { await hs('POST', '/rooms/' + rid(roomId) + '/leave', {}); log('GhostChat: Raum verlassen/abgelehnt (' + why + ')'); await hs('POST', '/rooms/' + rid(roomId) + '/forget', {}).catch(() => {}); }
-        catch (e) { log('GhostChat: Verlassen fehlgeschlagen:', e.message); }
     }
+    /** → wirft, wenn der Bot danach noch im Raum ist („nicht (mehr) im Raum“ zählt als verlassen) */
+    async function leaveCall(roomId) {
+        try { await hs('POST', '/rooms/' + rid(roomId) + '/leave', {}); }
+        catch (e) { if (e.status !== 403 && e.status !== 404) throw e; }
+        await hs('POST', '/rooms/' + rid(roomId) + '/forget', {}).catch(() => {});
+    }
+    /** Schutz (vet, Abgleich): sofort nicht mehr bedienen, dann verlassen → false, wenn das Verlassen scheiterte */
+    async function leave(roomId, why) {
+        forgetRoom(roomId, why);
+        if (why !== 'über das Dashboard') hook('locked', roomId);
+        try { await leaveCall(roomId); log('GhostChat: Raum verlassen/abgelehnt (' + why + ')'); return true; }
+        catch (e) { log('GhostChat: Verlassen fehlgeschlagen:', e.message); return false; }
+    }
+    /** eigenen Wunsch: erst verlassen, erst bei Erfolg vergessen – sonst Fehler */
+    async function drop(roomId, why) { await leaveCall(roomId); forgetRoom(roomId, why); log('GhostChat: Raum verlassen (' + why + ')'); }
     function websiteArg(roomId, extra) { return Object.assign({ room_id: roomId }, extra || {}); }
     async function siteAllowed(roomId, extra) {
         if (!site) return { ok: false, definitive: false, reason: 'Webseiten-Verbindung nicht eingerichtet (BOT_SSO_SECRET)' };
@@ -464,7 +478,9 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
             return v.ok && joined.has(roomId) ? '' : 'Der neue Raum ist nicht freigegeben (' + (v.reason || 'verlassen') + ').';
         },
         /** eigenen Raum wieder aufgeben */
-        drop: roomId => leave(roomId, 'Anlegen zurückgenommen'),
+        drop: roomId => drop(roomId, 'Anlegen zurückgenommen'),
+        reply: (roomId, out) => send(roomId, out),
+        ok: async roomId => (await vet(roomId)).ok,
         invite: (roomId, uid) => hs('POST', '/rooms/' + rid(roomId) + '/invite', { user_id: uid }),
         /** gibt es Nachrichten von anderen? Fehler wirft (unbekannt) */
         async used(roomId) {
@@ -522,7 +538,7 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
             'org.matrix.msc3381.poll.start': { kind: 'org.matrix.msc3381.poll.' + (q.anonymous ? 'undisclosed' : 'disclosed'), max_selections: q.multi ? q.options.length : 1,
                 question: { 'org.matrix.msc1767.text': q.question }, answers: q.options.map((o, i) => ({ id: 'a' + (i + 1), 'org.matrix.msc1767.text': o })) },
         })),
-        leave: roomId => guarded(roomId, async () => { await leave(roomId, 'über das Dashboard'); }),
+        leave: roomId => guarded(roomId, async () => { await drop(roomId, 'über das Dashboard'); }),
         /** Zustellung einer Erinnerung in den Raum, in dem sie gestellt wurde */
         async deliver(ref, msg, mention) {
             const r = await admin.send(ref.id, msg, { mention });

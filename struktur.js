@@ -73,10 +73,14 @@ function create(core) {
         }
         if (o.onId) o.onId(id);
         const why = await x.check(id);
-        if (why) { await x.drop(id); bad(why + ' Der Bot hat den Raum wieder verlassen.'); }
+        if (why) {
+            try { await x.drop(id); } catch (e) { bad(why + ' Das Verlassen ist fehlgeschlagen – der Bot ist noch in diesem Raum.'); }
+            throw Object.assign(new Error(why + ' Der Bot hat den Raum wieder verlassen.'), { left: true });
+        }
         const invited = [], failed = [];
         for (const u of invites) {
             if (invited.length || failed.length) await sleep(1000);
+            if (o.stop && o.stop()) break;
             try { await x.invite(id, u); invited.push(u); } catch (e) { failed.push(u); }
         }
         return { id, invited, failed };

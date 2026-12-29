@@ -10,6 +10,7 @@ const { MAX_AGE } = require('./platform');
 
 const DAY = 86400000;
 const IDLE = 14 * DAY, KEEP = 30 * DAY, KEEP_MX = 60 * DAY, LEAVE_AFTER = DAY, BRAKE = 5 * 60000, NOTICE = 30000;
+const PER_TICKET = 8, PER_GROUP = 15, MINUTE = 60000;   // Weiterleiten Person → Team (Telegram erlaubt je Gruppe etwa 20 je Minute)
 const MAX_TEXT = 4000, MAX_TEAM = 9, MAX_OPEN = 200, MAX_BLOCKED = 1000;
 const HEAD = { person: '👤 Person: ', team: '🛟 Team: ', bot: '🤖 GhostBot: ' };
 const bad = m => { throw new Error(m); };
@@ -44,6 +45,15 @@ function create(core) {
         if (noticed.get(k) > now() - NOTICE) return false;
         if (noticed.size > 2000) noticed.clear();
         noticed.set(k, now());
+        return true;
+    }
+    const passed = new Map();
+    /** noch Platz für eine Nachricht an das Team? Zählt je Ticket und je Team-Gruppe; die Antworten des Teams zählen nie mit */
+    function room(t) {
+        const keys = [['t' + t.n, PER_TICKET], ['g' + t.group, PER_GROUP]].map(([k, max]) => [k, (passed.get(k) || []).filter(x => x > now() - MINUTE), max]);
+        if (keys.some(([, l, max]) => l.length >= max)) return false;
+        if (passed.size > 2000) passed.clear();
+        for (const [k, l] of keys) passed.set(k, l.concat(now()));
         return true;
     }
     const tried = k => { if (brake.get(k) > now() - BRAKE) return true; if (brake.size > 5000) brake.clear(); brake.set(k, now()); return false; };
@@ -105,12 +115,18 @@ function create(core) {
     /** ab der Eröffnung und nicht älter als MAX_AGE */
     const current = (t, m) => !!m.date && m.date >= Math.floor(t.opened / 1000) && now() - m.date * 1000 <= MAX_AGE;
     const MEDIA = ['photo', 'video', 'audio', 'voice', 'document', 'sticker', 'animation', 'video_note', 'poll', 'location', 'contact', 'dice', 'venue', 'story', 'game', 'paid_media', 'checklist'];
+    const content = m => typeof m.text === 'string' || MEDIA.some(k => m[k] !== undefined);
+    /** zu alt oder vor der Eröffnung: nie still verwerfen */
+    async function refuse(t, m, from) {
+        if (content(m) && once('s:' + t.n + from)) await say(m.chat.id, 'Nicht zugestellt – bitte noch einmal senden.', from === 'team' ? t.thread : 0);
+    }
     /** eine Richtung weiterleiten; from = 'person' | 'team' */
     async function forward(t, m, from) {
         const person = Number(t.user), back = text => (once('n:' + t.n + from + text) ? say(m.chat.id, text, from === 'team' ? t.thread : 0) : null);
         if (typeof m.text !== 'string') return MEDIA.some(k => m[k] !== undefined) ? back('Hier geht nur Text – Bilder, Dateien und Sprachnachrichten werden nicht weitergeleitet.') : null;
         const out = HEAD[from] + sanitize(m.text);
         if (m.text.length > MAX_TEXT || out.length > 4096) return back('Zu lang: höchstens ' + MAX_TEXT + ' Zeichen je Nachricht.');
+        if (from === 'person' && !room(t)) return back('Zu viele Nachrichten – bitte kurz warten und dann noch einmal senden.');
         const g = await team(t.group);
         if (!g.chat) {
             halt(t, g.why);
@@ -140,8 +156,8 @@ function create(core) {
                 if (m.date && now() - m.date * 1000 > MAX_AGE) return true;
                 await openTelegram(m); return true;
             }
-            if (!t || t.state !== 'open' || slash) return false;   // Befehle werden nie weitergeleitet
-            if (current(t, m)) await forward(t, m, 'person');
+            if (!t || slash) return false;   // Befehle werden nie weitergeleitet
+            if (t.state === 'open' && current(t, m)) await forward(t, m, 'person'); else await refuse(t, m, 'person');
             return true;
         }
         if (!m.is_topic_message || !m.message_thread_id) return false;
@@ -153,7 +169,7 @@ function create(core) {
         if (!sc && (!m.from || m.from.is_bot)) return true;
         if (c && isClose(c[2])) { await close(t, 'Team'); return true; }
         if (slash) return false;
-        if (current(t, m)) await forward(t, m, 'team');
+        if (current(t, m)) await forward(t, m, 'team'); else await refuse(t, m, 'team');
         return true;
     }
 
@@ -161,14 +177,18 @@ function create(core) {
     const mxSay = async (room, text) => { const r = await mx().send(room, { text: HEAD.bot + text, html: (HEAD.bot + text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }); if (!r.ok) log('Ticket-Nachricht nicht zugestellt:', r.error); return r; };
     const byRoom = room => d().list.find(t => t.plat === 'matrix' && t.room === room);
     const cfg = key => { const c = d().rooms[key]; return c && c.on ? c : null; };
+    /** Grund gegen ein neues Ticket oder '' – nur Gemerktes, keine Abfrage */
+    function refusal(user) {
+        if (d().blocked['matrix:' + user]) return 'Du kannst gerade keine Tickets eröffnen.';
+        const old = openOf('matrix', user);
+        if (old) return 'Du hast schon Ticket #' + old.n + ' offen.';
+        if (tried('matrix:' + user)) return 'Bitte warte ein paar Minuten, bevor du es noch einmal versuchst.';
+        return openCount() >= MAX_OPEN ? 'Gerade sind zu viele Tickets offen – bitte später noch einmal.' : '';
+    }
     async function openMatrix(roomId, user) {
         const key = 'matrix:' + roomId, c = cfg(key), k = 'matrix:' + user;
         const tell = text => (once('o:' + k + text) ? mxSay(roomId, text) : null);
-        if (d().blocked[k]) return tell('Du kannst gerade keine Tickets eröffnen.');
-        const old = openOf('matrix', user);
-        if (old) return tell('Du hast schon Ticket #' + old.n + ' offen.');
-        if (tried(k)) return tell('Bitte warte ein paar Minuten, bevor du es noch einmal versuchst.');
-        if (openCount() >= MAX_OPEN) return tell('Gerade sind zu viele Tickets offen – bitte später noch einmal.');
+        if (!c || d().blocked[k] || openOf('matrix', user)) return;   // inzwischen geändert
         const t = { n: ++d().seq, plat: 'matrix', user, room: '', origin: key, opened: now(), last: now(), state: 'creating' };
         d().list.push(t); flush();
         const fail = async (why) => {
@@ -179,7 +199,7 @@ function create(core) {
         let r;
         try {
             r = await core.str.makeRoom({ name: 'Ticket #' + t.n, invites: [user].concat(c.team.filter(u => u !== user).slice(0, MAX_TEAM)), history: 'invited', onId: id => { t.room = id; flush(); } });
-        } catch (e) { log('Ticket:', e.message); return fail('Raum ließ sich nicht anlegen'); }
+        } catch (e) { log('Ticket:', e.message); if (e.left) t.left = true; return fail('Raum ließ sich nicht anlegen'); }
         if (t.state !== 'creating') { t.cleanup = true; return save(); }
         if (r.failed.includes(user)) return fail('Einladung fehlgeschlagen');
         t.room = r.id; t.state = 'open'; t.opened = now(); t.last = now(); flush();
@@ -202,9 +222,15 @@ function create(core) {
         }
         if (!cfg(key) || !core.active()) return false;
         if (old) return true;
-        let c;
-        try { c = await core.mod.ready(key); } catch (e) { return true; }
-        if (rest) { try { await c.a.remove(c.room, ev.event_id); } catch (e) { /* Recht fehlt: Nachricht bleibt */ } }
+        const why = refusal(ev.sender);
+        // der Betreff soll nicht offen stehen bleiben – auch bei einer Ablehnung
+        const tidy = async () => { if (rest && await mx().struct.ok(roomId)) { try { await mx().mod.remove(roomId, ev.event_id); } catch (e) { /* Recht fehlt: Nachricht bleibt */ } } };
+        if (why) {   // gebremster Hinweis mit der gemerkten Freigabe
+            if (once('o:matrix:' + ev.sender + why)) { await tidy(); await mx().struct.reply(roomId, { text: HEAD.bot + why, html: HEAD.bot + why }); }
+            return true;
+        }
+        try { await core.mod.ready(key); } catch (e) { return true; }
+        await tidy();
         openMatrix(roomId, ev.sender).catch(e => log('Ticket:', e.message));   // der Sync wartet nicht darauf
         return true;
     }
