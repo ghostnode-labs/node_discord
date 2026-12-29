@@ -140,8 +140,8 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
             user: foreign ? { id: String(sc.id), name: sc.title || sc.username || 'Kanal' } : { id: String(m.from.id), name: m.from.first_name || m.from.username || '', username: m.from.username || '', bot: !!m.from.is_bot }, text, links }));
     }
     const CONTENT = ['text', 'caption', 'photo', 'video', 'audio', 'voice', 'document', 'sticker', 'animation', 'video_note', 'poll', 'location', 'contact', 'dice', 'venue', 'story', 'game', 'paid_media'];
-    /** „/befehl[@bot] Text“ → [_, befehl, bot, Text]; bei /ampel zählt auch ein Satzzeichen direkt dahinter („/ampel, rot“) */
-    const parseCommand = text => { const s = String(text).trim(); return /^\/([A-Za-z0-9_]{1,32})(?:@([A-Za-z0-9_]{3,64}))?(?:\s+([\s\S]*))?$/.exec(s) || /^\/(ampel)(?:@([A-Za-z0-9_]{3,64}))?([^A-Za-z0-9_@\s][\s\S]*)$/i.exec(s); };
+    /** „/befehl[@bot] Text“ → [_, befehl, bot, Text]; bei /ampel und /safeword zählt auch ein Satzzeichen direkt dahinter („/ampel, rot“, „/safeword!“) */
+    const parseCommand = text => { const s = String(text).trim(); return /^\/([A-Za-z0-9_]{1,32})(?:@([A-Za-z0-9_]{3,64}))?(?:\s+([\s\S]*))?$/.exec(s) || /^\/(ampel|safeword)(?:@([A-Za-z0-9_]{3,64}))?([^\p{L}\p{N}_@\s][\s\S]*)$/iu.exec(s); };
     async function onMessage(m) {
         if (!m || !m.chat || !m.from || m.from.is_bot || typeof m.text !== 'string') return;
         const r = parseCommand(m.text);
@@ -219,15 +219,20 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
         guards.set(id, p);
         return p;
     }
-    /* Antworten auf Ampel/Safeword: dieselbe Antwort je Chat, Person und Farbe höchstens alle 10 s. Gebremst wird nur hier – die Wirkung
-     * ist in tgRun schon eingetreten. Ob der Chat überhaupt etwas bekommt, prüft send() (Gruppen-Freigabe). */
+    /* Antworten auf Ampel/Safeword: dieselbe Antwort je Chat, Person und Farbe höchstens alle 10 s; wechselt die Farbe der Person, beginnt die
+     * Bremse neu (rot – grün – rot bekommt beide Rot-Antworten). Gebremst wird nur hier – die Wirkung ist in tgRun schon eingetreten. Ob der Chat überhaupt etwas bekommt, prüft send() (Gruppen-Freigabe). */
     const answered = new Map();
     async function answer(m, colour, res) {
         if (!res) return;
-        const o = render(res), k = [m.chat.id, m.from.id, colour, o.text].join(':');
-        if (answered.get(k) > clock() - 10000) return;
-        if (answered.size > 5000) answered.clear();
-        answered.set(k, clock());
+        const o = render(res), who = String(m.from.id), k = m.chat.id + ':' + o.text;
+        let last = answered.get(who);
+        if (!last || last.colour !== colour) {
+            if (answered.size > 5000) answered.clear();
+            answered.set(who, last = { colour, sent: new Map() });
+        }
+        if (last.sent.get(k) > clock() - 10000) return;
+        if (last.sent.size > 100) last.sent.clear();
+        last.sent.set(k, clock());
         await send(m.chat, o.text, o.html, m.message_id, false, res.still);
     }
     /** /safeword: die Wirkung tritt sofort und jedes Mal ein; quiet: ohne Antwort (verspätetes „aus“ in normalen Gruppen) */
@@ -275,7 +280,7 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
             const m = u.message;
             const id = String(m.chat && m.chat.id), eil = urgent(m);
             if (adult && m.chat && adult.tgChatOk(m.chat)) waits.push(protect(id, () => adultSeen(m)));
-            const safe = eil && m.from && !m.from.is_bot && /^\/safeword(?:@|\s|$)/i.test(m.text.trim());
+            const safe = eil && m.from && !m.from.is_bot && parseCommand(m.text)[1].toLowerCase() === 'safeword';
             if (safe) waits.push(safeword(m).catch(e => log('Telegram: Safeword:', e.message)));
             else if (eil) waits.push((m.from && isHeavy(m.text) ? heavy(m) : onMessage(m)).catch(e => log('Telegram: Befehl:', e.message)));
             // Eil-Befehle laufen zusätzlich durch die normale Reihe (AutoMod, Flut) – sie sind keine Umgehung

@@ -9,7 +9,9 @@ The bot never generates sexual content itself. Images only come from the image s
 - **Giving a role without an answer:** if the call hangs for more than 20 s, or ends unclearly (no 4xx), while a stop is set (safeword, red light, panic, switch-off, removal), the note is restored and the role removed again (18+ role and ping roles).
 - **Telegram `/ampel rot`** works at once in every chat, like `/safeword`. „🔴“, „red“, „stop“, „stopp“ after `/ampel` also mean red. `/stop` and commands for other bots do nothing.
 - **Replies to red and safeword** (also late ones): detailed only in private chats and in 18+ groups; in other allowed groups just „🔴 Verstanden – du bist pausiert.“; elsewhere nothing. All other `/ampel` input stays silent in normal groups; a late „aus“ there pauses without a reply. The global command list describes `/safeword` without any 18+ hint.
-- **Reply brake** per chat, person and colour (the same answer at most every 10 s); the effect is never throttled.
+- **Reply brake** per chat, person and colour (the same answer at most every 10 s); a change of colour resets it (red – green – red gets both red answers); the effect is never throttled.
+- Punctuation right after `/safeword` or `/ampel` (also with @botname) works like without it.
+- **Panic across servers:** known roles are removed on all servers first (and Telegram members removed), only then the member lists are read.
 - Tests: `test/onebot.test.js`, `test/telegram18.test.js` (mocked).
 
 ### 2.25.1 – 🔞 Protection follow-up

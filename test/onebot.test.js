@@ -687,3 +687,16 @@ test('🔞 2.25.2: Vergabe ohne Antwort bei gesetzter Sperre – Vermerk zurück
         assert.ok(c.retry[V18], 'neuer Versuch vorgemerkt');
     }
 });
+
+test('🔞 2.25.2: Not-Aus entzieht erst auf allen Servern Bekanntes, dann erst die Listen-Suche (Zuruf und Takt)', async () => {
+    const G2 = '111111111111111112';
+    for (const how of ['zuruf', 'takt']) {
+        const { w, A, seen } = scanWorld(() => [], { site: { call: async a => (a === 'nsfw_state' ? { on: how === 'zuruf' } : { verified: [V18] }) } });
+        w.store.get(G2).meta.name = 'Zwei';
+        for (const g of [G, G2]) { const c = A.cfg(g); c.on = true; c.role = R_18; c.pings = [R_PING]; c.granted[V18] = Date.now(); }
+        if (how === 'zuruf') await A.sitePanic(); else await A.tick(Date.now());
+        const first = seen.findIndex(x => /members\?limit/.test(x));
+        assert.ok(first >= 0, how);
+        for (const g of [G, G2]) { const d = seen.indexOf('DELETE /guilds/' + g + '/members/' + V18 + '/roles/' + R_18); assert.ok(d >= 0 && d < first, how + ' ' + g); }
+    }
+});

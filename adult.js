@@ -117,7 +117,14 @@ function create(core) {
         return state;
     }
     /** Sofort-Abschaltung von der Webseite (siteapi „nsfw_off“) */
-    async function sitePanic(why) { panics++; applied = ++asked; state = { at: now(), on: false, why: why || '18+ ist auf der GhostNode-Webseite abgeschaltet (Not-Aus).' }; tgvcache.clear(); let n = 0; for (const g of store.guilds()) n += await stripAll(g, 'Not-Aus der Webseite').catch(e => { log('18+ Not-Aus:', g, e.message); return 0; }); await tgRemoveAll('Not-Aus der Webseite').catch(e => log('Telegram 18+: Entfernen beim Not-Aus:', e.message)); return n; }
+    async function sitePanic(why) { panics++; applied = ++asked; state = { at: now(), on: false, why: why || '18+ ist auf der GhostNode-Webseite abgeschaltet (Not-Aus).' }; tgvcache.clear();
+        let n = 0;
+        for (const g of store.guilds()) n += await stripSafe(g, 'known');
+        await tgRemoveAll('Not-Aus der Webseite').catch(e => log('Telegram 18+: Entfernen beim Not-Aus:', e.message));
+        for (const g of store.guilds()) n += await stripSafe(g, 'rest');   // die langsame Listen-Suche erst, wenn überall alles Bekannte weg ist
+        return n;
+    }
+    const stripSafe = (g, part) => stripAll(g, 'Not-Aus der Webseite', undefined, part).catch(e => { log('18+ Not-Aus:', g, e.message); return 0; });
     async function verified(uid, fresh) {
         uid = String(uid || '');
         if (!ID.test(uid)) return false;
@@ -301,14 +308,15 @@ function create(core) {
     }
     /** alle vom Bot vergebenen 18+-Rollen entfernen (Not-Aus / Server aus); mit t (Takt) nur, was fällig ist */
     const stripping = new Map();   // je Server nur ein Durchlauf zugleich
-    function stripAll(gid, why, t) {
+    function stripAll(gid, why, t, part) {
         if (t !== undefined && stripping.has(gid)) return stripping.get(gid);   // der Takt wartet auf den laufenden
-        const p = stripRun(gid, why, t).finally(() => { if (stripping.get(gid) === p) stripping.delete(gid); });
+        const p = stripRun(gid, why, t, part).finally(() => { if (stripping.get(gid) === p) stripping.delete(gid); });
         stripping.set(gid, p); return p;
     }
-    async function stripRun(gid, why, t) {
+    /** part 'known': nur Bekanntes entziehen; 'rest': nur die Suche und was sie neu findet; ohne: beides */
+    async function stripRun(gid, why, t, part) {
         await stripRecall(m => m.gid === String(gid)).catch(() => {});   // 🔞 *** gezeigte Antworten zurücknehmen
-        const a = cfg(gid), seen = new Set();
+        const a = cfg(gid), seen = new Set(part === 'rest' ? [...Object.keys(cfg(gid).granted), ...Object.keys(cfg(gid).pinged)] : []);
         let n = 0;
         const run = async () => {
             const ids = [...new Set([...Object.keys(a.granted), ...Object.keys(a.pinged)])].filter(u => !seen.has(u));
@@ -317,9 +325,8 @@ function create(core) {
             due.forEach(u => mark('d:' + u, true));   // wirkt sofort, auch für die, die erst später an der Reihe sind
             for (const uid of due) if (await revoke(gid, uid, why)) n++;
         };
-        await run();   // erst alles Bekannte entziehen, dann erst die (langsame) Suche in der Mitgliederliste
-        await scanPings(gid, t);
-        await run();
+        if (part !== 'rest') await run();   // erst alles Bekannte entziehen, dann erst die (langsame) Suche in der Mitgliederliste
+        if (part !== 'known') { await scanPings(gid, t); await run(); }
         return n;
     }
     async function removePings(gid, uid) {
@@ -537,6 +544,8 @@ function create(core) {
         let tch = false; for (const [u, until] of Object.entries(tgs.safe)) if (until < t) { delete tgs.safe[u]; tch = true; }
         if (tch) tgSave();
         if (t - tgLastSync >= TG_SYNC_MS) { tgLastSync = t; await tgReconcile('Zeitplan').catch(e => log('Telegram 18+: Abgleich:', e.message)); }
+        // Not-Aus: erst auf allen Servern das Bekannte entziehen, danach je Server der Rest (samt Listen-Suche)
+        if (!st.on) for (const gid of store.guilds()) if (store.get(gid).adult !== undefined) await stripAll(gid, 'Not-Aus der Webseite', t, 'known').catch(e => log('18+-Takt:', gid, e.message));
         // je Server einzeln: ein kaputter Eintrag stoppt nie den Takt der anderen
         for (const gid of store.guilds()) await tickServer(gid, st, t).catch(e => log('18+-Takt:', gid, e.message));
     }

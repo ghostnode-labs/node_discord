@@ -372,3 +372,30 @@ test('Telegram 🔞 2.25.2: die globale Befehlsliste verrät beim Safeword nicht
     const sets = w.tcalls.filter(c => c[0] === 'setMyCommands');
     assert.doesNotMatch(JSON.stringify(sets.find(c => !c[1].scope)[1]), /18\+|🔞|NSFW/i);
 });
+
+test('Telegram 🔞 2.25.2: Satzzeichen direkt hinter /safeword und /ampel wirkt wie ohne', async () => {
+    for (const t of ['/safeword!', '/safeword,', '/safeword.', '/SAFEWORD!!', '/safeword@GhostBot!']) {
+        const w = world(); await w.bot._t.handle([upd(t)]);
+        assert.ok(w.A._test.tgs().safe[V18] > Date.now(), t);
+        assert.strictEqual(w.sent.length, 1, t);
+    }
+    for (const t of ['/ampel: rot', '/ampel@GhostBot: rot']) {
+        const w = world(); await w.bot._t.handle([upd(t)]);
+        assert.strictEqual(w.A._test.tgs().lights[V18], 'rot', t);
+    }
+    for (const t of ['/safewordx', '/safewordä', '/safeword@AndererBot!', '/nsfw!']) {
+        const w = world(); await w.bot._t.handle([upd(t)]);
+        assert.ok(!w.A._test.tgs().safe[V18], t);
+        assert.deepStrictEqual(w.sent, [], t);
+    }
+});
+
+test('Telegram 🔞 2.25.2: rot – grün – rot innerhalb von 10 s: auch die zweite Rot-Antwort kommt', async () => {
+    const w = world();
+    for (const t of ['/ampel rot', '/ampel gruen', '/ampel rot', '/ampel rot']) await w.say(t);
+    assert.strictEqual(w.sent.filter(m => /Ampel auf rot/.test(m.text)).length, 2);
+    // Farbwechsel in der Direktnachricht setzt auch die Bremse der Gruppe zurück
+    w.sent.length = 0;
+    await w.say('/ampel gruen', V18, DM); await w.say('/ampel rot');
+    assert.strictEqual(w.sent.filter(m => /Ampel auf rot/.test(m.text)).length, 1);
+});
