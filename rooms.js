@@ -43,8 +43,11 @@ function create(core) {
     const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
     const SHAPE = { tpl: 'a', tickets: 'o', links: 'o', topics: 'o', chats: 'o', rooms: 'o', seen: 'o', gone: 'o', modlog: 'o', warns: 'o', members: 'o', sched: 'a', reminders: 'a', audit: 'a', unmutes: 'a', hadAdult: 'b', xp: 'o', giveaways: 'a', suggestions: 'a', marks: 'o' };
     const data = Object.fromEntries(Object.entries(SHAPE).map(([k, t]) => [k, t === 'a' ? [] : t === 'b' ? false : {}]));
-    const keepCopy = why => { log('Raumdaten unlesbar, Kopie wird behalten:', why); try { fs.copyFileSync(file, file + '.defekt-' + now()); } catch (x) { /* nichts zu kopieren */ } };
+    const keepCopy = why => { mainBroken = true; log('Raumdaten unlesbar, Kopie wird behalten:', why); try { const to = file + '.defekt-' + now(); fs.copyFileSync(file, to); fs.chmodSync(to, 0o600); } catch (x) { /* nichts zu kopieren */ } };
     let oldAdult = [];
+    // Ticket-Zähler und Sperrliste zusätzlich in eigener Datei: sie überstehen eine beschädigte rooms.json
+    const ticketFile = file ? path.join(path.dirname(file), 'rooms-tickets.json') : '';
+    let mainBroken = false;
     try {
         if (file) {
             const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -62,6 +65,19 @@ function create(core) {
             if (wrong) keepCopy('falscher Aufbau');
         }
     } catch (e) { if (e.code !== 'ENOENT') keepCopy(e.message); }
+
+    let ticketSaved = '';
+    try {
+        const b = ticketFile && JSON.parse(fs.readFileSync(ticketFile, 'utf8'));
+        if (b && isObj(b.blocked)) {
+            const t = isObj(data.tickets) ? data.tickets : (data.tickets = {});
+            const lost = mainBroken || !isObj(t.blocked);
+            t.seq = Math.max(Number(t.seq) || 0, Number(b.seq) || 0);
+            if (lost) t.blocked = Object.assign({}, b.blocked, t.blocked);
+        }
+    } catch (e) { if (e.code !== 'ENOENT') log('Ticket-Sicherung unlesbar (rooms-tickets.json):', e.message); }
+    /** atomar und nur für den Bot lesbar (auch wenn eine alte .tmp mit anderen Rechten herumliegt) */
+    const writePrivate = (to, text) => { fs.writeFileSync(to + '.tmp', text, { mode: 0o600 }); fs.chmodSync(to + '.tmp', 0o600); fs.renameSync(to + '.tmp', to); };
 
     // 18+-Merkliste (nur Chat-IDs) in eigener kleiner Datei. Ist sie beschädigt: im Zweifel nein – keine Telegram-Gruppe zeigen oder bedienen.
     const adultFile = file ? path.join(path.dirname(file), 'rooms-adult.json') : '';
@@ -84,7 +100,16 @@ function create(core) {
         try { for (const f of fs.readdirSync(path.dirname(file))) { const m = f.startsWith(path.basename(file) + '.defekt-') && /-(\d{10,})$/.exec(f); if (m && now() - Number(m[1]) > 30 * DAY) fs.unlinkSync(path.join(path.dirname(file), f)); } } catch (e) { /* Ordner noch nicht da */ }
     }
     let timer = null;
-    const flush = () => { clearTimeout(timer); timer = null; if (!file) return; try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file + '.tmp', JSON.stringify(data)); fs.renameSync(file + '.tmp', file); } catch (e) { log('Raumdaten nicht speicherbar:', e.message); } };
+    const flush = () => {
+        clearTimeout(timer); timer = null;
+        if (!file) return;
+        try {
+            fs.mkdirSync(path.dirname(file), { recursive: true });
+            const tk = data.tickets, copy = tk && (tk.seq || Object.keys(tk.blocked || {}).length || ticketSaved) ? JSON.stringify({ seq: tk.seq || 0, blocked: tk.blocked || {} }) : '';
+            if (copy && copy !== ticketSaved) { writePrivate(ticketFile, copy); ticketSaved = copy; }
+            writePrivate(file, JSON.stringify(data));
+        } catch (e) { log('Raumdaten nicht speicherbar:', e.message); }
+    };
     const save = () => { if (timer) return; timer = setTimeout(flush, 1000); if (timer.unref) timer.unref(); };
     data.reminders = data.reminders.filter(r => !r.busy);   // beim Absturz unterwegs: unklar, nie wiederholen
     for (const id of adultIds) delete data.chats[id];
@@ -140,7 +165,7 @@ function create(core) {
         unreact: (id, event, by) => com.unreact(plat + ':' + id, event, by),
         online: () => mod.online(),
         /** die Webseite lehnt die Gruppe ab: Gemerktes sofort weg */
-        refused(id) { const key = plat + ':' + id; if (plat === 'telegram') delete data.chats[id]; delete data.seen[key]; mod.unsee(key); com.purge(key); cache.delete(key); save(); },
+        refused(id) { const key = plat + ':' + id; tic.purge(key); if (plat === 'telegram') delete data.chats[id]; delete data.seen[key]; mod.unsee(key); com.purge(key); cache.delete(key); save(); },
         /** Bot ist (wieder) im Raum */
         here(id) { back(plat + ':' + id); },
         seen(c) {
@@ -155,6 +180,8 @@ function create(core) {
         },
         // Tickets
         ticket: (...a) => (plat === 'telegram' ? tic.telegramMessage(...a) : tic.matrixMessage(...a)),
+        /** gesperrt, 18+ oder verschlüsselt: Ticket-Einstellung gleich mit löschen */
+        locked: id => { if (plat === 'matrix') tic.purge('matrix:' + id); save(); },
         parted: (id, user, at) => { if (plat === 'matrix') tic.events.parted(id, user, at).catch(e => log('Ticket:', e.message)); },
         activity: id => { if (plat === 'matrix') tic.events.activity(id); },
         /** Forum-Thema gesehen (Name, geschlossen, benutzt) */
@@ -165,7 +192,7 @@ function create(core) {
             str_.remember(key, t.id, patch);
         },
         /** aus der Oberfläche nehmen (18+) – Befehle und Erinnerungen der Gruppe bleiben */
-        hide(id) { if (plat === 'telegram') { delete data.chats[id]; tic.events.hidden(String(id)); } delete data.links[plat + ':' + id]; delete data.topics[plat + ':' + id]; delete data.rooms[plat + ':' + id]; mod.purge(plat + ':' + id); com.purge(plat + ':' + id); dropTargets(plat + ':' + id, true); },
+        hide(id) { if (plat === 'telegram') { delete data.chats[id]; tic.events.hidden(String(id)); } tic.purge(plat + ':' + id); delete data.links[plat + ':' + id]; delete data.topics[plat + ':' + id]; delete data.rooms[plat + ':' + id]; mod.purge(plat + ':' + id); com.purge(plat + ':' + id); dropTargets(plat + ':' + id, true); },
         mark(id) { if (!adultIds.has(String(id))) { adultIds.add(String(id)); delete data.chats[id]; writeAdult(); save(); } },
         isAdult: id => adultIds.has(String(id)),
         /** Gruppe wurde zur Supergruppe (neue ID): Befehle, Einstellungen, Erinnerungen und Pläne mitnehmen */

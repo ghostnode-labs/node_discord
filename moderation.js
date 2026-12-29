@@ -161,18 +161,23 @@ function create(core) {
         const l = await c.a.levels(c.room);
         return { cur: Object.prototype.hasOwnProperty.call(l.users, uid) ? l.users[uid] : null, muted: l.of(uid) < l.need.send, send: l.need.send, level: l.of(uid), bot: l.of(c.a.botId()) };
     }
+    /** auf dem frisch gelesenen Stand: Bot höher als die Person, und bei ihr steht noch, was geprüft wurde */
+    const still = (c, uid, cur) => l => {
+        if (l.of(uid) >= l.of(c.a.botId())) bad('Gegen Admins/Moderation dieses Raums geht das nicht.');
+        if ((Object.prototype.hasOwnProperty.call(l.users, uid) ? l.users[uid] : null) !== cur) bad(NOT_OURS);
+    };
     async function muteMatrix(c, key, uid, ms) {
         const s = await levelNow(c, uid), old = noteOf(key, uid), ours = !!old && old.set === s.cur;
         if (s.level >= 50 || s.level >= s.bot) bad('Gegen Admins/Moderation dieses Raums geht das nicht.');
         if (s.muted && !ours) bad(ALREADY);
         const set = Math.min(MUTED, s.send - 1);
-        await noted(key, uid, { at: now() + ms, prev: ours ? old.prev : s.cur, set }, () => c.a.setLevel(c.room, uid, set));
+        await noted(key, uid, { at: now() + ms, prev: ours ? old.prev : s.cur, set }, () => c.a.setLevel(c.room, uid, set, still(c, uid, s.cur)));
     }
     async function unmuteMatrix(c, key, uid) {
         const s = await levelNow(c, uid), n = noteOf(key, uid);
         if (!s.muted) { if (n) forget(n); bad('Diese Person ist nicht stumm.'); }
         if (!n || n.set !== s.cur) { if (n) forget(n); bad(NOT_OURS); }
-        await c.a.setLevel(c.room, uid, n.prev); forget(n);
+        await c.a.setLevel(c.room, uid, n.prev, still(c, uid, n.set)); forget(n);
     }
 
     // ---------------- Befehle im Raum ----------------
@@ -316,7 +321,7 @@ function create(core) {
                     if (!d().unmutes.includes(u)) return;
                     const c = await ready(u.key);   // Raum (noch) nicht erreichbar → Vermerk bleibt, später erneut
                     const s = await levelNow(c, u.user);
-                    if (s.cur === u.set) { await c.a.setLevel(c.room, u.user, u.prev); record(u.key, 'unmute', u.user, u.user, 'Zeit abgelaufen', ''); }
+                    if (s.cur === u.set) { await c.a.setLevel(c.room, u.user, u.prev, still(c, u.user, u.set)); record(u.key, 'unmute', u.user, u.user, 'Zeit abgelaufen', ''); }
                     forget(u);
                 });
             } catch (e) {   // z. B. Recht entzogen: mit wachsendem Abstand erneut (30 s … 6 h), nicht alle 15 s

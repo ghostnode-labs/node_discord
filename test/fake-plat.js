@@ -87,6 +87,7 @@ function fakes(o = {}) {
     M._t.setMe('@bot:x'); M._t.joined.add('!ok:x'); M._t.joined.add('!space:x');
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gn-e4-')), 'rooms.json');
     const pauses = [];
+    T.admin.struct.connected = () => true;
     const again = () => rooms.create({ platform: PL, tg: T, mx: M, file, log: (...a) => logs.push(a.join(' ')), now: clock, env: () => env, botGuilds: () => [HOME],
         sleep: async ms => { pauses.push(ms); }, sources: {} });
     const R = again();

@@ -85,3 +85,98 @@ test('3: Rückgängig behält Räume, die sich nicht verlassen lassen', async ()
     const r = (await f.op('tpl_get', '')).runs[0];
     assert.strictEqual(r.made, 3); assert.match(r.report, /0 Räume zurückgenommen, 3 bleiben/);
 });
+
+test('4: Raum ist sofort nach dem Anlegen gemerkt; gescheiterte Einladungen stehen in der Meldung', async () => {
+    const f = await setup(); let snap;
+    f.hk.mx = (m, p) => { if (p.endsWith('/invite') && /!neu2/.test(p)) { snap = snap || JSON.parse(fs.readFileSync(f.file, 'utf8')).tpl[0].created.map(c => c.id); return res(403, { errcode: 'M_FORBIDDEN' }); } return null; };
+    const r = await f.apply(LAYOUT, { invites: ['@mia:x'] });
+    assert.ok(snap.includes('!neu2:x'), JSON.stringify(snap));
+    assert.match(r.report, /Nicht eingeladen.*@mia:x/);
+});
+
+test('5: Schließen und Schreibschutz werden wiederholt', async () => {
+    const f = await setup(); await f.dm(5, '/ticket');
+    f.hk.tg = m => (m === 'closeForumTopic' ? res(500, {}) : null);
+    await f.op('ticket_close', team, { n: 1, confirm: true });
+    f.hk.tg = null; f.calls.length = 0; await f.R.tick(); await settle();
+    assert.strictEqual(f.calls.filter(c => c[0] === 'closeForumTopic').length, 1);
+    const t = await f.ticket();
+    f.hk.mx = (m, p) => (m === 'PUT' && /power_levels/.test(p) ? res(500, {}) : null);
+    await f.op('ticket_close', mx, { n: t.n, confirm: true });
+    f.hk.mx = null; await f.R.tick(); await settle();
+    assert.strictEqual(f.get(t.room, 'm.room.power_levels').content.events_default, 100);
+});
+
+test('5: Telegram ohne Verbindung wird nie wegen Ruhe geschlossen', async () => {
+    const f = await setup(); await f.dm(5, '/ticket');
+    f.T.admin.struct.connected = () => false; f.step(15 * DAY); await f.R.tick(); await settle();
+    assert.strictEqual(f.list()[0].state, 'open');
+});
+
+test('5: nach Schließen während des Anlegens keine weiteren Einladungen', async () => {
+    const f = await setup(); let k = 0;
+    f.hk.mx = async (m, p) => { if (p.endsWith('/invite') && !k++) { f.mxSay('@mia:x', '!ticket schliessen'); await settle(80); } return null; };
+    await f.mxSay('@mia:x', '!ticket'); await settle(300);
+    assert.strictEqual(f.list()[0].state, 'closed');
+    assert.strictEqual(f.mx.filter(c => c[1].endsWith('/invite')).length, 1);
+});
+
+test('6: Machtstufe wird auf dem frisch gelesenen Stand erneut geprüft und danach kontrollgelesen', async () => {
+    const f = await setup();
+    f.hk.mx = (m, p) => { if (p.endsWith('/state/m.room.member/@mia:x')) { const c = f.get('!ok:x', 'm.room.power_levels'); c.content = JSON.parse(JSON.stringify(c.content)); c.content.users['@mia:x'] = 100; } return null; };
+    await assert.rejects(f.op('str_role', mx, { user: '@mia:x', level: 50, confirm: true }), /Gleich- oder Höhergestellte/);
+    assert.ok(!f.mx.some(c => c[0] === 'PUT' && /power_levels/.test(c[1])));
+    f.hk.mx = (m, p) => (m === 'PUT' && /power_levels/.test(p) ? res(200, { event_id: '$ohne_wirkung' }) : null);
+    await assert.rejects(f.op('str_role', mx, { user: '@mod:x', level: 0, confirm: true }), /nicht übernommen/);
+});
+
+test('7: Dateirechte 0600; Ticket-Zähler und Sperrliste überstehen eine beschädigte rooms.json', async () => {
+    const f = await setup(); await f.dm(5, '/ticket');
+    await f.op('ticket_block', mx, { user: 'telegram:6', confirm: true });
+    f.R.flush(); fs.chmodSync(f.file, 0o644); f.R.flush();
+    assert.strictEqual(fs.statSync(f.file).mode & 0o777, 0o600);
+    fs.writeFileSync(f.file, '{kaputt');
+    const d = f.again()._data().tickets;
+    assert.strictEqual(d.seq, 1); assert.deepStrictEqual(Object.keys(d.blocked), ['telegram:6']);
+});
+
+test('8: gesperrter Raum verliert seine Ticket-Einstellung', async () => {
+    const f = await setup();
+    await f.sync('!ok:x', [{ type: 'dev.ghostnode-labs.adult', state_key: '', content: {}, sender: '@chef:x' }]);
+    assert.strictEqual(f.R._data().tickets.rooms[mx], undefined);
+    f.tgChats['-300'].x = 1; f.T._t.cache.clear(); f.hk.site = a => (a === 'telegram.chat_allowed' ? { allowed: false } : null);
+    await f.say(9, '/hilfe', '-300'); assert.strictEqual(f.R._data().tickets.team, '');
+});
+
+test('9: eine Seite mit „end“ ist nicht sicher leer', async () => {
+    const f = await setup(); const used = () => f.M.admin.struct.used('!ok:x');
+    f.hk.mx = (m, p) => (p.endsWith('/messages') ? res(200, { chunk: [], end: 't' + Math.random() }) : null);
+    assert.strictEqual(await used(), true);
+    let n = 0; f.hk.mx = (m, p) => (p.endsWith('/messages') ? res(200, n++ ? { chunk: [{ type: 'm.room.message', sender: '@a:x' }] } : { chunk: [{ type: 'm.room.message', sender: '@bot:x' }], end: 'a' }) : null);
+    assert.strictEqual(await used(), true); assert.strictEqual(n, 2);
+    n = 0; f.hk.mx = (m, p) => (p.endsWith('/messages') ? res(200, n++ ? { chunk: [] } : { chunk: [{ type: 'm.room.message', sender: '@bot:x' }], end: 'a' }) : null);
+    assert.strictEqual(await used(), false);
+});
+
+test('10: Namensfilter erkennt die gemeldeten Schreibweisen', () => {
+    for (const x of ['afterdark', 'After Dark', 'erwachsene', 'ɴsꜰᴡ', 'n.s.f.w', 'n s f w', 'kink', 'hentai', 'lewd', 'erotik', 'e18', 'over18', '18-only', '1️⃣8️⃣']) assert.ok(locked(x), x);
+    for (const x of ['regeln', 'abi2018', 'raum-1800', 'link ink', 'blinker', 'gta']) assert.ok(!locked(x), x);
+});
+
+test('11: Maße der Einzelbilder in GIF und animiertem WebP', () => {
+    const gif = (w, h) => Buffer.concat([Buffer.from('GIF89a'), Buffer.from([1, 0, 1, 0, 0, 0, 0]), Buffer.from([0x2c, 0, 0, 0, 0, w & 255, w >> 8, h & 255, h >> 8, 0, 2, 1, 0, 0]), Buffer.from([0x3b])]);
+    assert.ok(bild.clean(gif(1, 1), 1e6)); assert.throws(() => bild.clean(gif(65535, 65535), 1e6), /Pixel/);
+    const rchunk = (t, d) => { const h = Buffer.alloc(8); h.write(t, 0, 'latin1'); h.writeUInt32LE(d.length, 4); return Buffer.concat([h, d, Buffer.alloc(d.length & 1)]); };
+    const webp = (head, inner) => { const b = rchunk('ANMF', Buffer.concat([head, rchunk('VP8L', inner)])), h = Buffer.from('RIFF....WEBP'); h.writeUInt32LE(b.length + 4, 4); return Buffer.concat([h, b]); };
+    const big = Buffer.alloc(16); big.writeUIntLE(65534, 6, 3);
+    assert.throws(() => bild.clean(webp(big, Buffer.from([0x2f, 0, 0, 0, 0])), 1e6), /Pixel/);
+    assert.throws(() => bild.clean(webp(Buffer.alloc(16), Buffer.from([0x2f, 0xff, 0xff, 0xff, 0x0f])), 1e6), /Pixel/);
+});
+
+test('12: Löschen nennt den bleibenden Verlauf; „restricted“ ohne Mitgliedschaft ist nicht in der Gruppe', async () => {
+    const f = await setup(); await f.dm(5, '/ticket');
+    f.step(3000); await f.dm(5, '/meinedaten loeschen');
+    assert.match(f.sent().filter(x => /Ticket-Zuordnung/.test(x)).at(-1), /Verlauf.*bleibt/);
+    f.members[8] = { status: 'restricted', is_member: false };
+    await assert.rejects(f.op('str_admin', 'telegram:-100', { user: '8', rights: ['can_pin_messages'], confirm: true }), /nicht in der Gruppe/);
+});

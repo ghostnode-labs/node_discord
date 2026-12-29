@@ -198,7 +198,7 @@ function create(core) {
         };
         let r;
         try {
-            r = await core.str.makeRoom({ name: 'Ticket #' + t.n, invites: [user].concat(c.team.filter(u => u !== user).slice(0, MAX_TEAM)), history: 'invited', onId: id => { t.room = id; flush(); } });
+            r = await core.str.makeRoom({ name: 'Ticket #' + t.n, invites: [user].concat(c.team.filter(u => u !== user).slice(0, MAX_TEAM)), history: 'invited', onId: id => { t.room = id; flush(); }, stop: () => t.state !== 'creating' });
         } catch (e) { log('Ticket:', e.message); if (e.left) t.left = true; return fail('Raum ließ sich nicht anlegen'); }
         if (t.state !== 'creating') { t.cleanup = true; return save(); }
         if (r.failed.includes(user)) return fail('Einladung fehlgeschlagen');
@@ -250,10 +250,15 @@ function create(core) {
     }
 
     // ---------------- Schließen ----------------
+    /** schon geschlossen oder gelöscht zählt als erledigt */
+    const closeTopic = async (chat, thread) => {
+        try { await tg().struct.closeTopic(chat, thread); }
+        catch (e) { if (!(e.status === 400 && /not.?modified|topic_closed|not found|deleted|TOPIC_ID_INVALID/i.test(e.message))) throw e; }
+    };
     async function close(t, by, note, silent) {
         if (t.state === 'closed') return false;
         t.state = 'closed'; t.closed = now(); delete t.halted;
-        if (t.plat === 'matrix') t.leaveAt = now() + LEAVE_AFTER;
+        if (t.plat === 'matrix') { t.leaveAt = now() + LEAVE_AFTER; if (t.room) t.lock = true; }
         flush();   // sofort sichern
         audit('GhostBot', 'Ticket #' + t.n + ' geschlossen (' + by + ')');
         const text = 'Ticket #' + t.n + ' wurde geschlossen' + (note ? ' – ' + note : '') + '.';
@@ -262,12 +267,15 @@ function create(core) {
                 if (silent || !t.room || !mx()) return true;
                 await mxSay(t.room, text);
                 await readOnly(t.room);
+                delete t.lock; save();
             } else if (tg()) {
                 if (!silent && t.user) await say(Number(t.user), text);
                 const g = await team(t.group);
-                if (g.chat && t.thread) { await say(g.chat.id, text, t.thread); await tg().struct.closeTopic(g.chat, t.thread); }
+                if (g.chat && t.thread) { await say(g.chat.id, text, t.thread); await closeTopic(g.chat, t.thread); }
+                else if (t.thread) t.cleanup = true;
+                save();
             }
-        } catch (e) { log('Ticket schließen:', e.message); }
+        } catch (e) { log('Ticket schließen:', e.message); if (t.plat === 'telegram' && t.thread) t.cleanup = true; save(); }
         return true;
     }
 
@@ -281,16 +289,22 @@ function create(core) {
             for (const t of x.list.slice()) {
                 try {
                     // ohne Verbindung sähe der Bot keine Nachrichten: dann nie „wegen Ruhe“ schließen
-                    const hears = t.plat !== 'matrix' || (!!mx() && !!mx().struct && mx().struct.connected());
+                    const a = t.plat === 'matrix' ? mx() : tg(), hears = !!a && !!a.struct && a.struct.connected();
                     if (t.state === 'open' && core.active() && hears && now() - t.last > IDLE) await close(t, '14 Tage Ruhe', '14 Tage ohne Nachricht');
+                    // Schreibschutz, Verlassen und Themen schließen wiederholen, bis es geklappt hat
+                    if (t.state !== 'closed' || t.next > now()) continue;
                     if (t.plat === 'matrix') {
-                        const up = mx() && mx().struct && mx().struct.connected();
-                        if (up && t.state === 'closed' && !t.left && t.room && (t.cleanup || !(t.leaveAt > now()))) { await mx().struct.drop(t.room); t.left = true; delete t.cleanup; save(); }
+                        if (!hears || !t.room || t.left) continue;
+                        if (t.lock && !t.cleanup) {
+                            try { await readOnly(t.room); delete t.lock; save(); }
+                            catch (e) { if (t.leaveAt > now()) throw e; }   // nach der Frist geht der Bot trotzdem
+                        }
+                        if (t.cleanup || !(t.leaveAt > now())) { await mx().struct.drop(t.room); t.left = true; delete t.cleanup; delete t.lock; delete t.next; save(); }
                     } else if (t.cleanup && t.thread) {
                         const g = await team(t.group);
-                        if (g.chat) { await tg().struct.closeTopic(g.chat, t.thread); delete t.cleanup; save(); }
+                        if (g.chat) { await closeTopic(g.chat, t.thread); delete t.cleanup; delete t.next; save(); }
                     }
-                } catch (e) { log('Ticket-Takt:', e.message); }
+                } catch (e) { log('Ticket-Takt:', e.message); t.next = now() + 5 * MINUTE; save(); }
             }
             const keep = x.list.filter(t => t.state !== 'closed' || now() - t.closed <= (t.plat === 'matrix' && !t.left && t.room ? KEEP_MX : KEEP));
             if (keep.length !== x.list.length) { x.list = keep; save(); }
@@ -309,7 +323,8 @@ function create(core) {
         const parts = [];
         if (mine.length) parts.push(erase ? mine.length + ' Ticket-Zuordnung(en) entfernt' : mine.length + ' Ticket-Zuordnung(en): ' + mine.map(t => '#' + t.n + (t.state === 'closed' ? ' (geschlossen)' : ' (offen)')).join(', '));
         if (blocked) parts.push('du bist für Tickets gesperrt – diese Sperre bleibt gespeichert');
-        return parts.length ? ' Tickets: ' + parts.join('; ') + '.' : '';
+        const history = erase && mine.length ? ' Der Verlauf im Ticket-Raum bzw. im Thema des Teams bleibt dort bestehen.' : '';
+        return parts.length ? ' Tickets: ' + parts.join('; ') + '.' + history : '';
     }
 
     // ---------------- Meldungen der Plattformen ----------------

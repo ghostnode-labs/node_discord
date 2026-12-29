@@ -17,11 +17,21 @@ const MAX_EMOTES = 100, MAX_THUMBS = 48, PARALLEL = 6, EMOTE_MAX = 256 * 1024, M
 const CODE = /^(?!__)[A-Za-z0-9_-]{1,32}$/;
 const bad = m => { throw new Error(m); };
 
+/** Kapitälchen (z. B. „ɴsꜰᴡ“) fasst NFKC nicht zusammen */
+const SMALL = Object.fromEntries([...'ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘʀꜱᴛᴜᴠᴡʏᴢ'].map((c, i) => [c, 'abcdefghijklmnoprstuvwyz'[i]]));
+const AGE = /^\+?(ab|über|ueber|ü|fsk|r|o|e|u|over)?18(\+|plus|er|only)?\+?$/u;
+const WORDS = /nsfw|porn|hentai|erotik|erotic|erwachsene|afterdark|kink|lewd|fetisch|fetish|over18|18only/u;
 /** gesperrter Name? Im Zweifel ja. Zahlen und Kürzel nur als eigenes Teilwort */
 function locked(...texts) {
     return texts.some(v => {
-        const t = String(v || '').slice(0, 2000).normalize('NFKC').replace(/[\p{Cf}\uFE00-\uFE0F\u20E3]/gu, '').toLowerCase();
-        return /🔞|nsfw|porn/u.test(t) || t.split(/[^\p{L}\p{N}+]+/u).some(w => /^\+?(ab|über|ueber|ü|fsk|r|o)?18(\+|plus|er)?\+?$|^(adults?|xxx|nsfl)$/u.test(w));
+        const t = String(v || '').slice(0, 2000).normalize('NFKC').replace(/[\p{Cf}\uFE00-\uFE0F\u20E3]/gu, '').toLowerCase().replace(/[ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘʀꜱᴛᴜᴠᴡʏᴢ]/g, c => SMALL[c]);
+        if (/🔞/u.test(t)) return true;
+        // Wörter mit entfernten Trennzeichen („n.s.f.w“, „18-only“); einzeln gesetzte Buchstaben zusammenziehen („n s f w“)
+        const words = t.split(/\s+/).map(w => w.replace(/[^\p{L}\p{N}+]+/gu, '')).filter(Boolean);
+        const spelled = words.join(' ').replace(/(?<![^ ])([^ ]) (?=[^ ](?![^ ]))/g, '$1').split(' ');
+        const parts = t.split(/[^\p{L}\p{N}+]+/u);
+        return words.concat(spelled).some(w => WORDS.test(w) || AGE.test(w)) || /after ?dark/u.test(parts.join(' '))
+            || parts.some(w => AGE.test(w) || /^(adults?|xxx|nsfl)$/u.test(w));
     });
 }
 const hidden = list => (list || []).some(o => o.role === '@everyone' && o.deny.includes('ViewChannel'));
@@ -155,11 +165,20 @@ function create(core) {
         const step = async (i, fn) => { if (i) await sleep(PAUSE); await still(rec); await fn(); rec.done++; flush(); };
         if (rec.plat === 'matrix') {
             await still(rec);
-            const space = await core.str.makeRoom({ name: t.space, space: true, invites });
-            rec.space = space.id; rec.created.push({ id: space.id, space: true, name: t.space }); flush();
+            const failed = new Set();
+            /** Raum sofort nach dem Anlegen merken; wurde er gleich wieder verlassen, fällt er heraus */
+            const make = async (o, extra) => {
+                let id = '';
+                try {
+                    const r = await core.str.makeRoom(Object.assign({ invites, onId: x => { id = x; rec.created.push(Object.assign({ id: x, name: o.name }, extra)); if (extra) rec.space = x; flush(); } }, o));
+                    for (const u of r.failed) failed.add(u);
+                    if (r.failed.length) { rec.report = 'Nicht eingeladen: ' + [...failed].join(', '); rec.failedInvites = (rec.failedInvites || 0) + r.failed.length; flush(); }
+                    return r;
+                } catch (e) { if (e.left) rec.created = rec.created.filter(x => x.id !== id); throw e; }
+            };
+            const space = await make({ name: t.space, space: true }, { space: true });
             for (const [i, item] of t.items.entries()) await step(i + 1, async () => {
-                const r = await core.str.makeRoom({ name: item.name.slice(0, 100), topic: item.topic.slice(0, 1000), invites, levels: item.kind === 'announcement' ? { events_default: 50 } : undefined });
-                rec.created.push({ id: r.id, name: item.name }); flush();
+                const r = await make({ name: item.name.slice(0, 100), topic: item.topic.slice(0, 1000), levels: item.kind === 'announcement' ? { events_default: 50 } : undefined });
                 await core.str.link(space.id, r.id);
             });
         } else {
@@ -186,7 +205,7 @@ function create(core) {
         flush(); audit(who, 'Vorlage wird angewendet (' + t.items.length + ' Teile, ' + t.skipped + ' nicht übertragbar)', key || undefined);
         running = rec.id;
         (async () => {
-            try { if (key) await telegramForum(key); await job(rec, t, invites); rec.status = 'done'; audit(who, 'Vorlage angewendet: ' + rec.done + ' von ' + rec.total, key || undefined); }
+            try { if (key) await telegramForum(key); await job(rec, t, invites); rec.status = 'done'; audit(who, 'Vorlage angewendet: ' + rec.done + ' von ' + rec.total + (rec.failedInvites ? ', ' + rec.failedInvites + ' Einladungen fehlgeschlagen' : ''), key || undefined); }
             catch (e) { rec.status = 'error'; rec.error = String(e.message).slice(0, 200); log('Vorlage:', e.message); audit(who, 'Vorlage abgebrochen nach ' + rec.done + ' von ' + rec.total, key || undefined); }
             finally { running = null; delete rec.stop; flush(); }
         })();

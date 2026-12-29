@@ -118,6 +118,7 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
         } catch (e) { v = { ok: false, definitive: false, reason: 'Prüfung fehlgeschlagen: ' + e.message }; }
         v.until = clock() + (v.ok ? TTL.ok : v.definitive ? TTL.no : TTL.unknown);
         cache.set(roomId, v);
+        if (!v.ok && v.definitive) hook('locked', roomId);
         if (!v.ok && ((v.definitive && opts.leave) || opts.leave === 'any')) await leave(roomId, v.reason);
         return v;
     }
@@ -400,10 +401,18 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
         const events = p.events && typeof p.events === 'object' ? p.events : {};
         return { p, users, of, need: { kick: num(p.kick, 50), ban: num(p.ban, 50), delete: num(p.redact, 50), mute: num(events['m.room.power_levels'], num(p.state_default, 50)), send: num(events['m.room.message'], num(p.events_default, 0)) } };
     }
-    async function setLevel(roomId, uid, level) {
-        const l = await levels(roomId), users = Object.assign({}, l.users), prev = Object.prototype.hasOwnProperty.call(users, uid) ? users[uid] : null;
+    /** check(l): Regeln auf genau dem Stand prüfen, der geschrieben wird (wirft = nichts tun); danach Kontrolllesen */
+    async function setLevel(roomId, uid, level, check) {
+        const l = await levels(roomId);
+        if (check) check(l);
+        const users = Object.assign({}, l.users), prev = Object.prototype.hasOwnProperty.call(users, uid) ? users[uid] : null;
         if (level === null) delete users[uid]; else users[uid] = level;
         await hs('PUT', '/rooms/' + rid(roomId) + '/state/m.room.power_levels/', Object.assign({}, l.p, { users }));
+        if (check) {
+            let after;
+            try { after = (await levels(roomId)).users; } catch (e) { throw Object.assign(new Error('Unklar, ob die Änderung übernommen wurde.'), { unclear: true }); }
+            if ((Object.prototype.hasOwnProperty.call(after, uid) ? after[uid] : null) !== level) throw Object.assign(new Error('Die Änderung wurde nicht übernommen (inzwischen anders gesetzt).'), { unclear: true });
+        }
         return prev;
     }
     const post = (roomId, what, uid, reason) => hs('POST', '/rooms/' + rid(roomId) + '/' + what, Object.assign({ user_id: uid }, reason ? { reason } : {}));
@@ -479,14 +488,23 @@ function create({ cfg = {}, fetchFn, site, platform, log = () => {}, sleep, now 
         },
         /** eigenen Raum wieder aufgeben */
         drop: roomId => drop(roomId, 'Anlegen zurückgenommen'),
+        /** Antwort mit der gemerkten Freigabe (Ablehnungen) */
         reply: (roomId, out) => send(roomId, out),
         ok: async roomId => (await vet(roomId)).ok,
         invite: (roomId, uid) => hs('POST', '/rooms/' + rid(roomId) + '/invite', { user_id: uid }),
         /** gibt es Nachrichten von anderen? Fehler wirft (unbekannt) */
         async used(roomId) {
-            const r = await hs('GET', '/rooms/' + rid(roomId) + '/messages?dir=b&limit=100');
-            if (!r || !Array.isArray(r.chunk) || (r.chunk.length >= 100 && r.end)) return true;
-            return r.chunk.some(e => e && ['m.room.message', 'm.room.encrypted', 'm.sticker'].includes(e.type) && e.sender !== me);
+            // „end“ heißt: es gibt Älteres – weiterlesen, begrenzt; bleibt etwas ungelesen, gilt der Raum als benutzt
+            let from = '';
+            for (let page = 0; page < 5; page++) {
+                const r = await hs('GET', '/rooms/' + rid(roomId) + '/messages?dir=b&limit=100' + (from ? '&from=' + encodeURIComponent(from) : ''));
+                if (!r || !Array.isArray(r.chunk)) return true;
+                if (r.chunk.some(e => e && ['m.room.message', 'm.room.encrypted', 'm.sticker'].includes(e.type) && e.sender !== me)) return true;
+                if (!r.end) return false;
+                if (r.end === from) return true;
+                from = r.end;
+            }
+            return true;
         },
         /** Kinder eines Space (mit gültigem Verweis) */
         async children(roomId) {

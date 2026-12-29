@@ -42,6 +42,11 @@ function riff(b, from, to, count) {
     }
     return out;
 }
+/** Maße aus den Bilddaten eines VP8-/VP8L-Blocks prüfen */
+function dims(type, data) {
+    if (type === 'VP8 ' && data.length >= 10) size(data.readUInt16LE(6) & 0x3fff, data.readUInt16LE(8) & 0x3fff);
+    if (type === 'VP8L' && data.length >= 5) { const v = data.readUInt32LE(1); size((v & 0x3fff) + 1, ((v >>> 14) & 0x3fff) + 1); }
+}
 const chunk = (type, data) => {
     const head = Buffer.alloc(8); head.write(type, 0, 'latin1'); head.writeUInt32LE(data.length, 4);
     return Buffer.concat(data.length & 1 ? [head, data, Buffer.alloc(1)] : [head, data]);
@@ -53,7 +58,7 @@ function webp(b) {
     let picture = false;
     for (const [type, p, end] of riff(b, 12, total, count)) {
         const data = b.subarray(p + 8, end);
-        if (type === 'VP8 ' || type === 'VP8L') { picture = true; if (type === 'VP8 ' && data.length >= 10) size(data.readUInt16LE(6) & 0x3fff, data.readUInt16LE(8) & 0x3fff); if (type === 'VP8L' && data.length >= 5) { const v = data.readUInt32LE(1); size((v & 0x3fff) + 1, ((v >>> 14) & 0x3fff) + 1); } out.push(chunk(type, data)); }
+        if (type === 'VP8 ' || type === 'VP8L') { picture = true; dims(type, data); out.push(chunk(type, data)); }
         else if (type === 'VP8X') {
             if (data.length < 10) bad();
             const d = Buffer.from(data.subarray(0, 10)); d[0] &= 0x12;   // nur Transparenz und Animation; ICC, EXIF, XMP abgemeldet
@@ -61,7 +66,8 @@ function webp(b) {
         } else if (type === 'ALPH' || type === 'ANIM') out.push(chunk(type, data));
         else if (type === 'ANMF') {   // Einzelbild: 16 Byte Kopf, dann Unterblöcke – auch dort nur Bilddaten behalten
             if (data.length < 16) bad();
-            const inner = riff(data, 16, data.length, count).filter(([t]) => t === 'ALPH' || t === 'VP8 ' || t === 'VP8L').map(([t, q, e]) => chunk(t, data.subarray(q + 8, e)));
+            size(data.readUIntLE(6, 3) + 1, data.readUIntLE(9, 3) + 1);
+            const inner = riff(data, 16, data.length, count).filter(([t]) => t === 'ALPH' || t === 'VP8 ' || t === 'VP8L').map(([t, q, e]) => { const d = data.subarray(q + 8, e); dims(t, d); return chunk(t, d); });
             if (!inner.length) bad();
             picture = true; out.push(chunk(type, Buffer.concat([data.subarray(0, 16), ...inner])));
         }
@@ -86,6 +92,7 @@ function gif(b) {
         if (tag === 0x3b) break;
         if (tag === 0x2c) {
             if (p + 10 > b.length) bad();
+            size(b.readUInt16LE(p + 5), b.readUInt16LE(p + 7));
             let q = p + 10 + (b[p + 9] & 0x80 ? 3 * (2 << (b[p + 9] & 7)) : 0) + 1;   // + LZW-Startgröße
             q = skip(q); images++; out.push(b.subarray(p, q)); p = q;
         } else if (tag === 0x21) {

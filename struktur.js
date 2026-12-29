@@ -52,7 +52,7 @@ function create(core) {
     }
     /**
      * Privaten, nicht föderierten Raum anlegen, prüfen und erst DANN einladen (einzeln, 1 s Abstand).
-     * o = { name, topic?, space?, invites[], history?, levels?, onId? } → { id, invited, failed }
+     * o = { name, topic?, space?, invites[], history?, levels?, onId?, stop? } → { id, invited, failed }
      */
     async function makeRoom(o) {
         const x = canCreate(), invites = people(o.invites);
@@ -181,6 +181,7 @@ function create(core) {
             if (cur >= mine) bad('Gleich- oder Höhergestellte ändert der Bot nicht.');
             if (level > mine) bad('Höher als die eigene Stufe des Bots geht nicht.');
             if (!['join', 'invite'].includes(await c.a.membership(c.room, uid))) bad('Diese Person ist nicht im Raum.');
+            const confirmedHigh = level >= mine || level >= 100;
             if (level >= mine || level >= 100) {   // zweite Bestätigung, serverseitig: gilt nur für genau diesen Schritt, kurz
                 const t = tokens.get(String(b.token || ''));
                 if (!t || t.until < now() || t.key !== key || t.uid !== uid || t.level !== level) {
@@ -193,7 +194,13 @@ function create(core) {
                 tokens.delete(String(b.token));
             }
             const def = Number(l.p.users_default) || 0;
-            await logged(who, 'Rolle auf Stufe ' + level, key, () => c.a.setLevel(c.room, uid, level === def ? null : level));
+            const fresh = f => {
+                const m = f.of(c.a.botId()), now2 = f.of(uid);
+                if (m < stateNeed(f, 'm.room.power_levels')) bad('Dem Bot fehlt die Machtstufe zum Ändern von Rollen.');
+                if (now2 >= m) bad('Gleich- oder Höhergestellte ändert der Bot nicht.');
+                if (now2 !== cur || level > m || (!confirmedHigh && level >= m)) bad('Der Stand hat sich gerade geändert – bitte neu laden.');
+            };
+            await logged(who, 'Rolle auf Stufe ' + level, key, () => c.a.setLevel(c.room, uid, level === def ? null : level, fresh));
             return { msg: 'Stufe ' + level + ' gesetzt.' };
         });
     }
@@ -215,7 +222,7 @@ function create(core) {
         const has = k => me.status === 'creator' || !!me[k];
         if (!me || !['administrator', 'creator'].includes(me.status) || !has('can_promote_members')) bad('Dem Bot fehlt: Neue Admins hinzufügen.');
         if (uid === c.x.botId()) bad('Das geht nicht beim Bot selbst.');
-        if (!target || ['creator', 'left', 'kicked'].includes(target.status)) bad(target && target.status === 'creator' ? 'Beim Ersteller geht das nicht.' : 'Diese Person ist nicht in der Gruppe.');
+        if (!target || ['creator', 'left', 'kicked'].includes(target.status) || (target.status === 'restricted' && target.is_member === false)) bad(target && target.status === 'creator' ? 'Beim Ersteller geht das nicht.' : 'Diese Person ist nicht in der Gruppe.');
         const isAdmin = target.status === 'administrator';
         if (isAdmin && !target.can_be_edited) bad('Diese Admin-Rechte hat jemand anders vergeben – der Bot darf sie nicht ändern.');
         for (const k of wanted) if (!has(k)) bad('Der Bot hat dieses Recht selbst nicht: ' + TG_RIGHTS.find(r => r[0] === k)[1] + '.');
