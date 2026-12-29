@@ -150,12 +150,9 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
         if (m.date && clock() - m.date * 1000 > MAX_AGE) {
             // verspätetes rot/aus schützt trotzdem (wie Safeword, hebt nie etwas auf); verspätetes grün/gelb und alles andere nie
             const light = adult && adult.tgKnows(r[1]) && r[1].toLowerCase() === 'ampel' && adult.tgLight ? adult.tgLight(r[3]) : '';
-            if (light === 'aus') return safeword(m);   // hebt nie ein Rot auf
-            if (light === 'rot') {   // wirklich Rot, nicht nur eine Pause
-                const res = await adult.tgRun('ampel', 'rot', { chat: m.chat, user: String(m.from.id), userName: String(m.from.username || '') });
-                if (!res) return safeword(m);
-                const o = render(res); await send(m.chat, o.text, o.html, m.message_id);
-            }
+            // hebt nie ein Rot auf; in normalen Gruppen pausiert es still
+            if (light === 'aus') return safeword(m, !(m.chat.type === 'private' || adult.tgChatOk(m.chat)));
+            if (light === 'rot') await answer(m, 'rot', await adult.tgRun('ampel', 'rot', { chat: m.chat, user: String(m.from.id), userName: String(m.from.username || '') }));   // wirklich Rot, nicht nur eine Pause
             return;
         }
         const room = 'telegram:' + m.chat.id;
@@ -165,7 +162,9 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
             const since = !off && adult.watch ? adult.watch('', 't:' + m.from.id) : null;
             if (!off && !(await chatOk(m.chat)).ok) return;
             const res = await adult.tgRun(r[1], r[3] || '', { chat: m.chat, user: String(m.from.id), userName: String(m.from.username || ''), since });
-            if (res) { const o = render(res); await send(m.chat, o.text, o.html, m.message_id, false, res.still); }
+            const name = r[1].toLowerCase();
+            if (name === 'nsfw') { if (res) { const o = render(res); await send(m.chat, o.text, o.html, m.message_id, false, res.still); } }
+            else await answer(m, name === 'ampel' && adult.tgLight ? adult.tgLight(r[3]) : name, res);
             return;
         }
         if (!platform.knows(room, r[1])) return;
@@ -220,16 +219,22 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
         guards.set(id, p);
         return p;
     }
-    /** /safeword: die Wirkung tritt sofort und jedes Mal ein; nur die Antwort ist je Person gebremst */
+    /* Antworten auf Ampel/Safeword: dieselbe Antwort je Chat, Person und Farbe höchstens alle 10 s. Gebremst wird nur hier – die Wirkung
+     * ist in tgRun schon eingetreten. Ob der Chat überhaupt etwas bekommt, prüft send() (Gruppen-Freigabe). */
     const answered = new Map();
-    async function safeword(m) {
-        const r = /^\/([A-Za-z0-9_]{1,32})(?:@[A-Za-z0-9_]{3,64})?(?:\s+([\s\S]*))?$/.exec(m.text.trim());
-        const res = await adult.tgRun('safeword', r[2] || '', { chat: m.chat, user: String(m.from.id), userName: String(m.from.username || '') });
-        const k = m.chat.id + ':' + m.from.id;
-        if (!res || answered.get(k) > clock() - 10000) return;
+    async function answer(m, colour, res) {
+        if (!res) return;
+        const o = render(res), k = [m.chat.id, m.from.id, colour, o.text].join(':');
+        if (answered.get(k) > clock() - 10000) return;
         if (answered.size > 5000) answered.clear();
         answered.set(k, clock());
-        const o = render(res); await send(m.chat, o.text, o.html, m.message_id);
+        await send(m.chat, o.text, o.html, m.message_id, false, res.still);
+    }
+    /** /safeword: die Wirkung tritt sofort und jedes Mal ein; quiet: ohne Antwort (verspätetes „aus“ in normalen Gruppen) */
+    async function safeword(m, quiet) {
+        const r = parseCommand(m.text);
+        const res = await adult.tgRun('safeword', (r && r[1].toLowerCase() === 'safeword' && r[3]) || '', { chat: m.chat, user: String(m.from.id), userName: String(m.from.username || '') });
+        if (!quiet) await answer(m, 'safeword', res);
     }
     async function adultSeen(m) {
         if (!(adult && m.chat && adult.tgChatOk(m.chat))) return;
@@ -311,7 +316,8 @@ function create({ cfg = {}, fetchFn, site, platform, adult, log = () => {}, slee
             log('Telegram verbunden als', st.user);
             const base = platform.describe().map(([c, d]) => ({ command: c, description: d.slice(0, 250) })).concat([{ command: 'befehl', description: 'Eigene Befehle dieses Chats verwalten' }]);
             const ac = adult ? adult.TG_COMMANDS : {}, pick = f => Object.keys(ac).filter(f).map(c => ({ command: c, description: ac[c].desc.slice(0, 250) }));
-            await call('setMyCommands', { commands: base.concat(pick(c => c === 'safeword')) }).catch(e => log('Telegram: Befehlsliste:', e.message));
+            // die globale Liste sehen auch normale Gruppen: Safeword dort ohne Hinweis auf 18+
+            await call('setMyCommands', { commands: base.concat(pick(c => c === 'safeword').map(c => Object.assign(c, { description: 'Safeword – sofort Pause für dich' }))) }).catch(e => log('Telegram: Befehlsliste:', e.message));
             // 🔞 *** nur in den freigegebenen Gruppen in der Befehlsliste (Telegram-Bereich „chat“) – nie global, nie in Direktnachrichten
             for (const id of adult ? adult.tgChats() : []) await call('setMyCommands', { commands: base.concat(pick(() => true)), scope: { type: 'chat', chat_id: /^-?\d+$/.test(id) ? Number(id) : id } }).catch(e => log('Telegram: Befehlsliste (Gruppe):', e.message));
             await loop();

@@ -186,6 +186,10 @@ The image is Node.js 22, and no npm packages are installed. The console shows `W
   - *no "Manage Server" right* → you need "Manage Server", "Administrator" or be the owner.
   After inviting the bot or changing roles, click **⟳ Server neu prüfen** – no new sign-in needed.
 
+### New in 2.25.2 – protection follow-up
+
+- 🔞 *** – details in `CHANGELOG-NSFW.md`.
+
 ### New in 2.25.1 – protection follow-up
 - 🔞 ***
 - One broken settings entry no longer stops the background tasks of other servers.

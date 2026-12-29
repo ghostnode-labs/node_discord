@@ -634,3 +634,56 @@ test('🔞 M2: ein spät zu Ende kommender Entzug vergisst eine neuere Vergabe n
     go(); await p;
     assert.ok(A.cfg(G).granted[V18], 'neuere Vergabe bleibt gemerkt');
 });
+
+// ---------------- 2.25.2 ----------------
+/** eigener Adult-Aufbau mit Mitgliederliste; list() liefert die Liste oder wirft */
+const scanWorld = (list, extra = {}) => {
+    const w = ready(), seen = [];
+    const A = adultMod.create(Object.assign({ rest: async (m, r, b) => { seen.push(m + ' ' + r); return /\/members\?limit/.test(r) ? list() : w.rest(m, r, b); }, log: () => {}, store: w.store, site: { call: async a => (a === 'nsfw_state' ? { on: true } : a === 'nsfw_check' ? { ok: true } : { verified: [V18] }) }, botId: () => 'BOT' }, extra));
+    return { w, A, seen, scans: () => seen.filter(x => /members\?limit/.test(x)).length };
+};
+
+test('🔞 2.25.2: erst bekannte Rollen entziehen, dann die Mitgliederliste lesen', async () => {
+    const { w, A, seen } = scanWorld(() => [{ user: { id: U2 }, roles: [R_PING] }]);
+    w.A.cfg(G).granted[V18] = Date.now();
+    await A.sitePanic();
+    const at = re => seen.findIndex(x => re.test(x));
+    assert.ok(at(new RegExp('DELETE .*/' + V18 + '/roles/' + R_18)) < at(/members\?limit/), 'bekannt zuerst');
+    assert.ok(at(new RegExp('DELETE .*/' + U2 + '/roles/' + R_PING)) > at(/members\?limit/), 'gefundene danach');
+});
+
+test('🔞 2.25.2: die Suche gilt nur bei Erfolg oder 403 als erledigt; geänderte Ping-Rollen setzen sie zurück', async () => {
+    let status = 500;
+    const { w, A, scans } = scanWorld(() => { if (status) boom(status); return []; });
+    await A.sitePanic();
+    assert.strictEqual(A.cfg(G).pingsScanned, false, '500 → später erneut');
+    for (let i = 1; i <= 3; i++) await A.stripAll(G, 'x', Date.now() + i * 36e5);
+    assert.strictEqual(scans(), 4); assert.strictEqual(A.cfg(G).audit.filter(a => /Mitgliederliste/.test(a.what)).length, 1);
+    status = 403; await A.stripAll(G, 'x');
+    assert.strictEqual(A.cfg(G).pingsScanned, true);
+    status = 0;
+    const act = A.actions(Object.assign({}, w.S.helpers, { need: () => {}, assignable: async () => {} }));
+    const save = b => act.adult_save({ w: { gid: G }, b, s: w.sess(MGR, true), who: 'x' });
+    A.cfg(G).on = true;
+    A.cfg(G).pingsScanned = true;
+    await save({ pings: [R_PING] }); assert.strictEqual(A.cfg(G).pingsScanned, true, 'unverändert');
+    await save({ pings: [R_PING, R_A] }); assert.strictEqual(A.cfg(G).pingsScanned, false, 'geändert');
+});
+
+test('🔞 2.25.2: Vergabe ohne Antwort bei gesetzter Sperre – Vermerk zurück und entziehen', async () => {
+    for (const how of ['bleibt hängen', 'bricht unklar ab']) for (const what of ['rolle', 'ping']) {
+        const w = ready(), c = w.A.cfg(G), role = what === 'rolle' ? R_18 : R_PING;
+        const A = adultMod.create({ rest: w.rest, log: () => {}, store: w.store, site: { call: async a => (a === 'nsfw_state' ? { on: true } : { verified: [V18] }) }, botId: () => 'BOT', lineMs: 100 });
+        let go; const gate = new Promise(r => { go = r; });
+        w.stall = async (m, r) => { if (m === 'PUT' && r.endsWith('/roles/' + role)) { await gate; throw new Error('Zeitüberschreitung'); } };
+        const p = (what === 'rolle' ? A.H.verifizieren(w.it(V18, C_SFW, 'verifizieren')) : A.H['18plus-ping'](w.it(V18, C_NSFW, '18plus-ping'), { rolle: R_PING })).catch(() => {});
+        await tickle();
+        // zweiter Entzug schlägt fehl: nur so sieht man, dass der Vermerk wieder da ist
+        await A.sitePanic();
+        w.fail = (m, r) => { if (m === 'DELETE' && r.endsWith('/roles/' + role)) boom(500); };
+        if (how === 'bricht unklar ab') { go(); await p; }
+        await new Promise(r => setTimeout(r, 300));
+        assert.ok(what === 'rolle' ? c.granted[V18] : (c.pinged[V18] || []).includes(R_PING), how + ' ' + what + ': gemerkt');
+        assert.ok(c.retry[V18], 'neuer Versuch vorgemerkt');
+    }
+});

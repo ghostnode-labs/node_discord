@@ -152,9 +152,10 @@ test('Telegram 🔞: Ampel rot / Safeword pausieren; grün hebt das eigene Rot a
     const w2 = world();
     const a = w2.A.cfg(G); a.lights[DID] = 'rot'; w2.store.save(G);
     await w2.say('/nsfw'); assert.strictEqual(imgSent(w2.sent).length, 0); assert.match(w2.sent[0].text, /rot/);
-    // Ampel in einer nicht freigegebenen Gruppe: still
+    // Ampel in einer nicht freigegebenen Gruppe: Wirkung ja, gesendet wird nichts
     const w3 = world();
-    await w3.say('/ampel rot', V18, { id: OTHER, type: 'supergroup' }); assert.deepStrictEqual(w3.sent, []);
+    await w3.say('/ampel rot', V18, { id: -1005, type: 'supergroup' }); assert.deepStrictEqual(w3.sent, []);
+    assert.strictEqual(w3.A._test.tgs().lights[V18], 'rot');
     // grün/gelb ohne Verified 18+ → nein
     await w3.say('/ampel gelb', NV); assert.match(w3.sent.pop().text, /Mit Telegram anmelden/); assert.strictEqual(w3.A._test.tgs().lights[String(NV)], undefined);
 });
@@ -311,4 +312,63 @@ test('Telegram 🔞 A3: ein spätes altes Ja überschreibt kein neueres Nein', a
     go();
     assert.ok(await old);
     assert.ok(await w.A.tgCheck({ chat: { id: GRP, type: 'supergroup' }, user: V18 }));
+});
+
+// ---------------- 2.25.2 ----------------
+const NORMAL = { id: OTHER, type: 'supergroup', title: 'Normal' }, FOREIGN = { id: -1005, type: 'supergroup', title: 'Fremd' }, DM = { id: V18, type: 'private' };
+const PAUSED = '🔴 Verstanden – du bist pausiert.';
+
+test('Telegram 🔞 2.25.2: rot wirkt aus jedem Chat; 🔴, red, stop, stopp zählen; /stop und fremde Bots lösen nichts aus', async () => {
+    for (const chat of [NORMAL, FOREIGN, DM, undefined]) for (const t of ['/ampel rot', '/ampel 🔴', '/ampel🔴', '/ampel red', '/ampel STOP!', '/ampel stopp']) {
+        const w = world(); await w.say(t, V18, chat);
+        assert.strictEqual(w.A._test.tgs().lights[V18], 'rot', t + ' ' + (chat && chat.title));
+    }
+    for (const t of ['/stop', '/stopp', '/ampel@AndererBot rot', '/ampel stoppuhr', '/ampel reden']) {
+        const w = world(); await w.say(t, V18, NORMAL);
+        assert.strictEqual(w.A._test.tgs().lights[V18], undefined, t);
+        assert.ok(!w.A._test.tgs().safe[V18], t);
+        assert.deepStrictEqual(w.sent, [], t);
+    }
+});
+
+test('Telegram 🔞 2.25.2: Antwort ausführlich nur privat und in 18+-Gruppen, sonst neutral oder nichts', async () => {
+    for (const cmd of ['/ampel rot', '/safeword']) {
+        for (const [chat, expect] of [[NORMAL, PAUSED], [FOREIGN, null], [DM, /18\+-Funktionen/], [undefined, /18\+-Funktionen/]]) {
+            const w = world(); await w.bot._t.handle([Object.assign(upd(cmd), chat ? { message: Object.assign(upd(cmd).message, { chat }) } : {})]);
+            if (expect === null) assert.deepStrictEqual(w.sent, [], cmd);
+            else { assert.strictEqual(w.sent.length, 1, cmd); if (expect === PAUSED) assert.strictEqual(w.sent[0].text, PAUSED, cmd); else assert.match(w.sent[0].text, expect, cmd); }
+        }
+    }
+    // alles andere bleibt in normalen Gruppen still und hebt nichts auf
+    const w = world(); await w.say('/ampel rot', V18, DM); w.sent.length = 0;
+    for (const t of ['/ampel aus', '/ampel gruen', '/ampel gelb', '/ampel', '/ampel lila']) await w.say(t, V18, NORMAL);
+    assert.deepStrictEqual(w.sent, []); assert.strictEqual(w.A._test.tgs().lights[V18], 'rot');
+});
+
+test('Telegram 🔞 2.25.2: verspätetes rot in normaler Gruppe → Rot (kein Safeword), neutral; verspätetes aus dort still', async () => {
+    const old = (text, chat) => ({ message_id: 9, date: 1e9 - 11 * 60, from: { id: V18, first_name: 'X' }, chat, text });
+    let w = world(); await w.bot._t.onMessage(old('/ampel rot', NORMAL));
+    assert.strictEqual(w.A._test.tgs().lights[V18], 'rot'); assert.ok(!w.A._test.tgs().safe[V18]);
+    assert.deepStrictEqual(w.sent.map(m => m.text), [PAUSED]);
+    w = world(); await w.bot._t.onMessage(old('/ampel rot', FOREIGN));
+    assert.strictEqual(w.A._test.tgs().lights[V18], 'rot'); assert.ok(!w.A._test.tgs().safe[V18]); assert.deepStrictEqual(w.sent, []);
+    w = world(); await w.bot._t.onMessage(old('/ampel aus', NORMAL));
+    assert.ok(w.A._test.tgs().safe[V18] > Date.now()); assert.deepStrictEqual(w.sent, []);
+});
+
+test('Telegram 🔞 2.25.2: Antwortbremse je Person und Farbe – die Wirkung wird nie gebremst', async () => {
+    const w = world();
+    await w.say('/ampel rot'); assert.strictEqual(w.sent.length, 1);
+    delete w.A._test.tgs().lights[V18];
+    await w.say('/ampel rot'); assert.strictEqual(w.sent.length, 1, 'gleiche Farbe: keine zweite Antwort');
+    assert.strictEqual(w.A._test.tgs().lights[V18], 'rot', 'Wirkung trotzdem');
+    await w.say('/safeword'); assert.strictEqual(w.sent.length, 2, 'andere Farbe antwortet');
+    await w.say('/ampel rot', NV); assert.strictEqual(w.sent.length, 3, 'andere Person antwortet');
+    await w.say('/ampel aus'); await w.say('/ampel aus'); assert.strictEqual(w.sent.length, 4);
+});
+
+test('Telegram 🔞 2.25.2: die globale Befehlsliste verrät beim Safeword nichts', async () => {
+    const w = world(); await w.bot.start();
+    const sets = w.tcalls.filter(c => c[0] === 'setMyCommands');
+    assert.doesNotMatch(JSON.stringify(sets.find(c => !c[1].scope)[1]), /18\+|🔞|NSFW/i);
 });
